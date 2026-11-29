@@ -2069,7 +2069,11 @@ drop_draft :: proc(ui: ^Ui_State) {
 select_chat :: proc(ui: ^Ui_State, client: ^marmot.Client, requested_index: int) {
 	close_msg_menu(ui)
 	switching := ui.selected != requested_index
-	if switching {reading_remember(ui); voice_cancel()}
+	if switching {
+		reading_remember(ui)
+		voice_cancel()
+		oota_cancel()
+	}
 	if ui.location_open {geo_picker_close(ui)}
 	if ui.photo.kind == .Group {photo_cancel(ui)}
 	index := requested_index

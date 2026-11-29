@@ -100,6 +100,7 @@ linked event copies the event object returned by the relay.
 | You paste or link | What you get |
 | --- | --- |
 | `https://njump.me/<reference>` or `http://njump.me/<reference>` | The same as a `nostr:` reference: profile chips for `npub`/`nprofile`, event cards for `note`/`nevent`/`naddr` |
+| Oota ocarina song (kind 1853) | On desktop Linux, the card shows the fingerings on a five-line staff and highlights each note as it plays. |
 | Highlight (kind 9802, NIP-84) | The selected passage in large type, quieter context, avatar bylines, compact source tiles |
 | Pull request (kind 1618) or Git issue (kind 1621, NIP-34) | Its own icon and label, a bold subject when present, author and timestamp lines, a Markdown description |
 | Git patch (kind 1617, NIP-34) | Mail subject, author, repository, revision or series marker, file/addition/deletion counts, and the diff |

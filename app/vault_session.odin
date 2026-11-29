@@ -77,6 +77,7 @@ session_stop_worker :: proc(t: ^thread.Thread) {
 	defer free_all(context.temp_allocator)
 	job := (^Session_Stop)(t.data)
 	client, ui, live := job.client, job.ui, job.live
+	oota_cancel()
 	socks5_stop(ui)
 	local_timing_bind(nil)
 	nip46_cancel_all()

@@ -288,6 +288,7 @@ load_settings :: proc(ui: ^Ui_State, mode: Settings_Load = .Session) {
 	// zoom_pct 0 marks a pre-prefs settings.json (or a fresh one):
 	// keep the defaults instead of adopting a zeroed struct.
 	if settings.prefs.zoom_pct != 0 {
+		for relay in ui.prefs.fetch_relays {delete(relay)}
 		delete(ui.prefs.quick_reactions)
 		delete(ui.prefs.fetch_relays)
 		ui.prefs = settings.prefs

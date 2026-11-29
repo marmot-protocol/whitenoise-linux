@@ -138,7 +138,7 @@ if [ "$SYSTEM" != darwin ]; then
     INPUTS+=("$OUT/$helper$EXE")
   done
   if [ "$SYSTEM" = linux ]; then
-    INPUTS+=("$OUT/wn-webview" "$OUT/wn-location" "$PREFIX/bin/curl")
+    INPUTS+=("$OUT/wn-webview" "$OUT/wn-location" "$OUT/wn-ocarina" "$PREFIX/bin/curl")
   fi
   for input in "${INPUTS[@]}"; do
     if ! package_allowed "$input"; then
@@ -261,7 +261,7 @@ FONTCONFIG
   cp "$CA_BUNDLE" "$RES/cacert.pem"
 
   if [ "$SYSTEM" = linux ]; then
-    cp "$OUT/wn-webview" "$OUT/wn-location" "$PREFIX/bin/curl" "$HELPERS/"
+    cp "$OUT/wn-webview" "$OUT/wn-location" "$OUT/wn-ocarina" "$PREFIX/bin/curl" "$HELPERS/"
     # WebKit and GStreamer load these subprocesses/plugins dynamically: ELF
     # DT_NEEDED alone cannot discover them. Include their data as well.
     mkdir -p "$STAGE/usr/lib" "$STAGE/usr/share"

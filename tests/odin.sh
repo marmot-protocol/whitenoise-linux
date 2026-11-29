@@ -102,6 +102,7 @@ done
 for helper in wn-archive wn-pdf wn-mesh wn-fbx wn-math wn-font wn-image; do
   ln -s "$HERE/build/$helper" "$fixture/$helper"
 done
+if [ "$(uname -s)" = Linux ]; then ln -s "$HERE/build/wn-ocarina" "$fixture/wn-ocarina"; fi
 odin build "$fixture/$package" -build-mode:test -out:"$fixture/test" "${LINK_ARGS[@]}" "$@"
 run_tests
 if [ -n "${WN_ODIN_TEST_BUILD_KEY:-}" ]; then

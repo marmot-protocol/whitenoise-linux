@@ -1038,6 +1038,7 @@ app_main :: proc() {
 			   profile != nil && profile.unlink_check {
 				// Keep the workspace intact but do not run any of its input handlers.
 				archive_press_clear(&ui)
+				oota_cancel()
 				rl.SetTextInput(false)
 				for rl.GetCharPressed() != 0 {}
 				forced_press, forced_release = false, false
@@ -1101,6 +1102,7 @@ app_main :: proc() {
 			notify_test_tick(&ui)
 			stage_files_tick(&ui)
 			tts_tick(&ui)
+			oota_tick(&ui)
 			translation_tick(&ui)
 			drain_ops(&ui, client)
 			activation_drain(&ui, client)
@@ -1352,6 +1354,7 @@ app_main :: proc() {
 			nev_retry_hover = ""
 			nev_hint_hover = ""
 			nev_data_hover = ""
+			oota_hover = {}
 			clear(&sel_lines) // body lines re-register during the build
 			video_hover = nil
 			video_full_hover = {}
@@ -1511,6 +1514,7 @@ app_main :: proc() {
 				}
 				present_start := time.tick_now()
 				rl.EndDrawing()
+				oota_present()
 				local_timing_end(.frame_present, present_start)
 				local_timing_end(.linux_frame_until_present, frame_start)
 				if startup_ready != {} {
@@ -1642,6 +1646,7 @@ app_main :: proc() {
 				location_captured ||
 				overlay_captured
 			ctx_captured := ui.ctx_open
+			row_menu_open := ui.row_menu >= 0 || ui.member_menu >= 0
 			background_captured := shell_captured || ctx_captured || settings_modal(&ui)
 			if ui.add_account_open && !background_captured {
 				for page in Page {
@@ -1870,6 +1875,19 @@ app_main :: proc() {
 					if !shell_overlay_open(&ui) {handle_geo(&ui)}
 				}
 			}
+			oota_available :=
+				ui.account_ref != "" &&
+				ui.page == .Chats &&
+				ui.selected >= 0 &&
+				!background_captured &&
+				!child_captured &&
+				!row_menu_open &&
+				ui.row_menu < 0 &&
+				ui.member_menu < 0 &&
+				!modal_open(&ui) &&
+				len(ui.sel_copy) == 0 &&
+				!drag_moved
+			oota_pointer(oota_available ? .Available : .Blocked)
 			// Keep the held target still until its release has been dispatched.
 			if mouse_released() &&
 			   touch_field.id != 0 &&

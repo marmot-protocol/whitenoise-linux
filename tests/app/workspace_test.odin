@@ -27,6 +27,29 @@ workspace_load_boundaries :: proc(t: ^testing.T) {
 	fresh: Ui_State
 	load_settings(&fresh, .Preferences)
 	testing.expect_value(t, fresh.prefs.crop_avatar_shape, Crop_Shape.Circle)
+	default_relays := []string{"wss://relay.ditto.pub", "wss://relay.primal.net"}
+	if !testing.expect_value(t, len(fresh.prefs.fetch_relays), len(default_relays)) {return}
+	for relay, i in default_relays {testing.expect_value(t, fresh.prefs.fetch_relays[i], relay)}
+
+	relay_seeds := []struct {
+		stored:   string,
+		expected: []string,
+	} {
+		{`["wss://relay.ditto.pub","wss://relay.primal.net"]`, default_relays},
+		{`["wss://custom.example"]`, {"wss://custom.example"}},
+	}
+	for seed in relay_seeds {
+		data := fmt.tprintf(`{{"prefs":{{"zoom_pct":100,"fetch_relays":%s}}}}`, seed.stored)
+		if !testing.expect_value(
+			t,
+			os.write_entire_file(settings_path(), transmute([]u8)data),
+			nil,
+		) {return}
+		ui: Ui_State
+		load_settings(&ui, .Preferences)
+		if !testing.expect_value(t, len(ui.prefs.fetch_relays), len(seed.expected)) {return}
+		for relay, i in seed.expected {testing.expect_value(t, ui.prefs.fetch_relays[i], relay)}
+	}
 
 	seeds := []struct {
 		prefs:    string,

@@ -845,11 +845,13 @@ render_range :: proc(
 		case .Overlay_End:
 			pop(&overlay_colors)
 		case .Custom:
-			// 3D tiles; the payload's first field says which kind.
+			// The payload's first field selects the drawing code.
 			data := render_command.custom.custom
 			switch (^Model_Kind)(data)^ {
 			case .Mesh:
 				stl_draw((^Stl_View)(data), bounds)
+			case .Oota_Staff:
+				oota_draw_staff((^Oota_Song)(data), bounds)
 			case .Spinner:
 				vertices: [18 * 6]rl.Vertex
 				phase := rl.GetTime() * 5

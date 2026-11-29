@@ -2,14 +2,14 @@
 // drawn as a card under the body instead of a bare token.
 //
 // The event is pulled by id from the user's fetch relays (Settings >
-// Connection, ditto + primal by default) plus any relay hints the nevent
+// Connection) plus any relay hints the nevent
 // carries, on its own thread, and cached twice: in memory for the
 // session and as <home>/events/<id>.json across runs. Notes, replies,
 // articles, pull requests and issues render as author + text; patches
 // show their mail subject, description and a literal, colored diff. Product and
 // geocache cards show their metadata. Highlights quote the selected
-// text with context, commentary and source attribution. Other kinds
-// show raw event JSON.
+// text with context, commentary and source attribution. Ocarina songs
+// play from their note tags. Other kinds show raw event JSON.
 // Note text goes through marmot's
 // markdown parser like a chat body; image links are fetched into memory
 // for this session and drawn inline. Every card offers one
@@ -105,6 +105,7 @@ Nev_Card :: struct {
 	geocache:  Nev_Geocache,
 	highlight: Nev_Highlight,
 	patch:     Nev_Patch,
+	oota:      ^Oota_Song,
 	done:      bool, // fetch finished; raw == "" then means not found
 	kind:      i64,
 	pubkey:    string,
@@ -489,6 +490,9 @@ nev_parse :: proc(body: []u8, shape: Nev_Shape, key: string = "") -> (card: Nev_
 	if card.kind == NEV_PRODUCT_KIND {card.product = nev_product_parse(ev)}
 	if card.kind == NEV_GEOCACHE_KIND {card.geocache = nev_geocache_parse(ev)}
 	if card.kind == NEV_HIGHLIGHT_KIND {card.highlight = nev_highlight_parse(ev)}
+	if OOTA_SUPPORTED && card.kind == NEV_OOTA_KIND {
+		card.oota = oota_parse(ev["tags"].(json.Array) or_else nil)
+	}
 	if card.kind == NEV_PULL_REQUEST_KIND || card.kind == NEV_ISSUE_KIND {
 		tags, _ := ev["tags"].(json.Array)
 		for tag in tags {
@@ -532,6 +536,10 @@ nev_card_free :: proc(card: ^Nev_Card) {
 	blocks_free(card.blocks)
 	nev_product_free(&card.product)
 	nev_geocache_free(&card.geocache)
+	if card.oota != nil {
+		delete(card.oota.title)
+		free(card.oota)
+	}
 	card^ = {}
 }
 
@@ -587,6 +595,7 @@ drain_nev :: proc() {
 			card.highlight.fonts = strings.repeat(string(font[:]), len(card.content))
 		} else if nev_has_renderer(card.kind) &&
 		   card.kind != NEV_PATCH_KIND &&
+		   card.kind != NEV_OOTA_KIND &&
 		   len(card.content) > 0 &&
 		   g_client != nil {
 			doc: ^marmot.Markdown_Document
@@ -668,6 +677,7 @@ nev_has_renderer :: proc(kind: i64) -> bool {
 		kind == NEV_PATCH_KIND ||
 		kind == NEV_HIGHLIGHT_KIND ||
 		kind == NEV_PRODUCT_KIND ||
+		(OOTA_SUPPORTED && kind == NEV_OOTA_KIND) ||
 		kind == NEV_GEOCACHE_KIND \
 	)
 }
@@ -697,7 +707,7 @@ nev_card :: proc(id: u32, evid: string, token: string, hints: []string) {
 			card.kind == NEV_ISSUE_KIND) &&
 		len(card.raw) > 0
 	highlight := card.kind == NEV_HIGHLIGHT_KIND && len(card.raw) > 0
-	width := att_w(git_card || highlight ? 520 : 320)
+	width := att_w(git_card || highlight || card.oota != nil ? 520 : 320)
 	padding := u16(git_card || highlight ? 20 : 12)
 	inner_w := width - f32(padding * 2)
 
@@ -733,7 +743,8 @@ nev_card :: proc(id: u32, evid: string, token: string, hints: []string) {
 						)
 					}
 				} else {
-					nendo.text(ICON_GLOBE, {font = FONT_ICON, size = 11, color = TEXT_LO})
+					icon := card.kind == NEV_OOTA_KIND ? "\uf001" : ICON_GLOBE
+					nendo.text(icon, {font = FONT_ICON, size = 11, color = TEXT_LO})
 				}
 				switch {
 				case len(card.raw) == 0:
@@ -742,6 +753,8 @@ nev_card :: proc(id: u32, evid: string, token: string, hints: []string) {
 					eyebrow(tr("PRODUCT"))
 				case card.kind == NEV_GEOCACHE_KIND:
 					eyebrow(tr("GEOCACHE"))
+				case card.kind == NEV_OOTA_KIND:
+					eyebrow(tr("OCARINA"))
 				case git_card:
 					nendo.text(
 						card.kind == NEV_PATCH_KIND ? tr("PATCH") : (card.kind == NEV_ISSUE_KIND ? tr("ISSUE") : tr("PULL REQUEST")),
@@ -784,6 +797,8 @@ nev_card :: proc(id: u32, evid: string, token: string, hints: []string) {
 			nev_geocache_card(id, evid, card, inner_w)
 		case card.kind == NEV_HIGHLIGHT_KIND:
 			nev_highlight_card(id, evid, card, inner_w)
+		case card.kind == NEV_OOTA_KIND:
+			oota_card(id, evid, card.oota, inner_w)
 		case textual || card.kind == NEV_PATCH_KIND:
 			if git_card {
 				if nendo.box(nendo.id("NevGitTitle", id))(

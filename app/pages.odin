@@ -1242,6 +1242,7 @@ account_workspace_clear :: proc(ui: ^Ui_State) {
 	if preview_shown {preview_close()}
 	web_close()
 	nes_close()
+	oota_cancel()
 	voice_cancel(); editor_forget(ui); session_buffer_forget(&ui.compose)
 	touch_field = {}
 	compose_keyboard = false

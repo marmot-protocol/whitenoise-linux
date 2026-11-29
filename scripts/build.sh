@@ -479,6 +479,13 @@ if [ "${1:-}" != sources ]; then
     build_cache_store "$PDF_KEY" "$HERE/build/pdf.stamp" "$HERE/build/wn-pdf"
   fi
   if [ "$(uname -s)" = Linux ]; then
+    OCARINA_KEY="$(native_key 'ocarina O2 Wall Wextra sdl3 m' "$HERE/app/ocarina.c" "$HERE/build/libwnipc.a")"
+    if ! build_cache_fresh "$OCARINA_KEY" "$HERE/build/ocarina.stamp" "$HERE/build/wn-ocarina"; then
+      rm -f "$HERE/build/ocarina.stamp" "$HERE/build/wn-ocarina"
+      cc -O2 -Wall -Wextra "$HERE/app/ocarina.c" "$HERE/build/libwnipc.a" \
+        $(pkg-config --cflags --libs sdl3) -pthread -lm -o "$HERE/build/wn-ocarina"
+      build_cache_store "$OCARINA_KEY" "$HERE/build/ocarina.stamp" "$HERE/build/wn-ocarina"
+    fi
     # Explicit, permission-backed one-shot location through the desktop portal.
     LOCATION_KEY="$(native_key 'location O2 Wall Wextra gio m' "$HERE/app/location.c")"
     if ! build_cache_fresh "$LOCATION_KEY" "$HERE/build/location.stamp" "$HERE/build/wn-location"; then

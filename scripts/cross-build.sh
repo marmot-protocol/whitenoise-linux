@@ -321,6 +321,13 @@ for speech in tts stt; do
   fi
 done
 if [ "$SYSTEM" = Linux ]; then
+  OCARINA_KEY="$(cross_pkg_key sdl3)"
+  KEY="$(cross_key "$LINK_ID ocarina $OCARINA_KEY" "$HERE/app/ocarina.c" "${APP_HEADERS[@]}" "$OUT/libwnipc.a")"
+  if ! cross_fresh ocarina "$KEY" "$OUT/wn-ocarina"; then
+    "$CC" "${CFLAGS[@]}" "$HERE/app/ocarina.c" "$OUT/libwnipc.a" \
+      $(pkg-config --cflags --libs sdl3) "${SYSTEM_LIBS[@]}" "${RPATH[@]}" -o "$OUT/wn-ocarina"
+    cross_store ocarina "$KEY" "$OUT/wn-ocarina"
+  fi
   LOCATION_KEY="$(cross_pkg_key gio-2.0)"
   KEY="$(cross_key "$LINK_ID location $LOCATION_KEY" "$HERE/app/location.c" "${APP_HEADERS[@]}")"
   if ! cross_fresh location "$KEY" "$OUT/wn-location"; then
