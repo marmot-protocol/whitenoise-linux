@@ -77,7 +77,7 @@ settings_viewport :: proc(t: ^testing.T) {
 				section: Settings_Section,
 				anchor:  string,
 				id:      string,
-			}{{.Home, "", "SettingsSearchBox"}, {.Appearance, "", "RowZoom"}, {.Notifications, "", "NotifyTest"}, {.Chats, "", "SettingsFolderNew"}, {.Language, "", "RowLang"}, {.Account, "", "RowEditProfile"}, {.Privacy, "", "RowTelemetry"}, {.Connection, "", "AddRelayRow"}, {.Advanced, "", "RowAudit"}, {.Help, "", "SupportChat"}, {.Language, "RowLang", "RowLang"}, {.Connection, "AddRelayRow", "AddRelayRow"}, {.Connection, "AddFetchRow", "AddFetchRow"}, {.Connection, "ClientBox", "ClientBox"}, {.Account, "NpubRow", "NpubRow"}, {.Account, "RowVaultPw", "RowVaultPw"}, {.Account, "RowReveal", "RowReveal"}, {.Account, "KpStatus", "KpStatus"}, {.Account, "RowRotate", "RowRotate"}, {.Privacy, "RowTelemetry", "RowTelemetry"}, {.Advanced, "RowAudit", "RowAudit"}, {.Advanced, "RowDevMode", "RowDevMode"}, {.Help, "SupportChat", "SupportChat"}, {.Help, "RowShortcuts", "RowShortcuts"}, {.Help, "AboutCredits", "AboutCredits"}}) {
+			}{{.Home, "", "SettingsSearchBox"}, {.Appearance, "", "RowZoom"}, {.Notifications, "", "NotifyTest"}, {.Chats, "", "RowQuick"}, {.Folders, "", "SettingsFolderNew"}, {.Language, "", "RowLang"}, {.Account, "", "RowEditProfile"}, {.Privacy, "", "RowTelemetry"}, {.Connection, "", "AddRelayRow"}, {.Advanced, "", "RowAudit"}, {.Help, "", "SupportChat"}, {.Language, "RowLang", "RowLang"}, {.Connection, "AddRelayRow", "AddRelayRow"}, {.Connection, "AddFetchRow", "AddFetchRow"}, {.Connection, "ClientBox", "ClientBox"}, {.Account, "NpubRow", "NpubRow"}, {.Account, "RowVaultPw", "RowVaultPw"}, {.Account, "RowReveal", "RowReveal"}, {.Account, "KpStatus", "KpStatus"}, {.Account, "RowRotate", "RowRotate"}, {.Privacy, "RowTelemetry", "RowTelemetry"}, {.Advanced, "RowAudit", "RowAudit"}, {.Advanced, "RowDevMode", "RowDevMode"}, {.Help, "SupportChat", "SupportChat"}, {.Help, "RowShortcuts", "RowShortcuts"}, {.Help, "AboutCredits", "AboutCredits"}}) {
 			if target.id == "RowShortcuts" && tap_size() {continue}
 			settings_open(&ui, nil, target.section, anchor = target.anchor)
 			for _ in 0 ..< 3 {settings_test_frame(&ui)}
@@ -466,7 +466,7 @@ settings_test_appearance_reflow :: proc(t: ^testing.T, ui: ^Ui_State) {
 			"Compact Back must open the categories",
 		)
 		for _ in 0 ..< 3 {settings_test_frame(ui)}
-		for category in ([]Settings_Section{.Appearance, .Notifications, .Chats, .Language, .Account, .Privacy, .Connection, .Advanced, .Help}) {
+		for category in ([]Settings_Section{.Appearance, .Notifications, .Chats, .Folders, .Language, .Account, .Privacy, .Connection, .Advanced, .Help}) {
 			testing.expectf(
 				t,
 				nendo.element(nendo.id("SettingsNav", u32(category))).found,
@@ -532,7 +532,7 @@ settings_test_search_routes :: proc(t: ^testing.T, ui: ^Ui_State) {
 			anchor:       string,
 			control:      string,
 			editor_focus: Focus,
-		}{{"Mute a conversation", .Mute, "MuteHelp", "", .Compose}, {"Launch at login", .Advanced, "RowLaunch", "TgLaunch", .Compose}, {"developer mode", .Advanced, "RowDevMode", "TgDevMode", .Compose}, {"Center the conversation", .Appearance, "RowCentered", "TgCentered", .Compose}, {"Restore the last chat", .Advanced, "RowRestore", "TgRestore", .Compose}, {"Change your GM", .Chats, "RowGm", "GmBox", .Gm}, {"Choose where events open", .Connection, "ClientBox", "ClientBox", .Client}, {"vault password", .Account, "RowVaultPw", "VaultPwBtn", .Compose}}) {
+		}{{"Mute a conversation", .Mute, "MuteHelp", "", .Compose}, {"Launch at login", .Advanced, "RowLaunch", "TgLaunch", .Compose}, {"developer mode", .Advanced, "RowDevMode", "TgDevMode", .Compose}, {"Center the conversation", .Appearance, "RowCentered", "TgCentered", .Compose}, {"Restore the last chat", .Advanced, "RowRestore", "TgRestore", .Compose}, {"Change your GM", .Chats, "RowGm", "GmBox", .Gm}, {"organize folders", .Folders, "SettingsFolderActions", "", .Compose}, {"Choose where events open", .Connection, "ClientBox", "ClientBox", .Client}, {"vault password", .Account, "RowVaultPw", "VaultPwBtn", .Compose}}) {
 		when ODIN_OS == .OpenBSD || ODIN_PLATFORM_SUBTARGET == .Android {
 			if target.anchor == "RowLaunch" {continue}
 		}

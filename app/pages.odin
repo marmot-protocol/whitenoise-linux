@@ -15,9 +15,10 @@ import marmot "../marmot"
 
 handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	left_released := rl.IsMouseButtonReleased(.LEFT) || forced_release
+	archive_visible := archive_rows_visible(ui)
 	if ui.archive_press.action != .None {
 		// A skipped input frame means another surface captured the gesture.
-		if ui.page != .Archived ||
+		if !archive_visible ||
 		   client == nil ||
 		   ui.account_ref == "" ||
 		   ui.add_account_open ||
@@ -128,11 +129,7 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			return
 		}
 		settings_fields(ui)
-		if ui.settings_section == .Chats &&
-		   (ui.board_drag.kind != .None ||
-				   nendo.pointer_over(nendo.id("FolderBoard")) ||
-				   clicked("SettingsFolderNew")) &&
-		   handle_folder_board(ui) {return}
+		if ui.settings_section == .Folders && handle_folder_board(ui) {return}
 		if !settings_escape(ui) {handle_settings(ui, client)}
 		return
 	}
@@ -146,7 +143,7 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 
 	archive_click_same_poll := false
-	if ui.page == .Archived && mouse_pressed() {
+	if archive_visible && mouse_pressed() {
 		if left_released {
 			archive_press_clear(ui)
 			if point, ok := rl.GetCoalescedLeftClick(); ok {
@@ -184,32 +181,14 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 
 	if ui.page == .Chats {
-		ids := #sparse[Chat_Filter]string {
-			.Chats  = "AllPill",
-			.Unread = "UnreadPill",
-			.Groups = "GroupsPill",
-		}
-		for scope in Chat_Filter {
-			if !clicked(ids[scope]) && !(scope == .Chats && clicked("ChatListShowAll")) {continue}
-			ui.chat_filter = scope
-			ui.chat_folder = ""
-			ui.page = .Chats
-			clear(&ui.rail_rows)
-			if data := nendo.scroll(nendo.id("ChatList")); data.found {
-				data.position.y = 0
-			}
+		if clicked("ChatListShowAll") {
+			inbox_select_folder(ui, client, "")
 			return
 		}
-		if ui.prefs.recent_chats {
-			for name, i in ui.prefs.folders {
-				if !nendo.pointer_over(nendo.id("FolderPill", u32(i))) {continue}
-				ui.chat_filter, ui.chat_folder = .Chats, name
-				clear(&ui.rail_rows)
-				if data := nendo.scroll(nendo.id("ChatList")); data.found {
-					data.position.y = 0
-				}
-				return
-			}
+		for name, i in ui.prefs.folders {
+			if !nendo.pointer_over(nendo.id("FolderPill", u32(i))) {continue}
+			inbox_select_folder(ui, client, name == ui.chat_folder ? "" : name)
+			return
 		}
 	}
 
@@ -263,7 +242,6 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		}
 	}
 
-	// Archive actions live here because handle_chat only runs on Chats.
 	if ui.page == .Archived {
 		if clicked("ArchiveBack") {
 			clear(&ui.sidebar_filter)
@@ -276,21 +254,21 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			ui.focus = .Filter
 			return
 		}
-		if archive_click_same_poll || ui.archive_press.action != .None {
-			action, index := archive_action_at_pointer(ui)
-			if action == .None {return}
-			if !archive_click_same_poll &&
-			   (action != ui.archive_press.action ||
-					   ui.archived[index].group_id != ui.archive_press.group_id) {return}
-			switch action {
-			case .Restore:
-				start_archive_job(ui, client, ui.archived[index].group_id, .Restore_Chat)
-			case .Open:
-				select_archived_chat(ui, client, index)
-			case .None:
-			}
-			return
+	}
+	if archive_visible && (archive_click_same_poll || ui.archive_press.action != .None) {
+		action, index := archive_action_at_pointer(ui)
+		if action == .None {return}
+		if !archive_click_same_poll &&
+		   (action != ui.archive_press.action ||
+				   ui.archived[index].group_id != ui.archive_press.group_id) {return}
+		switch action {
+		case .Restore:
+			start_archive_job(ui, client, ui.archived[index].group_id, .Restore_Chat)
+		case .Open:
+			select_archived_chat(ui, client, index, from_folder = ui.page == .Chats)
+		case .None:
 		}
+		return
 	}
 
 	if ui.page == .Profile {
@@ -1221,7 +1199,9 @@ account_workspace_clear :: proc(ui: ^Ui_State) {
 	clear(&ui.rail_rows)
 	chat_members_free(&ui.chat_members); ui.chat_members_read = false
 	chat_members_free(&ui.archive_members)
+	ui.chat_members_failed, ui.archive_members_failed = false, false
 	ui.chat_folder_facts_attempted = {}
+	ui.chat_folder_facts_failed = {}
 	ui.chat_read_dirty = false
 	members_clear(ui)
 	ui.selected, ui.row_menu, ui.member_menu, ui.selected_contact = -1, -1, -1, -1
@@ -1232,6 +1212,8 @@ account_workspace_clear :: proc(ui: ^Ui_State) {
 	ui.peer_open, ui.qr_open, ui.fwd_open, ui.picker_open, ui.sticker_open =
 		false, false, false, false, false
 	ui.folder_open, ui.folder_menu_open, ui.mi_open, ui.pal_open = false, false, false, false
+	folder_editor_reset_members(ui)
+	ui.board_drag = {}
 	ui.compose_more, ui.fx_open = false, false
 	ui.composer_settings_from_chat = false
 	ui.settings_profile_return = false
@@ -2020,8 +2002,11 @@ chat_list_apply :: proc(
 	if job.include_archived && job.err == "" {archived_apply(ui, job)}
 	chat_members_free(&ui.chat_members)
 	ui.chat_members_read = job.read_members
+	ui.chat_members_failed = job.failed_members
 	ui.chat_folder_facts_attempted = job.read_facts
+	ui.chat_folder_facts_failed = job.failed_facts
 	if job.err != "" {
+		ui.chat_folder_facts_failed = job.read_facts
 		set_status(ui, fmt.aprintf(tr("Chat list failed: %s"), job.err), .Error)
 		return
 	}

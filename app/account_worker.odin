@@ -827,7 +827,7 @@ apply_archive_job :: proc(ui: ^Ui_State, job: ^Account_Job, live: ^Live) {
 				set_status(ui, tr("Couldn't open the restored chat. Please try again."), .Error)
 				return
 			}
-			ui.chat_filter = .Chats
+			inbox_select_folder(ui, nil, "")
 			clear(&ui.sidebar_filter)
 			if ui.new_chat_open {close_new_chat(ui)}
 		}

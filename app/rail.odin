@@ -40,17 +40,12 @@ rail_content :: proc(ui: ^Ui_State, page: Page) {
 		inbox: []Inbox_Row
 		chat_total: int
 		if page == .Chats {
-			chat_rows, chat_total = chat_rail_matches(ui)
-			inbox = inbox_rows(ui, chat_rows)
-			if ui.prefs.recent_chats && ui.chat_folder != "" {
-				sections, grouped := inbox_sections(ui, inbox)
-				for name, i in ui.prefs.folders {
-					if name != ui.chat_folder {continue}
-					section := sections[i]
-					inbox = grouped[section.start:section.start + section.count]
-					break
-				}
-			}
+			lookup: Folder_Lookup
+			if ui.chat_folder != "" {lookup = folder_lookup(ui)}
+			chat_rows, chat_total = chat_rail_matches(ui, lookup)
+			archive_count: int
+			inbox, archive_count = inbox_folder_rows(ui, chat_rows, lookup)
+			chat_total += archive_count
 		}
 		contact_rows: []Contact_Order
 		if page == .Contacts {
@@ -91,11 +86,9 @@ rail_content :: proc(ui: ^Ui_State, page: Page) {
 					}
 				} else if page == .Chats {
 					count = fmt.tprintf("%d", chat_total)
-					if len(ui.sidebar_filter) > 0 ||
-					   ui.chat_filter != .Chats ||
-					   ui.chat_folder != "" {
-						count = fmt.tprintf(tr("%d of %d"), len(inbox), chat_total)
-					}
+					if ui.chat_folder != "" {count = fmt.tprintf("%d", len(inbox))}
+					if len(ui.sidebar_filter) >
+					   0 {count = fmt.tprintf(tr("%d of %d"), len(inbox), chat_total)}
 				}
 				nendo.text(head, {font = FONT_TITLE, size = 16, color = SIDEBAR_TEXT})
 				nendo.text(count, {font = FONT_BODY, size = 12, color = SIDEBAR_DIM})
@@ -187,62 +180,28 @@ rail_content :: proc(ui: ^Ui_State, page: Page) {
 					if nendo.box(nendo.id("ChatFilters"))(
 					{width = nendo.grow(), gap = 4, clip = {x = true, scroll = true}},
 					) {
-						labels := #sparse[Chat_Filter]string {
-							.Chats  = tr("Chats"),
-							.Unread = tr("Unread"),
-							.Groups = tr("Groups"),
-						}
-						ids := #sparse[Chat_Filter]string {
-							.Chats  = "AllPill",
-							.Unread = "UnreadPill",
-							.Groups = "GroupsPill",
-						}
-						for t in Chat_Filter {
-							active := t == ui.chat_filter && ui.chat_folder == ""
-							if nendo.box(nendo.id(ids[t]))(
+						for name, i in ui.prefs.folders {
+							active := name == ui.chat_folder
+							if nendo.box(nendo.id("FolderPill", u32(i)))(
 							{
 								width = nendo.fit(min = tap_size() ? tap_min() : 0),
 								height = nendo.fit(min = tap_size() ? tap_min() : 0),
 								padding = {left = 8, right = 8, top = 5, bottom = 5},
-								align = {x = .Center, y = .Center},
+								gap = 4,
+								align = {y = .Center},
 								color = active ? SELECTED : (hovered() ? HOVER : {}),
 								radius = rr(6),
 							},
 							) {
+								folder_icon(ui, name, 12)
 								nendo.text(
-									labels[t],
+									folder_label(ui, name),
 									{
 										font = FONT_BODY,
 										size = 12,
 										color = active ? TEXT : TEXT_DIM,
 									},
 								)
-							}
-						}
-						if ui.prefs.recent_chats {
-							for name, i in ui.prefs.folders {
-								active := name == ui.chat_folder
-								if nendo.box(nendo.id("FolderPill", u32(i)))(
-								{
-									width = nendo.fit(min = tap_size() ? tap_min() : 0),
-									height = nendo.fit(min = tap_size() ? tap_min() : 0),
-									padding = {left = 8, right = 8, top = 5, bottom = 5},
-									gap = 4,
-									align = {y = .Center},
-									color = active ? SELECTED : (hovered() ? HOVER : {}),
-									radius = rr(6),
-								},
-								) {
-									folder_icon(ui, name, 12)
-									nendo.text(
-										name,
-										{
-											font = FONT_BODY,
-											size = 12,
-											color = active ? TEXT : TEXT_DIM,
-										},
-									)
-								}
 							}
 						}
 					}
