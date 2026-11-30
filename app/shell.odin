@@ -1219,7 +1219,7 @@ apply_tray :: proc(ui: ^Ui_State, start := rl.Tray_Startup.Visible) {
 	}
 	rl.InitTray(
 		LOGO_PNG,
-		"White Noise",
+		WIN_TITLE,
 		strings.clone_to_cstring(tr("Show"), context.temp_allocator),
 		strings.clone_to_cstring(tr("Quit"), context.temp_allocator),
 		start,
@@ -1240,7 +1240,8 @@ tray_tick :: proc(ui: ^Ui_State) {
 		return
 	}
 	tray_unread = total
-	label := total == 0 ? "White Noise" : fmt.tprintf(tr("White Noise · %d unread"), total)
+	label :=
+		total == 0 ? WIN_TITLE : fmt.tprintf(tr(WN_STAGING ? N_("White Noise Staging · %d unread") : N_("White Noise · %d unread")), total)
 	rl.SetTrayTooltip(strings.clone_to_cstring(label, context.temp_allocator))
 }
 

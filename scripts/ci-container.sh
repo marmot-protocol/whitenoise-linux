@@ -7,7 +7,7 @@ reserve=$((8 * 1024 * 1024))
 available_kib() { awk '/^MemAvailable:/ {print $2}' /proc/meminfo; }
 case "${1:-}" in
   start)
-    kind="${2:?Expected native, cross, flatpak, or arch}"
+    kind="${2:?Expected native, cross, or flatpak}"
     args=()
     if ! command -v podman >/dev/null; then
       sudo apt-get update
@@ -38,10 +38,6 @@ case "${1:-}" in
         ;;
       flatpak)
         image=ghcr.io/flathub-infra/flatpak-github-actions:gnome-50
-        args+=(--privileged)
-        ;;
-      arch)
-        image=docker.io/library/archlinux:base-devel
         args+=(--privileged)
         ;;
       *)
@@ -83,7 +79,7 @@ case "${1:-}" in
     podman rm --force --ignore "$name"
     ;;
   *)
-    echo "Usage: $0 start <native|cross|flatpak|arch> | debian-sdk-key | run <script> | stop" >&2
+    echo "Usage: $0 start <native|cross|flatpak> | debian-sdk-key | run <script> | stop" >&2
     exit 2
     ;;
 esac

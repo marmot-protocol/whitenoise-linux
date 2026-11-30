@@ -3,7 +3,9 @@ package main
 
 import "core:strings"
 
-when ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android {
+_ :: strings
+
+when APPIMAGE_UPDATES {
 	@(private)
 	Update_Mode :: enum {
 		Manual,

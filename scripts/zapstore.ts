@@ -15,7 +15,7 @@
 // scripts/publish.sh passes the notes and checksum-verified packages
 // from the current stable GitHub release:
 //
-//   ZAPSTORE_SIGNER=bunker://... scripts/zapstore.ts v2026.10.21-build.1 \
+//   ZAPSTORE_SIGNER=bunker://... scripts/zapstore.ts v2026.10.21 \
 //     WhiteNoise-v2026.10.21-build.1-x86_64.AppImage \
 //     WhiteNoise-v2026.10.21-build.1-x86_64.flatpak \
 //     dev.ipf.whitenoise-linux-x86_64.asset.json release-notes.md
@@ -72,43 +72,22 @@ if (!signer) {
   process.exit(2);
 }
 
-// Resolve the published version from the tag, not local APP_VERSION.
-const tagVersion = tag.match(
-  /^v(\d{4})\.([1-9]|1[0-2])\.([1-9]|[12][0-9]|3[01])-build\.([1-9][0-9]*)$/,
-);
-if (!tagVersion) {
-  console.error(
-    `Release tag must look like v2026.10.21-build.1, got '${tag}'.`,
-  );
-  process.exit(2);
-}
-const [, year, month, day, revision] = tagVersion;
-const days = [
-  31,
-  Number(year) % 4 === 0 &&
-  (Number(year) % 100 !== 0 || Number(year) % 400 === 0)
-    ? 29
-    : 28,
-  31,
-  30,
-  31,
-  30,
-  31,
-  31,
-  30,
-  31,
-  30,
-  31,
-];
-if (Number(day) > days[Number(month) - 1]) {
-  throw new Error(`Invalid release date in ${tag}.`);
-}
-const version = `${year}.${month}.${day}+${revision}`;
-
 const root = `${import.meta.dir}/..`;
+if (!/^v\d{4}\.\d{2}\.\d{2}$/.test(tag)) {
+  throw new Error(`Expected vYYYY.MM.DD, got '${tag}'.`);
+}
 const commit = (
   await $`git -C ${root} rev-parse ${`refs/tags/${tag}^{commit}`}`.text()
 ).trim();
+const source = await $`git -C ${root} show ${`${commit}:app/advanced.odin`}`.text();
+const version = source.match(/^APP_VERSION :: "([^"]+)"/m)?.[1] ?? "";
+const publicTag = (
+  await $`bash ${`${root}/scripts/version.sh`} --release-tag ${version}`.text()
+).trim();
+if (publicTag !== tag) {
+  throw new Error(`Tag ${tag} does not match app version ${version}.`);
+}
+const packageVersion = `v${version.replace("+", "-build.")}`;
 const notes = await Bun.file(notesPath).text();
 const config = Bun.YAML.parse(await Bun.file(`${root}/zapstore.yaml`).text());
 // Zapstore whitelists only zapstore.yaml's pubkey. Another key's events would
@@ -317,7 +296,7 @@ for (const path of paths) {
     continue;
   }
   const format = FORMATS.find(
-    (f) => name === `WhiteNoise-${tag}-x86_64${f.suffix}`,
+    (f) => name === `WhiteNoise-${packageVersion}-x86_64${f.suffix}`,
   );
   if (!format || used.has(format.variant)) {
     throw new Error(`Unexpected or duplicate package: ${name}`);

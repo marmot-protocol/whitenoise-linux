@@ -8,11 +8,10 @@ watches the repo over Nostr and runs `act/workflows/` using the
 
 | File | Runs on | Notes |
 | --- | --- | --- |
-| `act/workflows/pr-native.yml` | ngit-ci | Classifies the exact proposal head against the public mirror's `master`. Runs the native Linux build and tests unless the proposal qualifies for the static lane. |
+| `act/workflows/pr-native.yml` | ngit-ci | Loads the policy and signer keys from mirrored `master`. Compares the exact proposal head against its signed `develop` or `master` target. Runs the native build and tests if that comparison is unavailable or the proposal does not qualify for the static lane. |
 | `act/workflows/pr-precommit.yml` | ngit-ci and GitHub | Canonical quality gate. Runs `.githooks/pre-commit` against the whole tree using an isolated Git index; normalization fails the gate. The hook maintains the byte-identical `.github/workflows/pr-precommit.yml` mirror. Edit the canonical file only. |
-| `act/workflows/release-android.yml` | ngit-ci | Builds and verifies a debug-signed ARM64 APK on every `master` push. Publishes it to Blossom. |
-| `.github/workflows/ci.yml` and `cross.yml` | GitHub Actions | Tests hourly Canary batches on Boat. Full PR builds, including cross builds, use GitHub-hosted runners without release credentials. |
-| `.github/workflows/release.yml` and `promote.yml` | GitHub Actions | Builds immutable release candidates from a green Canary. Promotion moves Latest without rebuilding. |
+| `.github/workflows/ci.yml` and `cross.yml` | GitHub Actions | Tests mirrored `develop` on Boat and uploads nightly staging packages. Full PR builds, including cross builds, use GitHub-hosted runners without release credentials. |
+| `.github/workflows/release.yml` and `promote.yml` | GitHub Actions | Builds the approved production source from `master`. Publication uses those same packages without rebuilding. |
 
 The static lane requires every introduced commit to be signed by a key in
 the base tree's `packaging/ci/team-signers.asc`. Each such commit needs one
@@ -26,6 +25,11 @@ the maintainer's review.
 The ngit coordinators run on exe.dev and dispatch to Boat. Their deployment
 files are on the `ci/boat-cutover` branch.
 
+The Android staging APK now comes from [GitHub nightly CI](../docs/building.md#download-nightly-staging-builds),
+not ngit or Blossom. It uses a new app ID and key, and cannot update the old
+APK or open its vault. Local debug builds still use the old app ID. Back up
+the old worker key if you need to update an existing debug install locally.
+
 ## Former wn-build-server setup
 
 Two independent coordinator/adapter pairs share the host's enforced CI resource
@@ -35,7 +39,7 @@ GitHub runner services and their routing are independent of these services.
 
 | Slot | Work | Selectors | Coordinator |
 | --- | --- | --- | --- |
-| 1 | Android debug APK | `wn-ngit-staging` | `npub1g60evye0t0adawuttrgl7xvymm7latgz86f6406kcfpx52mj8szqmjykaj` |
+| 1 | Former Android debug APK lane | `wn-ngit-staging` | `npub1g60evye0t0adawuttrgl7xvymm7latgz86f6406kcfpx52mj8szqmjykaj` |
 | 2 | PR checks | `ubuntu-24.04` | `npub16j3janvkrze82x22cl0f7p2nqeqlsck8dacfry4w58yh29gdlzxs4xdnv9` |
 
 `runner/` contains the SDK recipe, guest boot configuration, service templates,

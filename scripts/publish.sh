@@ -12,7 +12,7 @@ if [ "$#" -ne 1 ]; then
   exit 2
 fi
 TAG="$1"
-bash scripts/version.sh --tag "$TAG" >/dev/null
+[[ "$TAG" =~ ^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}$ ]] || { echo 'Expected vYYYY.MM.DD' >&2; exit 2; }
 
 for tool in bun nak gh git jq; do
   if ! command -v "$tool" >/dev/null; then
@@ -31,6 +31,11 @@ gh api "repos/$REPO/releases/latest" | jq -ej --arg tag "$TAG" '
   end
 ' > "$NOTES"
 git fetch -q "https://github.com/$REPO" "refs/tags/$TAG:refs/tags/$TAG"
+policy="$PWD/scripts"
+. "$policy/release-source.sh"
+version=$(release_version "refs/tags/$TAG^{commit}")
+[[ $(bash scripts/version.sh --release-tag "$version") == "$TAG" ]] || release_die 'Tag and app version differ'
+package="WhiteNoise-v${version/+/-build.}"
 
 PUBKEY="$(sed -n 's/^pubkey: //p' zapstore.yaml)"
 if [ -z "${ZAPSTORE_SIGNER:-}" ]; then
@@ -48,8 +53,8 @@ case "$ZAPSTORE_SIGNER" in
     ;;
 esac
 
-APPIMAGE="WhiteNoise-$TAG-x86_64.AppImage"
-FLATPAK="WhiteNoise-$TAG-x86_64.flatpak"
+APPIMAGE="$package-x86_64.AppImage"
+FLATPAK="$package-x86_64.flatpak"
 ORCHARD=dev.ipf.whitenoise-linux-x86_64
 METADATA="$ORCHARD.asset.json"
 MANIFEST="$ORCHARD.manifest.json"

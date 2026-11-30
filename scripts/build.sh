@@ -11,8 +11,8 @@
 #
 # Offline builds: run `scripts/build.sh fetch` (below) with network, or
 # place each `-commit` checkout at vendor/<name> and each `-file` download
-# at vendor/downloads/<name> and make marmot-c's crates available to cargo
-# (scripts/aur-source.sh). Either way the build then fetches nothing.
+# at vendor/downloads/<name> and make marmot-c's crates available to Cargo.
+# Either way the build then fetches nothing.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
@@ -217,11 +217,10 @@ fi
 pin() { sed -n "s/^$1-commit = //p" "$HERE/DEPS_PIN"; }
 # One pinned download, by name; prints its path under vendor/downloads.
 fetch() { bash "$HERE/scripts/fetch.sh" "$1" </dev/null; }
-# git apply inside build/<dir>. A source tarball unpacked inside some other
-# repository (an AUR helper's clone of the PKGBUILD) is not a repository of
-# its own, so git would use the outer one and silently skip every path
-# outside the current directory. Stopping discovery at build/ applies the
-# patch as a plain one in every layout, or fails loudly.
+# A source tarball unpacked inside another Git repository has no repository
+# of its own. Without a discovery limit, git apply would use the outer
+# repository and silently skip paths outside the current directory.
+# Stop discovery at build/ so the patch applies without a repository.
 apply_in_build() {
   local dir="$1"
   shift
@@ -398,10 +397,12 @@ if [ "${1:-}" != sources ]; then
     build_cache_store "$WS_KEY" "$HERE/build/ws/stamp" "$HERE/build/libwnws.a"
   fi
   if [ "$(uname -s)" = Linux ]; then
-    TRAY_KEY="$(native_key 'StatusNotifier O2 PIC' "$HERE/app/tray.c")"
+    TRAY_KEY="$(native_key "StatusNotifier O2 PIC staging=${WN_STAGING:-0}" "$HERE/app/tray.c")"
     if ! build_cache_fresh "$TRAY_KEY" "$HERE/build/tray.stamp" "$HERE/build/libwntray.a"; then
       rm -f "$HERE/build/tray.stamp"
-      cc -c -O2 -fPIC -Wall -Wextra $(pkg-config --cflags gio-2.0) "$HERE/app/tray.c" -o "$HERE/build/tray.o"
+      TRAY_FLAGS=()
+      if [ "${WN_STAGING:-0}" = 1 ]; then TRAY_FLAGS+=(-DWN_STAGING); fi
+      cc -c -O2 -fPIC -Wall -Wextra "${TRAY_FLAGS[@]}" $(pkg-config --cflags gio-2.0) "$HERE/app/tray.c" -o "$HERE/build/tray.o"
       ar rcs "$HERE/build/libwntray.a" "$HERE/build/tray.o"
       build_cache_store "$TRAY_KEY" "$HERE/build/tray.stamp" "$HERE/build/libwntray.a"
     fi
@@ -804,6 +805,7 @@ Linux)
 Darwin) APP_LIBS+=("$HERE/build/libwnsparkle.a") ;;
 OpenBSD) APP_LIBS+=("$HERE/build/libwnsandbox.a" "$HERE/build/sdl/lib/libSDL3.a") ;;
 esac
+if [ "${WN_STAGING:-0}" = 1 ]; then APP_ODIN_ARGS+=(-define:WN_STAGING=true); fi
 APP_INPUTS=("$HERE/app" "$HERE/marmot" "$HERE/lang" "$HERE/themes" "$CROP" "$HERE/vendor/common-passwords.txt" "$HERE/build/observability-tokens.toml")
 APP_OBJECT_KEY="$(native_compile_key "app Odin speed $ODIN_ENV" "${APP_INPUTS[@]}")"
 APP_KEY="$(native_key "app Odin speed $ODIN_LINK_ENV ${APP_ODIN_ARGS[*]}" "${APP_INPUTS[@]}" "${APP_LIBS[@]}")"

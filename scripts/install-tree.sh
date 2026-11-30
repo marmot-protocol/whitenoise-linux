@@ -90,8 +90,13 @@ cp "$HERE/assets/fonts/sidecar/"*.txt "$RES/licenses/"
 cp "$HERE/assets/fonts/kalam/"*.txt "$RES/licenses/"
 cp "$HERE/assets/fonts/w95fa/"*.txt "$RES/licenses/"
 
-sed "s|@ID@|$ID|g" "$HERE/assets/whitenoise-linux.desktop" \
-  > "$PREFIX/share/applications/$ID.desktop"
-sed "s|@ID@|$ID|g" "$HERE/assets/whitenoise-linux.metainfo.xml" \
-  > "$PREFIX/share/metainfo/$ID.metainfo.xml"
+desktop_args=(-e "s|@ID@|$ID|g")
+metainfo_args=(-e "s|@ID@|$ID|g")
+if [ "$ID" = dev.ipf.whitenoise.staging ]; then
+  # Keep the production app as the Marmot URL handler.
+  desktop_args+=(-e 's/^Name=White Noise$/Name=White Noise Staging/' -e '/^MimeType=/d')
+  metainfo_args+=(-e 's|<name>White Noise</name>|<name>White Noise Staging</name>|')
+fi
+sed "${desktop_args[@]}" "$HERE/assets/whitenoise-linux.desktop" > "$PREFIX/share/applications/$ID.desktop"
+sed "${metainfo_args[@]}" "$HERE/assets/whitenoise-linux.metainfo.xml" > "$PREFIX/share/metainfo/$ID.metainfo.xml"
 cp "$HERE/assets/whitenoise-linux.png" "$PREFIX/share/icons/hicolor/256x256/apps/$ID.png"

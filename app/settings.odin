@@ -182,7 +182,7 @@ settings_path :: proc(allocator := context.temp_allocator, filename := "settings
 	}
 	cfg, err := os.user_config_dir(allocator)
 	if err != nil {return ""}
-	return fmt.aprintf("%s/whitenoise/%s", cfg, filename, allocator = allocator)
+	return fmt.aprintf("%s/%s/%s", cfg, APP_DATA_NAME, filename, allocator = allocator)
 }
 
 

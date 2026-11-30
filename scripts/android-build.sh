@@ -117,11 +117,13 @@ prepare_odin() {
 odin_object() {
   odin build "$HERE/$1" -target:"$ODIN_TARGET" -subtarget:android -minimum-os-version:29 \
     -define:WN_TARGET="$TARGET" -build-mode:obj -use-single-module -reloc-mode:pic \
-    -out:"$OUT/$2.o"
+    -out:"$OUT/$2.o" "${@:3}"
 }
 
 build_native() {
   local source
+  local -a app_flags=()
+  if [ "${WN_STAGING:-0}" = 1 ]; then app_flags+=(-define:WN_STAGING=true); fi
   prepare_odin
   for source in helper_ipc decoder_ipc timestamp mesh_limits ws_shim; do
     "$CC" "${CFLAGS[@]}" -c "$HERE/app/$source.c" -o "$OUT/$source.o"
@@ -134,7 +136,7 @@ build_native() {
   "$CC" "${CFLAGS[@]}" -c "$ODIN_REAL/vendor/cgltf/src/cgltf.c" -o "$OUT/cgltf.o"
   "$AR" rcs "$OUT/cgltf.a" "$OUT/cgltf.o"
   env -u WN_METRICS_WRITE_TOKEN -u WN_AUDIT_WRITE_TOKEN bash "$HERE/scripts/observability.sh"
-  odin_object app app
+  odin_object app app "${app_flags[@]}"
   "$TOOLS/llvm-objcopy" --redefine-sym main=wn_odin_main "$OUT/app.o" "$OUT/android-app.o"
   "$CC" "${CFLAGS[@]}" -shared "$OUT/android-app.o" "$HERE/packaging/android/native/main.c" \
     "$OUT/libwnws.a" "$OUT/libwnipc.a" "$OUT/libwndecoder.a" "$OUT/libwntimestamp.a" \
@@ -165,7 +167,8 @@ build_native() {
 }
 
 package_apk() {
-  local apk="$OUT/apk" library name dependency normalized jar java tools
+  local apk="$OUT/apk" library name dependency normalized jar java tools manifest
+  local -a link_flags=()
   java="${JAVA_HOME:?Set JAVA_HOME to a JDK 17 or newer installation}"
   jar="$SDK/platforms/android-36/android.jar"
   tools="$SDK/build-tools/36.0.0"
@@ -229,7 +232,15 @@ FONTCONFIG
   mkdir -p "$apk/res/drawable" "$apk/generated"
   cp "$HERE/assets/whitenoise-linux.png" "$apk/res/drawable/whitenoise.png"
   "$tools/aapt2" compile --dir "$apk/res" -o "$apk/resources.zip"
-  "$tools/aapt2" link -I "$jar" --manifest "$HERE/packaging/android/AndroidManifest.xml" \
+  manifest="$HERE/packaging/android/AndroidManifest.xml"
+  if [ "${WN_STAGING:-0}" = 1 ]; then
+    sed 's/android:label="White Noise"/android:label="White Noise Staging"/' "$manifest" > "$apk/AndroidManifest.xml"
+    manifest="$apk/AndroidManifest.xml"
+    link_flags+=(--rename-manifest-package dev.ipf.whitenoise.linux.staging
+      --custom-package dev.ipf.whitenoise.linux --replace-version
+      --version-code "${WN_ANDROID_VERSION_CODE:?Set the staging Android version code}")
+  fi
+  "$tools/aapt2" link -I "$jar" --manifest "$manifest" "${link_flags[@]}" \
     --version-name "$(bash "$HERE/scripts/version.sh")" \
     -A "$apk/assets" --java "$apk/generated" -o "$apk/unsigned.apk" "$apk/resources.zip"
   "$java/bin/javac" --release 11 -classpath "$jar" -d "$apk/classes" \
@@ -240,6 +251,11 @@ FONTCONFIG
   "$tools/d8" --min-api 29 --lib "$jar" --output "$apk" "${classes[@]}"
   (cd "$apk" && zip -q -r unsigned.apk classes.dex lib)
   "$tools/zipalign" -P 16 -f 4 "$apk/unsigned.apk" "$apk/aligned.apk"
+  if [ "${WN_STAGING:-0}" = 1 ]; then
+    # CI signs on the hosted runner, not on the worker executing develop.
+    mv "$apk/aligned.apk" "$OUT/WhiteNoise-$ABI-staging-unsigned.apk"
+    return
+  fi
   if [ ! -f "$HERE/build/android-debug.keystore" ]; then
     "$java/bin/keytool" -genkeypair -keystore "$HERE/build/android-debug.keystore" -storepass android \
       -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 3650 \

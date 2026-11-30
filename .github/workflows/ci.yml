@@ -4,7 +4,7 @@ name: CI
 on:
   workflow_dispatch:
   schedule:
-    - cron: '17 * * * *'
+    - cron: '17 3 * * *'
   pull_request:
 
 permissions:
@@ -13,8 +13,7 @@ permissions:
 concurrency:
   group: >-
     ${{ github.event_name == 'pull_request' && format('wn-pr-{0}', github.ref)
-    || (github.repository == 'marmot-protocol/whitenoise-linux' && github.ref == 'refs/heads/master' && 'wn-canary')
-    || format('ci-skipped-{0}', github.run_id) }}
+    || format('wn-nightly-{0}', github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -56,42 +55,50 @@ jobs:
             bash scripts/pr-gate.sh "$PR_BASE" "$PR_HEAD"
           fi
 
-  canary:
-    name: Select Canary batch
-    if: github.event_name != 'pull_request' && github.repository == 'marmot-protocol/whitenoise-linux' && github.ref == 'refs/heads/master'
+  nightly-source:
+    name: Select mirrored develop source
+    if: >-
+      github.event_name != 'pull_request' && github.repository == 'marmot-protocol/whitenoise-linux'
+      && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      actions: read
-      checks: read
     outputs:
-      build: ${{ steps.select.outputs.build }}
+      sha: ${{ steps.select.outputs.sha }}
+      mdk: ${{ steps.select.outputs.mdk }}
+      mdk_rc: ${{ steps.select.outputs.mdk_rc }}
+      version: ${{ steps.select.outputs.version }}
+      stem: ${{ steps.select.outputs.stem }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
+          ref: refs/heads/develop
           persist-credentials: false
-      - name: Check live refs and previous runs
+      - name: Record source, version, and MDK pin
         id: select
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/canary.sh select
+        run: |
+          sha=$(git rev-parse HEAD)
+          mdk=$(awk '$1 == "mdk-commit" && $2 == "=" {print $3}' DEPS_PIN)
+          mdk_rc=$(bash scripts/mdk-release.sh rc "$mdk")
+          version=$(bash scripts/version.sh)
+          printf 'sha=%s\nmdk=%s\nmdk_rc=%s\nversion=%s\nstem=WhiteNoise-%s-staging-%s\n' \
+            "$sha" "$mdk" "$mdk_rc" "$version" "$version" "${sha:0:8}" >> "$GITHUB_OUTPUT"
+          printf 'Staging source: %s\nMDK RC %s: %s\n' "$sha" "$mdk_rc" "$mdk"
 
   build:
     name: build + test
-    needs: [pr-gate, canary]
-    if: ${{ !cancelled() && (needs.pr-gate.outputs.lane == 'build' || needs.canary.outputs.build == 'true') }}
+    needs: [pr-gate, nightly-source]
+    if: ${{ !cancelled() && (needs.pr-gate.outputs.lane == 'build' || needs.nightly-source.result == 'success') }}
     runs-on: ubuntu-24.04
     environment: ${{ github.event_name == 'pull_request' && 'wn-github-pr' || 'wn-boat-build' }}
     permissions:
       contents: read
       actions: read
       checks: read
-    outputs:
-      smoked: ${{ steps.smoke.outcome == 'success' }}
     env:
       BOAT_CI_KEY: ${{ github.event_name != 'pull_request' && secrets.BOAT_CI_KEY || '' }}
+      WN_STAGING: ${{ github.event_name != 'pull_request' && '1' || '0' }}
+      WN_PACKAGE_STEM: ${{ needs.nightly-source.outputs.stem }}
     timeout-minutes: 90
     defaults:
       run:
@@ -99,44 +106,31 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
-          fetch-depth: ${{ github.event_name == 'pull_request' && 1 || 0 }}
+          ref: ${{ needs.nightly-source.outputs.sha || github.sha }}
           persist-credentials: false
-
-      # A selective rerun can reuse the original selector job's outputs.
-      - name: Recheck Canary before starting Boat
-        id: recheck
-        if: github.event_name != 'pull_request'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/canary.sh select
 
       - name: Start Ubuntu build environment
         id: start
-        if: github.event_name == 'pull_request' || steps.recheck.outputs.build == 'true'
         shell: bash
         run: bash scripts/ci-boat.sh start native
 
       # Fail a hung test before the job deadline.
       - name: Build and test
-        if: steps.start.outcome == 'success'
         timeout-minutes: 60
         run: scripts/build.sh test
 
-      - name: Name staging AppImage
-        if: steps.start.outcome == 'success'
+      - name: Name AppImage
         shell: bash
         run: |
-          version=$(bash scripts/version.sh)
-          echo "APPIMAGE_NAME=WhiteNoise-$version-staging-${GITHUB_SHA:0:8}-x86_64.AppImage" >> "$GITHUB_ENV"
+          stem=${WN_PACKAGE_STEM:-WhiteNoise-$(bash scripts/version.sh)-staging-${GITHUB_SHA:0:8}}
+          echo "APPIMAGE_NAME=$stem-x86_64.AppImage" >> "$GITHUB_ENV"
 
-      # Staging packages must not point AppImageUpdate at the release channel.
-      - name: Build staging AppImage
-        if: steps.start.outcome == 'success'
+      - name: Build AppImage without an update feed
         run: |
           rm -rf AppDir
-          scripts/install-tree.sh AppDir/usr whitenoise
+          id=whitenoise
+          if [[ $WN_STAGING == 1 ]]; then id=dev.ipf.whitenoise.staging; fi
+          scripts/install-tree.sh AppDir/usr "$id"
           wget -q -O linuxdeploy \
             "https://github.com/linuxdeploy/linuxdeploy/releases/download/$LINUXDEPLOY_VERSION/linuxdeploy-x86_64.AppImage"
           wget -q -O appimagetool \
@@ -148,23 +142,32 @@ jobs:
           ./appimagetool AppDir "$APPIMAGE_NAME"
 
       - name: Run the AppImage headless
-        id: smoke
-        if: steps.start.outcome == 'success'
         run: |
           chmod +x "$APPIMAGE_NAME"
-          SDL_VIDEODRIVER=dummy WN_SHOT=1 WN_VAULT_PW=ci-smoke ./"$APPIMAGE_NAME" "$(mktemp -d)"
+          export SDL_VIDEODRIVER=dummy WN_SHOT=1 WN_VAULT_PW=ci-smoke
+          scratch=$(mktemp -d)
+          trap 'rm -rf "$scratch"' EXIT
+          if [[ $WN_STAGING == 1 ]]; then
+            image=$(realpath "$APPIMAGE_NAME")
+            (cd "$scratch"; XDG_DATA_HOME="$scratch/data" XDG_CONFIG_HOME="$scratch/config" "$image")
+            test -s "$scratch/data/whitenoise-staging/vault.db"
+            test ! -e "$scratch/data/whitenoise"
+          else
+            ./"$APPIMAGE_NAME" "$scratch"
+          fi
 
       - name: Retrieve staging AppImage
-        if: steps.smoke.outcome == 'success'
+        if: github.event_name != 'pull_request'
         shell: bash
         run: bash scripts/ci-boat.sh pull "$APPIMAGE_NAME"
 
       - uses: actions/upload-artifact@v4
-        if: steps.smoke.outcome == 'success'
         with:
-          name: whitenoise-staging-x86_64
+          name: ${{ needs.nightly-source.outputs.sha && format('staging-input-appimage-{0}', needs.nightly-source.outputs.sha) || 'whitenoise-staging-x86_64' }}
           path: ${{ env.APPIMAGE_NAME }}
           if-no-files-found: error
+          overwrite: true
+          compression-level: 0
 
       - name: Stop build environment
         if: always() && steps.start.outcome != 'skipped' && steps.start.outcome != ''
@@ -176,20 +179,125 @@ jobs:
     if: needs.pr-gate.outputs.lane == 'build'
     uses: ./.github/workflows/cross.yml
 
-  advance:
-    name: Advance Canary
-    needs: [canary, build]
-    if: ${{ !cancelled() && needs.canary.outputs.build == 'true' && needs.build.result == 'success' && needs.build.outputs.smoked == 'true' }}
+  nightly-packages:
+    name: Build staging ${{ matrix.target }}
+    needs: [nightly-source, build]
+    if: ${{ !cancelled() && needs.nightly-source.result == 'success' && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
+    environment: wn-boat-build
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [flatpak, android]
+    defaults:
+      run:
+        shell: bash scripts/ci-boat.sh run {0}
+    env:
+      BOAT_CI_KEY: ${{ secrets.BOAT_CI_KEY }}
+      WN_STAGING: '1'
+      WN_ANDROID_VERSION_CODE: ${{ github.run_number }}
+      WN_SOURCE_SHA: ${{ needs.nightly-source.outputs.sha }}
+      WN_FLATPAK_BUNDLE: nightly-output/${{ needs.nightly-source.outputs.stem }}-x86_64.flatpak
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
+          ref: ${{ needs.nightly-source.outputs.sha }}
           persist-credentials: false
-      - name: Fast-forward Canary
+      - name: Start build environment
+        id: start
+        shell: bash
+        run: bash scripts/ci-boat.sh start '${{ matrix.target == 'android' && 'native' || 'flatpak' }}'
+      - name: Build and smoke Flatpak
+        if: matrix.target == 'flatpak'
+        run: |
+          mkdir -p nightly-output
+          bash scripts/staging-flatpak.sh "$WN_FLATPAK_BUNDLE" "$WN_SOURCE_SHA"
+      - name: Build unsigned Android APK
+        if: matrix.target == 'android'
+        run: |
+          export ANDROID_HOME="$RUNNER_TEMP/android-sdk"
+          export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 WN_ANDROID_BUILD_SCOPED=1
+          bash scripts/android-sdk.sh
+          bash scripts/android-build.sh android-arm64
+          mkdir -p nightly-output
+          mv build/cross/android-arm64/WhiteNoise-arm64-v8a-staging-unsigned.apk nightly-output/unsigned.apk
+      - name: Retrieve package
+        shell: bash
+        run: bash scripts/ci-boat.sh pull nightly-output
+      - uses: actions/upload-artifact@v4
+        with:
+          name: staging-input-${{ matrix.target }}-${{ env.WN_SOURCE_SHA }}
+          path: nightly-output/*
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+          retention-days: 3
+      - name: Stop build environment
+        if: always() && steps.start.outcome != 'skipped' && steps.start.outcome != ''
+        shell: bash
+        run: bash scripts/ci-boat.sh stop
+
+  nightly-artifacts:
+    name: Sign APK and upload staging packages
+    needs: [nightly-source, build, nightly-packages]
+    if: ${{ !cancelled() && needs.nightly-source.result == 'success' && needs.build.result == 'success' && needs.nightly-packages.result == 'success' }}
+    runs-on: ubuntu-24.04
+    environment: wn-staging-signing
+    env:
+      SHA: ${{ needs.nightly-source.outputs.sha }}
+      MDK: ${{ needs.nightly-source.outputs.mdk }}
+      MDK_RC: ${{ needs.nightly-source.outputs.mdk_rc }}
+      VERSION: ${{ needs.nightly-source.outputs.version }}
+      STEM: ${{ needs.nightly-source.outputs.stem }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: staging-input-*-${{ env.SHA }}
+          path: nightly-output
+          merge-multiple: true
+      - name: Check packages and install Android build tools
+        run: |
+          test -s "nightly-output/$STEM-x86_64.AppImage"
+          test -s "nightly-output/$STEM-x86_64.flatpak"
+          test -s nightly-output/unsigned.apk
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          if [[ ! -x $tools/apksigner ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;36.0.0'
+          fi
+          [[ $("$tools/aapt2" dump packagename nightly-output/unsigned.apk) == dev.ipf.whitenoise.linux.staging ]]
+          "$tools/aapt2" dump badging nightly-output/unsigned.apk | grep -Fx "native-code: 'arm64-v8a'"
+      - name: Sign and verify staging APK
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/canary.sh advance
+          KEYSTORE_BASE64: ${{ secrets.WN_STAGING_ANDROID_KEYSTORE_BASE64 }}
+          STOREPASS: ${{ secrets.WN_STAGING_ANDROID_STOREPASS }}
+        run: |
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          cd nightly-output
+          : "${KEYSTORE_BASE64:?Missing staging keystore}" "${STOREPASS:?Missing staging keystore password}"
+          umask 077
+          keystore=$(mktemp "$RUNNER_TEMP/staging.XXXXXXXX.p12")
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$keystore"
+          unset KEYSTORE_BASE64
+          apk="$STEM-arm64-v8a.apk"
+          "$tools/apksigner" sign --ks "$keystore" --ks-type PKCS12 --ks-key-alias whitenoise-staging \
+            --ks-pass env:STOREPASS --key-pass env:STOREPASS --v4-signing-enabled false --out "$apk" unsigned.apk
+          "$tools/apksigner" verify --print-certs "$apk"
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          rm unsigned.apk
+      - name: Record source provenance
+        run: |
+          jq -n --arg sha "$SHA" --arg mdk "$MDK" --arg rc "$MDK_RC" --arg version "$VERSION" \
+            '{app_sha: $sha, mdk_commit: $mdk, mdk_rc: $rc, app_version: $version}' > nightly-output/provenance.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: whitenoise-staging-${{ env.SHA }}
+          path: |
+            nightly-output/${{ env.STEM }}-x86_64.AppImage
+            nightly-output/${{ env.STEM }}-x86_64.flatpak
+            nightly-output/${{ env.STEM }}-arm64-v8a.apk
+            nightly-output/provenance.json
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0

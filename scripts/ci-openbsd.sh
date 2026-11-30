@@ -175,7 +175,7 @@ mkdir -p dist
 rsync -a "$guest:/mnt/build/work/dist/" dist/
 rsync -a "$guest:/mnt/build/work/build/openbsd/wn-odin-shot.png" "$out/"
 
-if [[ -z ${WN_RC_TAG:-} || ${GITHUB_REF:-} != refs/heads/master ]]; then
+if [[ -z ${WN_PACKAGE_VERSION:-} || ${GITHUB_REF:-} != refs/heads/master ]]; then
   exit 0
 fi
 update="$out/cargo-cache-update"

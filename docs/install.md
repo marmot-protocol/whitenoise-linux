@@ -4,13 +4,13 @@
 
 ### Four systems, three self-updaters, and a pile of tarballs you update by hand.
 
-Every tagged release publishes builds for Linux, Windows, macOS and OpenBSD on the [Releases](https://github.com/marmot-protocol/whitenoise-linux/releases) page. Which one you pick decides how it updates.
+Download builds for Linux, Windows, macOS, and OpenBSD from the [latest stable release](https://github.com/marmot-protocol/whitenoise-linux/releases/latest). Which one you pick decides how it updates.
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../assets/docs/install-updates-narrow-dark.svg">
   <source media="(max-width: 600px)" srcset="../assets/docs/install-updates-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="../assets/docs/install-updates-dark.svg">
-  <img alt="Who updates each package. Windows: Velopack checks at launch and every six hours, for the installer and the portable zip. AppImage: AppImageUpdate fetches signed deltas, with automatic downloads off until you opt in. macOS: Sparkle checks the Ed25519 signature before extracting. Flatpak: Orchard 0.3 or newer updates from outside the sandbox; the standalone bundle has no update remote. Arch: the AUR, with whitenoise-linux-bin or a source build. Tarballs for Linux and OpenBSD, and development builds: you download each release. AppImage and macOS update checks are off while a SOCKS5 proxy is configured." src="../assets/docs/install-updates-light.svg" width="880">
+  <img alt="Who updates each package. Windows: Velopack checks at launch and every six hours, for the installer and the portable zip. AppImage: AppImageUpdate fetches signed deltas, with automatic downloads off until you opt in. macOS: Sparkle checks the Ed25519 signature before extracting. Flatpak: Orchard 0.3 or newer updates from outside the sandbox; the standalone bundle has no update remote. Tarballs for Linux and OpenBSD, and development builds: you download each release. AppImage and macOS update checks are off while a SOCKS5 proxy is configured." src="../assets/docs/install-updates-light.svg" width="880">
 </picture>
 
 ## Run the AppImage
@@ -60,7 +60,7 @@ Windows and macOS builds do not run webxdc (`.xdc`) apps. Linux retains its WebK
 - **AppImage builds use [AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate).** It fetches signed delta updates. In Settings, About, choose "Check now" to check and download, or enable "Automatically download updates" to check at launch and every six hours. Automatic downloads are off until you enable them.
 - **macOS builds use [Sparkle](https://sparkle-project.org).** It handles update checks, download progress, and installation. Sparkle asks for permission to check automatically and verifies the update archive's Ed25519 signature before extraction.
 - **Settings, About is the control panel.** On Windows it shows the update state and has a "Check now" button; on macOS it has "Check now" and an automatic-checking preference.
-- **Flatpak, AUR, other tarballs, and development builds do not self-update.** A build run from anywhere else (a development build, a staging zip) has no updater and shows no update UI.
+- **Flatpak, Linux and OpenBSD tarballs, and development builds do not self-update.** Orchard can update Flatpak installs it manages.
 
 > [!WARNING]
 > AppImage and macOS update checks are disabled while a SOCKS5 proxy is configured, because their update frameworks cannot use the app's proxy settings safely. Download a release manually instead.
@@ -79,32 +79,6 @@ Existing AppImage and macOS versions without an updater need one manual upgrade 
 ## macOS asks about the developer once
 
 The macOS bundle is ad-hoc signed, not Developer ID signed or notarized, so macOS says it cannot verify the developer the first time you open it. Open it once with Control-click, Open (or System Settings, Privacy & Security, Open Anyway); after that it launches normally. A Developer ID signature and notarization need an Apple Developer account.
-
-## Three AUR packages, one `/usr/bin/whitenoise`
-
-| Package | What it installs | Build |
-| --- | --- | --- |
-| `whitenoise-linux-bin` | The `WhiteNoise-<version>-archlinux-x86_64.tar.zst` each release ships | CI builds it on Arch against the system SDL3, mpv and poppler, so installing compiles nothing |
-| `whitenoise-linux` | The latest release, from source | Every input is a checksummed source in its PKGBUILD, generated from `DEPS_PIN` by `scripts/aur-source.sh`; `build()` runs with the network off |
-| `whitenoise-linux-git` | The current master, from source | `prepare()` downloads every pinned input and `build()` runs with the network off |
-
-```sh
-yay -S whitenoise-linux-bin
-```
-
-Expect a long first build from `whitenoise-linux`: it compiles the Rust Marmot library.
-
-```sh
-yay -S whitenoise-linux
-```
-
-To build `whitenoise-linux-git` from a checkout:
-
-```sh
-cd packaging/arch/whitenoise-linux-git && makepkg -si
-```
-
-The three packages conflict with each other and with `whitenoise-git`, the Flutter client, because all of them install `/usr/bin/whitenoise`.
 
 ## OpenBSD
 

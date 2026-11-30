@@ -32,9 +32,9 @@ test-reload:
 translations:
     @scripts/update-translations.sh
 
-# Queue promotion of the specified immutable release candidate.
-release tag:
-    @scripts/release.sh "$@"
+# Tag the soaked production run and queue publication.
+tag-release tag run:
+    @bash scripts/tag-release.sh "$@"
 
 # Sign and announce the specified GitHub Latest release.
 publish tag:
