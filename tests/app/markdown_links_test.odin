@@ -153,4 +153,54 @@ markdown_links :: proc(t: ^testing.T) {
 			rl.EndDrawing()
 		}
 	}
+
+	token := strings.trim_prefix(TEST_PRIMAL, "https://primal.net/e/")
+	ditto := fmt.tprintf("https://ditto.pub/%s?shared=1#note", token)
+	snort := fmt.tprintf("https://snort.social/e/%s", token)
+	shared := fmt.ctprintf("See @%s and this note: <%s>\n\nAlso %s", ditto, TEST_PRIMAL, snort)
+	if !testing.expect_value(t, marmot.parse_markdown(client, shared, &doc), marmot.Status.OK) {
+		return
+	}
+	events: [dynamic]Md_Block_Ui
+	convert_blocks(&events, doc.blocks, doc.blocks_len, false)
+	marmot.markdown_document_free(doc)
+	defer blocks_free(events)
+	_, ref := nostr_at(token, 0)
+	old_cards, cards_on := nev_cards, gh_cards_on
+	nev_cards, gh_cards_on = nil, true
+	defer {delete(nev_cards); nev_cards, gh_cards_on = old_cards, cards_on}
+	note :: "A cached Nostr note."
+	nev_cards[ref.key] = {
+		kind    = 1,
+		done    = true,
+		raw     = "{}",
+		content = note,
+	}
+	for disabled in ([?]bool{false, true}) {
+		ui.prefs.disable_link_previews = disabled
+		clear(&sel_lines)
+		nendo.begin()
+		if nendo.box(nendo.id("NostrLinksSmoke"))(
+		{direction = .Column, width = nendo.fixed(440), padding = nendo.pad(20), color = BG},
+		) {md_blocks(events[:], 100, true, 400)}
+		commands := nendo.end(0)
+		shown := strings.builder_make(context.temp_allocator)
+		ditto_link := false
+		for cmd in commands {
+			if cmd.kind != .Text {continue}
+			strings.write_string(&shown, cmd.text.text)
+			if cmd.text.color == ACCENT &&
+			   strings.has_prefix(cmd.text.text, "@https://ditto.pub/") {ditto_link = true}
+		}
+		visible := strings.to_string(shown)
+		testing.expect_value(t, strings.count(visible, note), disabled ? 0 : 3)
+		testing.expect_value(t, strings.contains(visible, ditto), disabled)
+		testing.expect_value(t, ditto_link, disabled)
+		testing.expect(t, strings.contains(visible, "and this note:"))
+		if !disabled {
+			rl.BeginDrawing(); render_nendo(commands)
+			rl.TakeScreenshot("/tmp/wn-nostr-web-links.png")
+			rl.EndDrawing()
+		}
+	}
 }

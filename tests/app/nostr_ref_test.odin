@@ -175,8 +175,36 @@ njump_references :: proc(t: ^testing.T) {
 		_, ref := nostr_at(fmt.tprintf("%s%s", prefix, TEST_NADDR), 0)
 		testing.expect_value(t, ref.kind, Nostr_Kind.None)
 	}
-	_, invalid := nostr_at("https://njump.me/nevent1qqqq", 0)
-	testing.expect_value(t, invalid.kind, Nostr_Kind.Invalid)
+}
+
+@(test)
+nostr_web_event_urls :: proc(t: ^testing.T) {
+	token := strings.trim_prefix(TEST_PRIMAL, "https://primal.net/e/")
+	_, expected := nostr_at(token, 0)
+	for route in ([?]string{"https://ditto.pub/", "https://PRIMAL.NET/e/", "https://snort.social/e/", "https://nostrudel.ninja/l/", "https://committish.app/", "https://gitworkshop.dev/", "https://nostrhub.io/"}) {
+		url := fmt.tprintf("%s%s?shared=1#note", route, token)
+		text := fmt.tprintf("see (%s), next", url)
+		end, ref := nostr_at(text, len("see ("))
+		testing.expect_value(t, end, len("see (") + len(url))
+		testing.expect_value(t, ref.kind, Nostr_Kind.Event)
+		testing.expect_value(t, ref.key, expected.key)
+		testing.expect_value(t, ref.token, token)
+		if testing.expect_value(t, len(ref.relays), len(expected.relays)) {
+			for relay, i in ref.relays {testing.expect_value(t, relay, expected.relays[i])}
+		}
+	}
+	_, article := nostr_at("https://primal.net/a/" + TEST_NADDR, 0)
+	testing.expect_value(t, article.kind, Nostr_Kind.Address)
+	for url in ([?]string{fmt.tprintf("https://ditto.pub.example/%s", token), fmt.tprintf("https://ditto.pub@other.example/%s", token), fmt.tprintf("https://ditto.pub/%s.png", token), fmt.tprintf("https://ditto.pub/%s/other", token), fmt.tprintf("https://ditto.pub/search?q=%s", token), fmt.tprintf("https://primal.net/E/%s", token)}) {
+		_, ref := nostr_at(url, 0)
+		testing.expect_value(t, ref.kind, Nostr_Kind.None)
+	}
+	for url in ([?]string{"https://ditto.pub/nevent1qqqq", "https://njump.me/nevent1qqqq"}) {
+		segs := inline_segs(fmt.tprintf("see %s", url))
+		if testing.expect_value(t, len(segs), 2) {
+			testing.expect_value(t, segs[1].url, url)
+		}
+	}
 }
 
 // SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=mention_wrap_layout

@@ -1352,7 +1352,9 @@ body_link_runs :: proc(
 		// Empty destinations draw plain text, not invalid partial references.
 		if next, ref := nostr_at(text[:end], at); ref.kind != .None {
 			if mode != .Cards && (ref.kind == .Event || ref.kind == .Address) {
-				append(&runs, Inline_Link{start = at, end = next})
+				start := text[at] == '@' ? at + 1 : at
+				url := text[start] == 'h' ? text[start:next] : ""
+				append(&runs, Inline_Link{start = at, end = next, url = url})
 			}
 			at = next
 			continue

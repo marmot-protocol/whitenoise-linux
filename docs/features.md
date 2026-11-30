@@ -89,7 +89,7 @@ Long addresses in the guard scroll horizontally without breaking path words. Scr
 
 </details>
 
-### Cards for Nostr events and njump links
+### Cards for Nostr event links
 
 Linked Nostr events render as cards instead of raw identifiers. Cards with an Open in client button use your configured Nostr web client.
 
@@ -99,6 +99,7 @@ linked event copies the event object returned by the relay.
 
 | You paste or link | What you get |
 | --- | --- |
+| A `note`, `nevent`, or `naddr` link from Ditto, Primal, Snort, noStrudel, Committish, gitworkshop, or NostrHub | The same event card as a `nostr:` reference, even when the link is in a sentence |
 | `https://njump.me/<reference>` or `http://njump.me/<reference>` | The same as a `nostr:` reference: profile chips for `npub`/`nprofile`, event cards for `note`/`nevent`/`naddr` |
 | Oota ocarina song (kind 1853) | On desktop Linux, the card shows the fingerings on a five-line staff and highlights each note as it plays. |
 | Highlight (kind 9802, NIP-84) | The selected passage in large type, quieter context, avatar bylines, compact source tiles |

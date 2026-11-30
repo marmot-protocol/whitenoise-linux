@@ -23,8 +23,24 @@ Nostr_Ref :: struct {
 	relays:                         []string,
 }
 
-// Keep malformed public references whole too, so they get an error
-// instead of accidentally parsing a valid prefix of a broken token.
+@(private = "file")
+NOSTR_WEB_ROUTES :: [?]struct {
+	host, path: string,
+} {
+	{"ditto.pub", "/"},
+	{"njump.me", "/"},
+	{"primal.net", "/e/"},
+	{"primal.net", "/a/"},
+	{"snort.social", "/e/"},
+	{"snort.social", "/"},
+	{"nostrudel.ninja", "/n/"},
+	{"nostrudel.ninja", "/l/"},
+	{"committish.app", "/"},
+	{"gitworkshop.dev", "/"},
+	{"nostrhub.io", "/"},
+}
+
+// A malformed bare reference gets an error; a web URL stays a link.
 @(private)
 nostr_at :: proc(text: string, at: int) -> (end: int, ref: Nostr_Ref) {
 	if at >= len(text) {return}
@@ -34,13 +50,29 @@ nostr_at :: proc(text: string, at: int) -> (end: int, ref: Nostr_Ref) {
 			   text[at - 1] >= '0' && text[at - 1] <= '9') {return}
 	start := at
 	if text[start] == '@' {start += 1}
-	if strings.has_prefix(text[start:], "nostr:") {start += 6}
-	if strings.has_prefix(
-		text[start:],
-		"https://primal.net/e/",
-	) {start += len("https://primal.net/e/")}
-	for p in ([]string{"https://njump.me/", "http://njump.me/"}) {
-		if strings.has_prefix(text[start:], p) {start += len(p); break}
+	url_start := start
+	scheme := 0
+	switch {
+	case strings.has_prefix(text[start:], "nostr:"):
+		start += len("nostr:")
+	case strings.has_prefix(text[start:], "https://"):
+		scheme = len("https://")
+	case strings.has_prefix(text[start:], "http://"):
+		scheme = len("http://")
+	}
+	if scheme != 0 {
+		base := start + scheme
+		location := text[base:]
+		for route in NOSTR_WEB_ROUTES {
+			n := len(route.host)
+			if len(location) >= n &&
+			   strings.equal_fold(location[:n], route.host) &&
+			   strings.has_prefix(location[n:], route.path) {
+				start = base + n + len(route.path)
+				break
+			}
+		}
+		if start == url_start {return}
 	}
 	prefix := ""
 	for p in ([]string{"npub1", "nprofile1", "note1", "nevent1", "naddr1"}) {
@@ -48,13 +80,30 @@ nostr_at :: proc(text: string, at: int) -> (end: int, ref: Nostr_Ref) {
 		   strings.equal_fold(text[start:start + len(p)], p) {prefix = p; break}
 	}
 	if len(prefix) == 0 {return}
-	end = start + len(prefix)
-	for end < len(text) {
-		c := text[end]
+	token_end := start + len(prefix)
+	for token_end < len(text) {
+		c := text[token_end]
 		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') {break}
-		end += 1
+		token_end += 1
 	}
-	ref.kind, ref.token = .Invalid, text[start:end]
+	end = token_end
+	if scheme != 0 {
+		url_end, _, _ := url_at(text, url_start)
+		suffix := strings.trim_prefix(text[token_end:url_end], "/")
+		if suffix != "" && suffix[0] != '?' && suffix[0] != '#' {return 0, {}}
+		end = url_end
+	}
+	ref = nostr_decode(text[start:token_end])
+	if scheme != 0 && ref.kind == .Invalid {return 0, {}}
+	return
+}
+
+@(private = "file")
+nostr_decode :: proc(token: string) -> (ref: Nostr_Ref) {
+	ref = {
+		kind  = .Invalid,
+		token = token,
+	}
 	if len(ref.token) > 5000 {return}
 	hrp, data, valid := bech32_decode(ref.token)
 	if !valid {return}
