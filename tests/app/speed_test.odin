@@ -465,8 +465,9 @@ performance_sidebar :: proc(t: ^testing.T) {
 
 	// Two one-chat folders fit on screen; the second moves when the first closes.
 	rl.SetWindowSize(1200, 800)
-	ui.chat_filter = .Unread
-	ui.chats[0].unread, ui.chats[500].unread = 1, 1
+	all_chats := ui.chats
+	ui.chats = {}
+	append(&ui.chats, all_chats[0], all_chats[500])
 	ui.prefs.collapsed_folders["Closed"] = false
 	ui.prefs.motion_override, ui.prefs.reduce_motion = true, false
 	step := TRANSITION_DUR / 2000
@@ -474,7 +475,7 @@ performance_sidebar :: proc(t: ^testing.T) {
 		nendo.set_dimensions({1200, 800})
 		build_layout(&ui, step)
 	}
-	header_id, row_id := nendo.id("FolderHeader", 1), nendo.id("ChatRow", 500)
+	header_id, row_id := nendo.id("FolderHeader", 1), nendo.id("ChatRow", 1)
 	header, row := nendo.element(header_id), nendo.element(row_id)
 	testing.expect(t, header.found && row.found)
 	ui.prefs.collapsed_folders["Work"] = true
@@ -486,6 +487,8 @@ performance_sidebar :: proc(t: ^testing.T) {
 	build_layout(&ui, step)
 	testing.expect_value(t, nendo.element(header_id).rect.y, settled)
 
+	delete(ui.chats)
+	ui.chats = all_chats
 	ui.page = .Archived
 	ui.archived = ui.chats
 	for width in ([2]i32{1200, 400}) {

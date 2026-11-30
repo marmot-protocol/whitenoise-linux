@@ -337,6 +337,8 @@ active_buf :: proc(ui: ^Ui_State) -> ^[dynamic]u8 {
 	if ui.focus == .Device_Name {return &ui.devices.name}
 	if ui.focus == .Device_Own_Name {return &ui.devices.own_name}
 	if ui.folder_open {
+		if ui.focus == .FolderDescription {return &ui.folder_description}
+		if ui.focus == .FolderIncludeSearch {return &ui.folder_include_search}
 		if ui.folder_mode != .Move && ui.focus == .FolderColor {return &ui.folder_color_input}
 		if ui.folder_mode != .Move &&
 		   ui.focus == .FolderRule &&
@@ -2067,6 +2069,7 @@ drop_draft :: proc(ui: ^Ui_State) {
 // Select a chat, load its timeline, and clear the unread badge by
 // marking the newest message read.
 select_chat :: proc(ui: ^Ui_State, client: ^marmot.Client, requested_index: int) {
+	ui.archive_return_to_folder = false
 	close_msg_menu(ui)
 	switching := ui.selected != requested_index
 	if switching {
@@ -2322,7 +2325,7 @@ open_existing_dm :: proc(ui: ^Ui_State, client: ^marmot.Client, peer: string) ->
 	for chat, i in ui.archived {
 		if !chat_is_dm(chat) || !strings.equal_fold(chat.peer_hex, peer) {continue}
 		close_new_chat(ui)
-		select_archived_chat(ui, client, i)
+		select_archived_chat(ui, client, i, from_folder = false)
 		return true
 	}
 	return false

@@ -378,9 +378,14 @@ run_command :: proc(ui: ^Ui_State, client: ^marmot.Client, cmd: Cmd) {
 	case .Search_All:
 		gs_open_modal(ui)
 	case .Toggle_Unread:
-		ui.page = .Chats
-		ui.chat_filter = ui.chat_filter == .Unread ? .Chats : .Unread
-		ui.chat_folder = ""
+		if unread := ui.prefs.folder_defaults[.Unread]; unread != "" {
+			ui.page = .Chats
+			inbox_select_folder(
+				ui,
+				client,
+				ui.chat_folder == unread ? ui.prefs.folder_defaults[.Chats] : unread,
+			)
+		}
 	case .Toggle_Rail:
 		toggle_rail(ui)
 	case .Toggle_Members:

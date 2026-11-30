@@ -1,13 +1,3 @@
-// The Folders settings page: every inbox row, grouped the way the rail groups
-// them, with drag and drop.
-//
-//   press ──move > DRAG_MIN──► dragging ──release──► drop
-//     │                          │ row:    keep it in the section under the pointer
-//     └──release──► click        └ folder: move it to the insertion line
-//
-// The board has fixed-height rows, so layout is plain arithmetic:
-// drawing windows it and the pointer maps to a row
-// without asking nendo about elements that are not mounted.
 package main
 
 import "core:fmt"
@@ -19,562 +9,314 @@ import rl "sdlrl"
 @(private)
 Board_Drag_Kind :: enum {
 	None,
-	Row,
 	Folder,
 }
 
 @(private)
 Board_Drag :: struct {
 	kind:   Board_Drag_Kind,
-	folder: int, // the held folder's index (kind == .Folder)
-	key:    string, // the held inbox row's stable key, owned (kind == .Row)
-	from:   [2]f32, // press point, logical px
-	active: bool, // moved past DRAG_MIN: the release drops instead of clicking
-	target: int, // section under the pointer (row) or insertion slot (folder)
+	folder: int,
+	from:   [2]f32,
+	active: bool,
+	target: int, // insertion slot, or -1 outside the list's scroll view
 }
 
 @(private = "file")
-ICON_GRIP :: "\uf0c9"
+BOARD_ROW_H :: f32(72)
+@(private = "file")
+BOARD_GAP :: u16(8)
+@(private = "file")
+BOARD_STRIDE :: BOARD_ROW_H + f32(BOARD_GAP)
+@(private = "file")
+BOARD_EDGE :: f32(32)
+@(private = "file")
+BOARD_ACTION_W :: f32(48)
 
 @(private = "file")
-BOARD_HEAD_H :: f32(40)
+BOARD_ICON_FOLDER :: "\U000f0256"
 @(private = "file")
-BOARD_ROW_H :: f32(40)
-@(private = "file")
-BOARD_EMPTY_H :: f32(32)
-@(private = "file")
-BOARD_GAP :: 10
-@(private = "file")
-BOARD_EDGE :: f32(32) // pointer this close to the top or bottom scrolls a drag
+BOARD_ICON_MENU :: "\U000f01d9"
 
 @(private = "file")
-board_create_at: int = -1 // folder count when the board opened Create
+board_create_at: int = -1
 
-// Sections as the rail files them, plus each section's content y.
-@(private = "file")
-Board :: struct {
-	sections: []Folder_Section,
-	grouped:  []Inbox_Row,
-	tops:     []f32,
+@(private)
+folder_board_create :: proc(ui: ^Ui_State) {
+	board_create_at = len(ui.prefs.folders)
+	open_folder_modal(ui)
 }
 
-@(private = "file")
-board_section_h :: proc(count: int) -> f32 {
-	return(
-		settings_tap_size(BOARD_HEAD_H) +
-		(count == 0 ? BOARD_EMPTY_H : f32(count) * settings_tap_size(BOARD_ROW_H)) +
-		BOARD_GAP \
-	)
-}
-
-@(private = "file")
-board_build :: proc(ui: ^Ui_State) -> Board {
-	sections, grouped := inbox_sections(ui, inbox_all(ui))
-	tops := make([]f32, len(sections) + 1, context.temp_allocator)
-	for section, i in sections {
-		tops[i + 1] = tops[i] + board_section_h(section.count)
+@(private)
+folder_board_reveal_created :: proc(ui: ^Ui_State) -> bool {
+	if board_create_at < 0 {return false}
+	if ui.page != .Settings || ui.settings_section != .Folders {
+		board_create_at = -1
+		return false
 	}
-	return {sections, grouped, tops}
+	if ui.folder_open {return false}
+	index := board_create_at
+	board_create_at = -1
+	if index >= len(ui.prefs.folders) {return false}
+	scroll := nendo.scroll(nendo.id("SettingsPage"))
+	if !scroll.found || !nendo.element(nendo.id("FolderBoard")).found {return false}
+	// The new row can be below the mounted window; its position is still known.
+	top := f32(SETTINGS_FOLDERS_INSET) + f32(index) * BOARD_STRIDE
+	target := clamp(scroll.position.y, -top, max(-top, scroll.viewport.height - top - BOARD_ROW_H))
+	target = clamp(target, -max(0, scroll.content.height - scroll.viewport.height), 0)
+	if scroll.position.y == target {return false}
+	scroll.position.y = target
+	scroll_jumped = true
+	return true
 }
 
-// The section at content y, clamped to the first and last; `row` is the
-// inbox row inside it, -1 for the header and -2 for the empty slot or gap.
-@(private = "file")
-board_at :: proc(board: Board, y: f32) -> (section, row: int) {
-	for top, i in board.tops[:len(board.sections)] {
-		if i + 1 < len(board.sections) && y >= board.tops[i + 1] {continue}
-		local := y - top
-		if local < settings_tap_size(BOARD_HEAD_H) {return i, -1}
-		row = int((local - settings_tap_size(BOARD_HEAD_H)) / settings_tap_size(BOARD_ROW_H))
-		return i, row < board.sections[i].count ? row : -2
-	}
-	return 0, -2
-}
-
-// The pointer in nendo's logical pixels, devctl's when it holds one.
 @(private = "file")
 board_mouse :: proc() -> [2]f32 {
-	m := rl.GetMousePosition()
-	if test_pointer_on {
-		m = transmute(rl.Vector2)test_pointer
+	if test_pointer_on {return test_pointer / UI_ZOOM}
+	return transmute([2]f32)rl.GetMousePosition() / UI_ZOOM
+}
+
+@(private = "file")
+board_row_at_pointer :: proc(ui: ^Ui_State) -> (int, bool) {
+	id := nendo.id("FolderBoard")
+	if !nendo.pointer_over(id) {return 0, false}
+	index := int((nendo.pointer().position.y - nendo.element(id).rect.y) / BOARD_STRIDE)
+	return index,
+		index >= 0 &&
+		index < len(ui.prefs.folders) &&
+		nendo.pointer_over(nendo.id("BoardHead", u32(index)))
+}
+
+@(private)
+folder_board_grip_at_pointer :: proc(ui: ^Ui_State) -> bool {
+	if ui.page != .Settings || ui.settings_section != .Folders || ui.folder_open {return false}
+	index, found := board_row_at_pointer(ui)
+	return found && nendo.pointer_over(nendo.id("BoardGrip", u32(index)))
+}
+
+@(private = "file")
+board_folder_slot :: proc(p: [2]f32, list, view: nendo.Rect, count: int) -> int {
+	if p.x < list.x || p.x >= list.x + list.width || p.y < view.y || p.y >= view.y + view.height {
+		return -1
 	}
-	return {m.x / UI_ZOOM, m.y / UI_ZOOM}
-}
-
-// What scrolls the board: on a phone the board grows to its content inside
-// the settings page scroll, so a finger on a row scrolls the page; wider,
-// the board is its own scroll container below the page's actions.
-@(private = "file")
-board_scroller :: proc() -> nendo.Id {
-	return single_pane() ? nendo.id("SettingsPage") : nendo.id("FolderBoard")
-}
-
-// Pointer to board content y; ok is false outside the visible board.
-@(private = "file")
-board_pointer :: proc() -> (y: f32, ok: bool) {
-	box := nendo.element(nendo.id("FolderBoard"))
-	view := nendo.element(board_scroller())
-	if !box.found || !view.found {return 0, false}
-	p := board_mouse()
-	b, v := box.rect, view.rect
-	inside :=
-		p.x >= b.x &&
-		p.x < b.x + b.width &&
-		p.y >= max(b.y, v.y) &&
-		p.y < min(b.y + b.height, v.y + v.height)
-	y = p.y - b.y
-	// The page scroll already moved the board's box; its own scroll did not.
-	if !single_pane() {
-		scroll := nendo.scroll(nendo.id("FolderBoard"))
-		if !scroll.found {return 0, false}
-		y -= scroll.position.y
-	}
-	return y, inside
-}
-
-// Insertion slot for a held folder: how many folder headers sit above
-// the pointer. len(folders) drops it last, just above Unfiled.
-@(private = "file")
-board_folder_slot :: proc(ui: ^Ui_State, board: Board, y: f32) -> int {
-	slot := 0
-	for i in 0 ..< len(ui.prefs.folders) {
-		if board.tops[i] + settings_tap_size(BOARD_HEAD_H) / 2 < y {slot = i + 1}
-	}
-	return slot
+	return clamp(int((p.y - list.y + BOARD_STRIDE - BOARD_ROW_H / 2) / BOARD_STRIDE), 0, count)
 }
 
 @(private = "file")
-board_find_row :: proc(rows: []Inbox_Row, key: string) -> (Inbox_Row, bool) {
-	for row in rows {
-		if row.key == key {return row, true}
-	}
-	return {}, false
-}
-
-@(private = "file")
-board_row_id :: proc(row: Inbox_Row) -> u32 {
-	return u32(row.index)
-}
-
-@(private = "file")
-board_row_title :: proc(ui: ^Ui_State, row: Inbox_Row) -> string {
-	return ui.chats[row.index].title
-}
-
-@(private = "file")
-board_drag_clear :: proc(ui: ^Ui_State) {
-	delete(ui.board_drag.key)
-	ui.board_drag = {}
-}
-
-// Scroll the board's container while a drag hangs near its top or bottom
-// edge, faster the deeper the pointer goes, past the edge included.
-@(private = "file")
-board_autoscroll :: proc() {
-	id := board_scroller()
-	box := nendo.element(id)
-	scroll := nendo.scroll(id)
-	if !box.found || !scroll.found {return}
-	y := board_mouse().y
-	b := box.rect
+board_autoscroll :: proc(y: f32, view: nendo.Rect) {
+	scroll := nendo.scroll(nendo.id("SettingsPage"))
+	if !scroll.found {return}
+	edge := min(BOARD_EDGE, view.height / 2)
 	depth: f32
-	if y < b.y + BOARD_EDGE {depth = b.y + BOARD_EDGE - y}
-	if y > b.y + b.height - BOARD_EDGE {depth = b.y + b.height - BOARD_EDGE - y}
+	if y < view.y + edge {depth = view.y + edge - y}
+	if y > view.y + view.height - edge {depth = view.y + view.height - edge - y}
 	if depth == 0 {return}
-	speed := clamp(abs(depth) * 15, 120, 1500) // px per second
+	speed := clamp(abs(depth) * 15, 120, 1500)
 	span := max(0, scroll.content.height - scroll.viewport.height)
-	scroll.position.y = clamp(scroll.position.y + (depth > 0 ? speed : -speed) * anim_dt, -span, 0)
-	anim_moving += 1 // keep frames coming while the finger rests at the edge
+	target := clamp(scroll.position.y + (depth > 0 ? speed : -speed) * anim_dt, -span, 0)
+	if scroll.position.y != target {
+		scroll.position.y = target
+		anim_moving += 1
+	}
 }
 
 @(private = "file")
 board_drop :: proc(ui: ^Ui_State) {
 	drag := ui.board_drag
-	if drag.target < 0 {return}
-	switch drag.kind {
-	case .None:
-	case .Row:
-		_, exists := board_find_row(inbox_all(ui), drag.key)
-		if !exists {return}
-		name := drag.target < len(ui.prefs.folders) ? ui.prefs.folders[drag.target] : ""
-		folder_place(ui, drag.key, name)
-		save_settings(ui)
-	case .Folder:
-		from, to := drag.folder, drag.target
-		if from >= len(ui.prefs.folders) {return}
-		if to > from {to -= 1}
-		if to == from {return}
-		name := ui.prefs.folders[from]
-		ordered_remove(&ui.prefs.folders, from)
-		inject_at(&ui.prefs.folders, to, name)
-		save_settings(ui)
+	folders := ui.prefs.folders[:]
+	from, to := drag.folder, drag.target
+	if from >= len(folders) || to < 0 {return}
+	if to > from {to -= 1}
+	if to == from {return}
+	name := folders[from]
+	if to < from {
+		copy(folders[to + 1:from + 1], folders[to:from])
+	} else {
+		copy(folders[from:to], folders[from + 1:to + 1])
 	}
+	folders[to] = name
+	save_settings(ui)
 }
 
-// Every pointer event on the Folders page: drags on any frame, clicks on
-// release. True when the event was consumed.
 @(private)
 handle_folder_board :: proc(ui: ^Ui_State) -> bool {
 	drag := &ui.board_drag
-	if drag.kind != .None {
-		y, inside := board_pointer()
-		// Recompute on release too: the last held frame may have scrolled.
-		board := board_build(ui)
-		drag.target = -1
-		if inside {
-			if drag.kind == .Row {
-				section, _ := board_at(board, y)
-				end := board.tops[section + 1] - BOARD_GAP
-				if y < end {drag.target = section}
-			} else {
-				drag.target = board_folder_slot(ui, board, y)
-			}
-		}
-		if rl.IsMouseButtonDown(.LEFT) {
-			d := board_mouse() - drag.from
-			if !drag.active && d.x * d.x + d.y * d.y > DRAG_MIN * DRAG_MIN {
-				drag.active = true
-			}
-			if !drag.active {return false}
-			board_autoscroll()
+	if drag.kind == .Folder {
+		list := nendo.element(nendo.id("FolderBoard"))
+		view := nendo.element(nendo.id("SettingsPage"))
+		if !list.found || !view.found || rl.IsKeyPressed(.ESCAPE) {
+			drag^ = {}
 			return true
 		}
-		// Released: a drag drops, a press that never moved falls through
-		// to the clicks below.
-		active := drag.active
-		if active {board_drop(ui)}
-		board_drag_clear(ui)
-		if active {return true}
-	}
-
-	if mouse_pressed() {
-		y, inside := board_pointer()
-		if !inside {return false}
-		board := board_build(ui)
-		section, row := board_at(board, y)
 		p := board_mouse()
-		if single_pane() &&
-		   p.x >= nendo.element(nendo.id("FolderBoard")).rect.x + 44 {return false}
-		if row == -1 && section < len(ui.prefs.folders) {
-			drag^ = {
-				kind   = .Folder,
-				folder = section,
-				from   = p,
-				target = section,
-			}
-		} else if row >= 0 {
-			item := board.grouped[board.sections[section].start + row]
-			drag^ = {
-				kind   = .Row,
-				key    = strings.clone(item.key),
-				from   = p,
-				target = section,
-			}
+		delta := p - drag.from
+		drag.active = drag.active || delta.x * delta.x + delta.y * delta.y > DRAG_MIN * DRAG_MIN
+		if drag.active {
+			drag.target = board_folder_slot(p, list.rect, view.rect, len(ui.prefs.folders))
 		}
-		return false
-	}
-
-	if !mouse_released() {return false}
-	if clicked("SettingsFolderNew") {
-		board_create_at = len(ui.prefs.folders)
-		open_folder_modal(ui)
+		if rl.IsMouseButtonDown(.LEFT) && !forced_release {
+			if drag.active {board_autoscroll(p.y, view.rect)}
+		} else {
+			if drag.active && (rl.IsMouseButtonReleased(.LEFT) || forced_release) {board_drop(ui)}
+			drag^ = {}
+		}
 		return true
 	}
-	for row in inbox_all(ui) {
-		id := board_row_id(row)
-		if nendo.pointer_over(nendo.id("BoardKeep", id)) {
-			folder_unplace(ui, row.key)
-			save_settings(ui)
-			return true
+
+	context_press := rl.IsMouseButtonPressed(.RIGHT) || long_pressed
+	if !mouse_pressed() && !mouse_released() && !context_press {return false}
+	index, found := board_row_at_pointer(ui)
+	if !found {return false}
+	grip := nendo.pointer_over(nendo.id("BoardGrip", u32(index)))
+	menu := nendo.id("BoardMenu", u32(index))
+	if mouse_pressed() && grip {
+		drag^ = {
+			kind   = .Folder,
+			folder = index,
+			from   = board_mouse(),
+			target = -1,
 		}
-		if nendo.pointer_over(nendo.id("BoardChat", id)) {
-			open_folder_modal(ui, row.key)
-			return true
-		}
+		return true
 	}
-	for name, i in ui.prefs.folders {
-		if nendo.pointer_over(nendo.id("BoardDelete", u32(i))) {
-			confirm_ask(ui, .Delete_Folder, name, name)
-			return true
-		}
-		if nendo.pointer_over(nendo.id("BoardHead", u32(i))) {
-			open_folder_modal(ui, rename = i)
-			return true
-		}
+	if context_press || (mouse_released() && nendo.pointer_over(menu)) {
+		folder_menu_at(ui, ui.prefs.folders[index], menu)
+		return true
+	}
+	if mouse_released() {
+		if !grip {open_folder_modal(ui, rename = index)}
+		return true
 	}
 	return false
 }
 
-// Every inbox row under its folder header, windowed to the viewport.
 @(private)
-folder_board :: proc(ui: ^Ui_State) {
-	board := board_build(ui)
-	drag := ui.board_drag
-	dragging := drag.active
-
-	// Fill the page below the actions; never taller than the content.
-	height := max(120, f32(rl.GetScreenHeight()) / UI_ZOOM - 240)
-	page := nendo.element(nendo.id("SettingsPage"))
-	actions := nendo.element(nendo.id("SettingsFolderActions"))
-	if page.found && actions.found {
-		page_scroll := nendo.scroll(nendo.id("SettingsPage"))
-		offset := page_scroll.found ? page_scroll.position.y : 0
-		used := actions.rect.y + actions.rect.height - page.rect.y - offset
-		height = max(120, page.rect.height - used - 30)
-	}
-	content_height := board.tops[len(board.sections)]
-	height = min(height, content_height)
-	phone := single_pane()
-	if phone {height = content_height}
-	box := nendo.element(nendo.id("FolderBoard"))
-	if board_create_at >= 0 && !ui.folder_open {
-		if board_create_at < len(ui.prefs.folders) && box.found {
-			// The new folder is appended before Unfiled. Reveal its header
-			// arithmetically, even when windowing has not mounted it yet.
-			id := board_scroller()
-			view := nendo.element(id)
-			scroll := nendo.scroll(id)
-			if view.found && scroll.found {
-				y := box.rect.y + board.tops[board_create_at]
-				if !phone {y += scroll.position.y}
-				h := settings_tap_size(BOARD_HEAD_H) + BOARD_EMPTY_H
-				if y < view.rect.y {
-					scroll.position.y += view.rect.y - y
-				} else if y + h > view.rect.y + view.rect.height {
-					scroll.position.y -= y + h - view.rect.y - view.rect.height
-				}
-				scroll.position.y = min(0, scroll.position.y)
-				scroll_jumped = true
-			}
-		}
-		board_create_at = -1
-	}
-
-	if nendo.box(nendo.id("FolderBoard"))(
-	{
-		width = nendo.grow(),
-		height = nendo.fixed(height),
-		direction = .Column,
-		clip = {y = !phone, scroll = !phone},
-	},
-	) {
-		sections := nendo.virtual_rows(nendo.id("BoardSections"), board.tops)
-		for i in sections.first ..< sections.end {
-			section := board.sections[i]
-			target := dragging && drag.kind == .Row && drag.target == i
-			insert := dragging && drag.kind == .Folder && drag.target == i
-			if nendo.box(nendo.id("BoardSection", u32(i)))(
-			{
-				width = nendo.grow(),
-				height = nendo.fixed(board.tops[i + 1] - board.tops[i]),
-				direction = .Column,
-				padding = {bottom = BOARD_GAP},
-			},
-			) {
-				board_header(ui, i, section.count, target, insert)
-				if section.count == 0 {
-					board_empty(i, target)
-				} else {
-					rows := nendo.virtual_rows(
-						nendo.id("BoardChats", u32(i)),
-						section.count,
-						settings_tap_size(BOARD_ROW_H),
-					)
-					for at in rows.first ..< rows.end {
-						board_row(ui, board.grouped[section.start + at], i)
-					}
-				}
+folder_board :: proc(ui: ^Ui_State, width: f32) {
+	if nendo.box(nendo.id("FolderBoard"))({width = nendo.grow(), direction = .Column}) {
+		rows := nendo.virtual_rows(
+			nendo.id("BoardRows"),
+			len(ui.prefs.folders),
+			BOARD_ROW_H,
+			BOARD_GAP,
+		)
+		if rows.first < rows.end {
+			counts := folder_counts(ui)
+			for i in rows.first ..< rows.end {
+				board_header(ui, i, counts[i], width)
 			}
 		}
 	}
-	if !phone {scrollbar(nendo.id("FolderBoard"), settings_float_z(ui))}
-	if dragging {
-		board_ghost(ui, board.grouped)
+	if ui.board_drag.active {
+		board_ghost(ui)
 	}
 }
 
 @(private = "file")
-board_header :: proc(ui: ^Ui_State, index, count: int, target, insert: bool) {
-	folder := index < len(ui.prefs.folders)
-	name := folder ? ui.prefs.folders[index] : ""
-	held := ui.board_drag.active && ui.board_drag.kind == .Folder && ui.board_drag.folder == index
-	border := nendo.Border {
-		color = FIELD_BORDER,
-		width = {bottom = 1},
+board_header :: proc(ui: ^Ui_State, index, count: int, width: f32) {
+	drag := ui.board_drag
+	held := drag.active && drag.folder == index
+	marker: nendo.Border
+	if drag.active && drag.target != drag.folder && drag.target != drag.folder + 1 {
+		if drag.target == index {marker = {
+				color = ACCENT,
+				width = {top = 2},
+			}}
+		if drag.target == len(ui.prefs.folders) && index + 1 == drag.target {
+			marker = {
+				color = ACCENT,
+				width = {bottom = 2},
+			}
+		}
 	}
-	if target {border = {
-			color = ACCENT,
-			width = {2, 2, 2, 2, 0},
-		}}
-	if insert {border = {
-			color = ACCENT,
-			width = {top = 3, bottom = 1},
-		}}
+	left :: 16
+	right :: 12
+	icon_w :: 24
+	label_gap :: 12
+	label_width := max(0, width - left - right - icon_w - label_gap - 2 * BOARD_ACTION_W)
+	name := ui.prefs.folders[index]
 	if nendo.box(nendo.id("BoardHead", u32(index)))(
 	{
 		width = nendo.grow(),
-		height = nendo.fixed(settings_tap_size(BOARD_HEAD_H)),
-		padding = {left = 6, right = 18},
-		gap = 10,
+		height = nendo.fixed(BOARD_ROW_H),
+		padding = {left = left, right = right},
 		align = {y = .Center},
-		color = target ? SELECTED : (folder && hovered() && !ui.board_drag.active ? HOVER : {}),
-		border = border,
-		radius = target ? rr(6) : {},
-	},
-	) {
-		// Unfiled can't move; it keeps the grip's width so the icons align.
-		nendo.text(
-			ICON_GRIP,
-			{font = FONT_ICON, size = 12, color = held ? ACCENT : (folder ? TEXT_LO : {})},
-		)
-		folder_icon(ui, name, 16)
-		if nendo.box(nendo.id("BoardHeadName", u32(index)))(
-		{width = nendo.grow(), clip = {x = true}},
-		) {
-			nendo.text(
-				folder ? name : tr("Unfiled"),
-				{font = FONT_TITLE, size = 13, color = TEXT, wrap = .None},
-			)
-		}
-		if folder {
-			rules := folder_rule_count(ui.prefs.folder_rules[name])
-			summary := tr("No rules")
-			if rules > 0 {
-				summary = fmt.tprintf(tr(rules == 1 ? N_("%d rule") : N_("%d rules")), rules)
-			}
-			nendo.text(summary, {font = FONT_BODY, size = 11, color = TEXT_LO})
-		}
-		nendo.text(fmt.tprintf("%d", count), {font = FONT_BODY, size = 12, color = TEXT_DIM})
-		if folder {
-			if nendo.box(nendo.id("BoardDelete", u32(index)))(
-			{
-				width = nendo.fixed(settings_tap_size(26)),
-				height = nendo.fixed(settings_tap_size(26)),
-				align = {x = .Center, y = .Center},
-				color = hovered() ? HOVER : {},
-				radius = rr(6),
-			},
-			) {
-				nendo.text(ICON_TRASH, {font = FONT_ICON, size = 14, color = DANGER})
-				if hovered() {
-					tooltip(tr("Delete"))
-					cursor_raise(.Pointer)
-				}
-			}
-			on_delete := nendo.pointer_over(nendo.id("BoardDelete", u32(index)))
-			if hovered() && !ui.board_drag.active && !on_delete {
-				tooltip(tr("Click to edit, drag to reorder."))
-				cursor_raise(.Pointer)
-			}
-		}
-	}
-}
-
-@(private = "file")
-board_empty :: proc(index: int, target: bool) {
-	if nendo.box(nendo.id("BoardEmpty", u32(index)))(
-	{
-		width = nendo.grow(),
-		height = nendo.fixed(BOARD_EMPTY_H),
-		padding = {left = 34},
-		align = {y = .Center},
-	},
-	) {
-		nendo.text(
-			target ? tr("Drop here") : tr("No chats yet"),
-			{font = FONT_BODY, size = 12, color = target ? ACCENT : TEXT_LO},
-		)
-	}
-}
-
-@(private = "file")
-board_row :: proc(ui: ^Ui_State, row: Inbox_Row, section: int) {
-	id := board_row_id(row)
-	title := board_row_title(ui, row)
-	held := ui.board_drag.active && ui.board_drag.kind == .Row && ui.board_drag.key == row.key
-	placed := folder_placed(ui, row.key)
-	if nendo.box(nendo.id("BoardChat", id))(
-	{
-		width = nendo.grow(),
-		height = nendo.fixed(settings_tap_size(BOARD_ROW_H)),
-		padding = {left = 22, right = 18},
-		gap = 10,
-		align = {y = .Center},
-		color = held ? SELECTED : (hovered() && !ui.board_drag.active ? HOVER : {}),
-		radius = rr(6),
-	},
-	) {
-		nendo.text(ICON_GRIP, {font = FONT_ICON, size = 12, color = held ? ACCENT : TEXT_LO})
-		chat := ui.chats[row.index]
-		avatar("BoardAvatar", id, chat.avatar_key, title, 24, chat_pic(chat))
-		if nendo.box(nendo.id("BoardChatName", id))({width = nendo.grow(), clip = {x = true}}) {
-			nendo.text(
-				title,
-				{font = FONT_BODY, size = 13, color = held ? TEXT_DIM : TEXT, wrap = .None},
-			)
-		}
-		if placed {
-			board_keep(ui, id)
-		} else if section < len(ui.prefs.folders) {
-			nendo.text(tr("By rule"), {font = FONT_BODY, size = 11, color = TEXT_LO})
-		}
-		if hovered() && !ui.board_drag.active {cursor_raise(.Pointer)}
-	}
-}
-
-// The manual-placement checkbox; clearing it hands the row to the rules.
-@(private = "file")
-board_keep :: proc(ui: ^Ui_State, id: u32) {
-	if nendo.box(nendo.id("BoardKeep", id))(
-	{
-		width = nendo.fit(min = settings_tap_size(28)),
-		height = nendo.fit(min = settings_tap_size(24)),
-		padding = {left = 6, right = 6, top = 4, bottom = 4},
-		gap = 6,
-		align = {y = .Center},
-		color = hovered() ? HOVER : {},
+		color = held ? SELECTED : (!drag.active && hovered() ? HOVER : ROW_BG),
+		border = marker,
 		radius = rr(4),
 	},
 	) {
-		if nendo.box(nendo.id("BoardKeepBox", id))(
+		if nendo.box()({width = nendo.fixed(icon_w), align = {x = .Center, y = .Center}}) {
+			if ui.prefs.folder_icons[name] != 0 || name in ui.prefs.folder_colors {
+				folder_icon(ui, name, 22)
+			} else {
+				nendo.text(BOARD_ICON_FOLDER, {font = FONT_ICON, size = 28, color = TEXT_DIM})
+			}
+		}
+		if nendo.box(nendo.id("BoardHeadName", u32(index)))(
 		{
-			width = nendo.fixed(16),
-			height = nendo.fixed(16),
-			align = {x = .Center, y = .Center},
-			color = CARD,
-			border = {color = ACCENT, width = {1, 1, 1, 1, 0}},
-			radius = rr(2),
+			width = nendo.grow(),
+			direction = .Column,
+			padding = {left = label_gap},
+			gap = 4,
+			clip = {x = true},
 		},
 		) {
-			nendo.text(ICON_CHECK, {font = FONT_ICON, size = 12, color = ACCENT})
+			nendo.text(
+				text_ellipsis(folder_label(ui, name), label_width, FONT_BODY, 16),
+				{font = FONT_BODY, size = 16, color = TEXT, wrap = .None},
+			)
+			info := fmt.tprintf(tr(count == 1 ? N_("%d chat") : N_("%d chats")), count)
+			if description := strings.trim_space(ui.prefs.folder_descriptions[name]);
+			   description != "" {
+				info = fmt.tprintf("%s · %s", info, description)
+			}
+			nendo.text(
+				text_ellipsis(info, label_width, FONT_BODY, 14),
+				{font = FONT_BODY, size = 14, color = TEXT_DIM, wrap = .None},
+			)
 		}
-		if !single_pane(
-			
-		) {nendo.text(tr("Placed by hand"), {font = FONT_BODY, size = 11, color = TEXT_DIM})}
-		if hovered() && !ui.board_drag.active {
-			tooltip(tr("Clear to let folder rules decide."))
-			cursor_raise(.Pointer)
-		}
+		board_icon_action(
+			nendo.id("BoardGrip", u32(index)),
+			"",
+			tr("Drag to reorder"),
+			drag.active,
+		)
+		board_icon_action(
+			nendo.id("BoardMenu", u32(index)),
+			BOARD_ICON_MENU,
+			tr("Folder actions"),
+			drag.active,
+		)
 	}
 }
 
-// What the pointer carries, drawn at the pointer.
 @(private = "file")
-board_ghost :: proc(ui: ^Ui_State, rows: []Inbox_Row) {
-	drag := ui.board_drag
-	label: string
-	icon := ICON_CHATS
-	switch drag.kind {
-	case .None:
-		return
-	case .Row:
-		row, exists := board_find_row(rows, drag.key)
-		if !exists {return}
-		label = board_row_title(ui, row)
-	case .Folder:
-		if drag.folder >= len(ui.prefs.folders) {return}
-		label = ui.prefs.folders[drag.folder]
+board_icon_action :: proc(id: nendo.Id, icon, label: string, dragging: bool) {
+	if nendo.box(id)(
+	{
+		width = nendo.fixed(BOARD_ACTION_W),
+		height = nendo.fixed(BOARD_ACTION_W),
+		align = {x = .Center, y = .Center},
+		color = !dragging && hovered() ? HOVER : {},
+		radius = rr(24),
+	},
+	) {
+		if icon != "" {
+			nendo.text(icon, {font = FONT_ICON, size = 24, color = TEXT_DIM})
+		} else if nendo.box()({direction = .Column, gap = 2}) {
+			for _ in 0 ..< 2 {
+				if nendo.box()(
+				{width = nendo.fixed(16), height = nendo.fixed(2), color = TEXT_DIM},
+				) {}
+			}
+		}
+		if !dragging && hovered() {tooltip(label)}
 	}
+}
+
+@(private = "file")
+board_ghost :: proc(ui: ^Ui_State) {
+	drag := ui.board_drag
+	if drag.folder >= len(ui.prefs.folders) {return}
+	label := folder_label(ui, ui.prefs.folders[drag.folder])
 	p := board_mouse()
 	if nendo.box(nendo.id("BoardGhost"))(
 	{
@@ -593,12 +335,11 @@ board_ghost :: proc(ui: ^Ui_State, rows: []Inbox_Row) {
 		radius = rr(8),
 	},
 	) {
-		if drag.kind == .Folder {
-			folder_icon(ui, label, 14)
-		} else {
-			nendo.text(icon, {font = FONT_ICON, size = 13, color = ACCENT})
-		}
-		nendo.text(label, {font = FONT_TITLE, size = 13, color = TEXT, wrap = .None})
+		nendo.text(BOARD_ICON_FOLDER, {font = FONT_ICON, size = 16, color = TEXT_DIM})
+		nendo.text(
+			text_ellipsis(label, 232, FONT_BODY, 14),
+			{font = FONT_BODY, size = 14, color = TEXT, wrap = .None},
+		)
 	}
 	cursor_raise(.Grabbing)
 }

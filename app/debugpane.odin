@@ -132,7 +132,7 @@ debug_state_json :: proc(ui: ^Ui_State) -> string {
 			archived, contacts, messages, pending, members: int,
 			theme, accent:                                  int,
 			locale:                                         string,
-			chat_filter:                                    string,
+			chat_folder:                                    string,
 			dev_mode, show_members, offline:                bool,
 		} {
 			account = ui.account_ref,
@@ -153,7 +153,7 @@ debug_state_json :: proc(ui: ^Ui_State) -> string {
 			locale = ui.prefs.locale,
 			dev_mode = ui.prefs.dev_mode,
 			show_members = ui.show_members,
-			chat_filter = fmt.tprintf("%v", ui.chat_filter),
+			chat_folder = ui.chat_folder,
 			offline = !ui.health_ok,
 		}, json_opts(), context.temp_allocator)
 	if err != nil {

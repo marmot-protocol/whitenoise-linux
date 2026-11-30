@@ -35,6 +35,7 @@ Settings_Section :: enum {
 	Debug,
 	KP,
 	Mute,
+	Folders,
 }
 
 SETTINGS_SECTIONS := [Settings_Section]string {
@@ -54,6 +55,7 @@ SETTINGS_SECTIONS := [Settings_Section]string {
 	.Debug         = N_("Debug"),
 	.KP            = N_("KP inspector"),
 	.Mute          = N_("Mute a conversation"),
+	.Folders       = N_("Folders"),
 }
 
 DATE_FORMATS := []string{"Jun 12", "12 Jun", "2026-06-12"}
@@ -94,6 +96,12 @@ settings_row :: proc(stacked: bool = false) -> nendo.Box {
 
 @(private = "file")
 SETTINGS_CONTENT_MAX :: f32(740)
+
+@(private)
+SETTINGS_FOLDERS_INSET :: u16(16)
+
+@(private = "file")
+SETTINGS_FOLDER_MAX :: f32(560)
 
 settings_body_width :: proc(ui: ^Ui_State) -> f32 {
 	available := max(120, settings_main_w(ui) - (settings_main_w(ui) < 560 ? 32 : 56))
@@ -400,6 +408,8 @@ settings_pane :: proc(ui: ^Ui_State) {
 	wide := settings_wide()
 	query := settings_query(ui)
 	index := settings_index(ui)
+	folders := !index && ui.settings_section == .Folders
+	folder_editor := folders && ui.folder_open && ui.folder_inline
 	floating := settings_modal(ui)
 	card: nendo.Box = {
 		width  = nendo.grow(),
@@ -454,11 +464,21 @@ settings_pane :: proc(ui: ^Ui_State) {
 			width = nendo.grow(),
 			height = nendo.grow(),
 			direction = .Column,
-			color = floating ? {} : PANEL,
+			align = {x = folders ? .Center : .Left},
+			color = folders ? CARD_WELL : (floating ? {} : PANEL),
 		},
 		) {
 			side := settings_main_w(ui) < 560 ? u16(12) : u16(24)
-			if !index {
+			page_inset := nendo.Padding {
+				left   = side,
+				right  = side + 8,
+				top    = side,
+				bottom = side,
+			}
+			if folders {
+				page_inset = nendo.pad(SETTINGS_FOLDERS_INSET)
+				settings_folders_heading(ui, folder_editor)
+			} else if !index {
 				settings_heading(ui, wide)
 			} else if !wide {
 				if nendo.box(nendo.id("SettingsCompactSearch"))(
@@ -477,13 +497,17 @@ settings_pane :: proc(ui: ^Ui_State) {
 				width = nendo.grow(),
 				height = nendo.grow(),
 				direction = .Column,
-				padding = {left = side, right = side + 8, top = side, bottom = side},
+				padding = page_inset,
+				align = {x = folders ? .Center : .Left},
 				clip = {y = true, scroll = true},
 			},
 			) {
 				if nendo.box(nendo.id("SettingsContent"))(
 				{
-					width = nendo.percent(1, max = ui.settings_gallery ? 0 : SETTINGS_CONTENT_MAX),
+					width = nendo.percent(
+						1,
+						max = folders ? SETTINGS_FOLDER_MAX : ui.settings_gallery ? 0 : SETTINGS_CONTENT_MAX,
+					),
 					direction = .Column,
 					gap = 12,
 				},
@@ -499,7 +523,7 @@ settings_pane :: proc(ui: ^Ui_State) {
 							)
 						}
 					} else if nendo.box(nendo.id("SettingsSheet"))(
-					{width = nendo.grow(), direction = .Column, gap = 12},
+					{width = nendo.grow(), direction = .Column, gap = folders ? 8 : 12},
 					) {
 						#partial switch ui.settings_section {
 						case .Appearance:
@@ -508,6 +532,16 @@ settings_pane :: proc(ui: ^Ui_State) {
 							settings_notifications(ui)
 						case .Chats:
 							settings_chats(ui)
+						case .Folders:
+							width := min(
+								settings_main_w(ui) - 2 * f32(SETTINGS_FOLDERS_INSET),
+								SETTINGS_FOLDER_MAX,
+							)
+							if folder_editor {
+								folder_settings_editor(ui, width)
+							} else {
+								settings_folders(ui, width)
+							}
 						case .Language:
 							settings_language(ui)
 						case .Account:
@@ -535,7 +569,7 @@ settings_pane :: proc(ui: ^Ui_State) {
 						}
 					}
 				}
-				if !index {settings_link_flash(ui)}
+				if !index && !folder_editor {settings_link_flash(ui)}
 			}
 			scrollbar(nendo.id("SettingsPage"), settings_float_z(ui))
 		}
@@ -562,55 +596,138 @@ settings_pane :: proc(ui: ^Ui_State) {
 	}
 }
 
-@(private)
-settings_folders :: proc(ui: ^Ui_State) {
-	if nendo.box(nendo.id("FoldersGroup"))(settings_box()) {
-		settings_group(tr("Folders"))
-		if nendo.box(nendo.id("SettingsFolderActions"))(
-		{
-			width = nendo.grow(),
-			direction = settings_body_width(ui) < 360 ? .Column : .Row,
-			gap = 12,
-			align = {y = .Center},
-		},
-		) {
-			if nendo.box(nendo.id("FolderDescription"))(
-			{width = nendo.grow(), direction = .Column, gap = 4},
-			) {
-				// Only describe drag targets and checkboxes the board actually shows.
-				has_folders, has_chats := len(ui.prefs.folders) > 0, len(ui.chats) > 0
-				intro: string
-				switch {
-				case has_folders && has_chats:
-					intro = tr(
-						"Drag a chat onto a folder to keep it there, or drag a folder to reorder it.",
-					)
-				case has_chats:
-					intro = tr("Use New folder to create a folder, then drag a chat onto it.")
-				case has_folders && len(ui.prefs.folders) > 1:
-					intro = tr(
-						"Drag a folder to reorder it. Your chats appear here once you have some.",
-					)
-				case has_folders:
-					intro = tr("Your chats appear here once you have some.")
-				case:
-					intro = tr(
-						"Use New folder to create a folder. Your chats appear here once you have some.",
-					)
-				}
-				nendo.text(intro, {font = FONT_BODY, size = 12, color = TEXT})
-				if has_folders && has_chats {
-					nendo.text(
-						tr(
-							"A checked box means you placed the chat by hand. Clear it to let folder rules decide.",
-						),
-						{font = FONT_BODY, size = 11, color = TEXT_DIM},
-					)
+@(private = "file")
+settings_folders_heading :: proc(ui: ^Ui_State, editing: bool) {
+	show_back := editing || !settings_wide()
+	if nendo.box(nendo.id("SettingsHead"))(
+	{
+		width = nendo.percent(1, max = SETTINGS_FOLDER_MAX + 2 * f32(SETTINGS_FOLDERS_INSET)),
+		height = nendo.fixed(64),
+		padding = {left = show_back ? 4 : SETTINGS_FOLDERS_INSET, right = SETTINGS_FOLDERS_INSET},
+		gap = 4,
+		align = {y = .Center},
+	},
+	) {
+		if show_back {
+			back := editing ? "FolderClose" : "SettingsBack"
+			if !editing {settings_register_nav(ui, back)}
+			settings_folders_header_action(back, tr("Back"), "\U000f004d")
+		}
+		if nendo.box(nendo.id_local("Title"))({width = nendo.grow(), clip = {x = true}}) {
+			title := tr("Folders")
+			if editing {
+				switch ui.folder_edit_page {
+				case .Form:
+					title = ui.folder_mode == .Edit ? tr("Edit folder") : tr("New folder")
+				case .Chats:
+					title = tr("Included chats")
+				case .Rules:
+					title = tr("Advanced rules")
+				case .Appearance:
+					title = tr("Appearance and sorting")
 				}
 			}
-			settings_button("SettingsFolderNew", tr("New folder"), ACCENT)
+			nendo.text(title, {font = FONT_TITLE, size = 22, color = TEXT, wrap = .Words})
 		}
-		folder_board(ui)
+		if editing {
+			settings_folders_header_action(
+				"FolderSave",
+				ui.folder_edit_page != .Form ? tr("Done") : ui.folder_mode == .Edit ? tr("Save") : tr("Create"),
+				"",
+				folder_settings_can_save(ui),
+			)
+		} else {
+			settings_register("SettingsFolderNew")
+			settings_folders_header_action("SettingsFolderNew", tr("New Folder"), "\U000f0415")
+		}
+	}
+}
+
+@(private = "file")
+settings_folders_header_action :: proc(id, label, icon: string, enabled: bool = true) {
+	if nendo.box(nendo.id(id))(
+	{
+		width = icon == "" ? nendo.fit(min = 48) : nendo.fixed(48),
+		height = nendo.fixed(48),
+		padding = icon == "" ? nendo.Padding{left = 16, right = 16} : {},
+		align = {x = .Center, y = .Center},
+		color = icon == "" ? (enabled ? ACCENT : ROW_BG) : enabled && hovered() ? HOVER : {},
+		border = enabled && kb_focus == id ? kb_ring(ACCENT) : {},
+		radius = rr(24),
+	},
+	) {
+		if icon != "" {
+			nendo.text(icon, {font = FONT_ICON, size = 24, color = TEXT})
+			if hovered() {tooltip(label)}
+		} else {
+			nendo.text(
+				label,
+				{font = FONT_TITLE, size = 14, color = enabled ? ON_ACCENT : TEXT_LO},
+			)
+		}
+		if enabled && hovered() {cursor_raise(.Pointer)}
+	}
+}
+
+@(private)
+settings_folders :: proc(ui: ^Ui_State, width: f32) {
+	if nendo.box(nendo.id("SettingsFolderActions"))({width = nendo.grow(), direction = .Column}) {
+		if len(ui.prefs.folders) == 0 {
+			if nendo.box(nendo.id("FolderBoard"))(
+			{
+				width = nendo.grow(),
+				height = nendo.fixed(140),
+				direction = .Column,
+				gap = 8,
+				padding = nendo.pad(16),
+				align = {x = .Center, y = .Center},
+			},
+			) {
+				nendo.text(
+					tr("No folders yet"),
+					{font = FONT_TITLE, size = 22, color = TEXT, align = .Center},
+				)
+				nendo.text(
+					tr("Create a folder to organize your chats."),
+					{font = FONT_BODY, size = 14, color = TEXT_DIM, align = .Center},
+				)
+			}
+		} else {
+			folder_board(ui, width)
+		}
+	}
+
+	enabled := folder_defaults_missing(ui.prefs)
+	if enabled {settings_register("SettingsFolderRestore")}
+	if nendo.box(nendo.id("SettingsFolderRestore"))(
+	{
+		width = nendo.grow(),
+		height = nendo.fixed(56),
+		padding = {left = 16, right = 16},
+		gap = 12,
+		align = {y = .Center},
+		color = enabled && hovered() ? HOVER : ROW_BG,
+		border = enabled && kb_focus == "SettingsFolderRestore" ? kb_ring(ACCENT) : {},
+		radius = rr(16),
+	},
+	) {
+		if nendo.box()({width = nendo.fixed(24), align = {x = .Center, y = .Center}}) {
+			nendo.text(
+				"\uf1da",
+				{font = FONT_ICON, size = 20, color = enabled ? TEXT_DIM : TEXT_LO},
+			)
+		}
+		nendo.text(
+			tr("Restore default folders"),
+			{font = FONT_BODY, size = 16, color = enabled ? TEXT : TEXT_LO},
+		)
+		if enabled && hovered() {cursor_raise(.Pointer)}
+	}
+	if nendo.box()({width = nendo.grow(), padding = {left = 16, right = 16}}) {
+		nendo.text(
+			tr("Restores missing Chats, Unread, and Groups folders. Your edits stay."),
+			{font = FONT_BODY, size = 12, line_height = 16, color = TEXT_DIM},
+		)
 	}
 }
 
@@ -936,7 +1053,6 @@ settings_chats :: proc(ui: ^Ui_State) {
 			}
 		}
 	}
-	settings_folders(ui)
 }
 
 @(private)
@@ -2002,6 +2118,10 @@ settings_flip :: proc(ui: ^Ui_State, client: ^marmot.Client, id: string) {
 	switch id {
 	case "SettingsComposer":
 		settings_open(ui, client, .Composer, anchor = "ComposerSettings", jump = .Keep_Search)
+	case "SettingsFolderNew":
+		folder_board_create(ui)
+	case "SettingsFolderRestore":
+		if folder_restore_defaults(ui) {save_settings(ui)}
 	case "SettingsLinkedDevices":
 		settings_open(ui, client, .Devices, jump = .Keep_Search)
 	case "SettingsEditProfile":
@@ -2148,7 +2268,7 @@ settings_switch_keys :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
 	case .None:
 		return false
 	case .Moved:
-		if !settings_nav_focus(ui, kb_focus) {
+		if kb_focus != "SettingsFolderNew" && !settings_nav_focus(ui, kb_focus) {
 			field := nendo.id(kb_focus)
 			if ui.settings_section == .Privacy &&
 			   strings.has_prefix(kb_focus, "DefaultRetention") {
