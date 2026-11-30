@@ -23,7 +23,7 @@ export function macVersion(version) {
   return {
     build: `${year}${month.padStart(2, "0")}${day.padStart(2, "0")}.${revision}`,
     display: `${Number(year)}.${Number(month)}.${Number(day)}`,
-    tag: `v${Number(year)}.${Number(month)}.${Number(day)}-build.${revision}`,
+    tag: `v${year}.${month.padStart(2, "0")}.${day.padStart(2, "0")}`,
   };
 }
 

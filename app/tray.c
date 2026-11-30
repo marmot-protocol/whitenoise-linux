@@ -1,6 +1,14 @@
 #include <gio/gio.h>
 #include <string.h>
 
+#ifdef WN_STAGING
+#define APP_ID "dev.ipf.whitenoise.staging"
+#define APP_TITLE "White Noise Staging"
+#else
+#define APP_ID "dev.ipf.whitenoise"
+#define APP_TITLE "White Noise"
+#endif
+
 #define WATCHER "org.kde.StatusNotifierWatcher"
 #define WATCHER_PATH "/StatusNotifierWatcher"
 #define ITEM "org.kde.StatusNotifierItem"
@@ -115,10 +123,10 @@ static GVariant *tray_property(GDBusConnection *bus, const char *sender, const c
             return g_variant_new_string("Communications");
         }
         if (strcmp(prop, "Id") == 0) {
-            return g_variant_new_string("dev.ipf.whitenoise");
+            return g_variant_new_string(APP_ID);
         }
         if (strcmp(prop, "Title") == 0) {
-            return g_variant_new_string("White Noise");
+            return g_variant_new_string(APP_TITLE);
         }
         if (strcmp(prop, "Status") == 0) {
             return g_variant_new_string("Active");
@@ -374,8 +382,8 @@ static gpointer tray_bus(gpointer unused) {
                                          : NULL;
     if (bus) {
         g_autofree char *suffix = g_strdup(g_dbus_connection_get_unique_name(bus) + 1);
-        g_autofree char *name = g_strdup_printf("dev.ipf.whitenoise.StatusNotifierItem.n%s",
-                                                g_strdelimit(suffix, ".", '_'));
+        g_autofree char *name =
+            g_strdup_printf(APP_ID ".StatusNotifierItem.n%s", g_strdelimit(suffix, ".", '_'));
         g_autoptr(GVariant) owned = g_dbus_connection_call_sync(
             bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
             "RequestName", g_variant_new("(su)", name, 4u), G_VARIANT_TYPE("(u)"),

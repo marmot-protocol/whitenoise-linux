@@ -269,6 +269,12 @@ InitWindow :: proc(
 			&state.renderer,
 		)
 	} else {
+		when #config(
+			WN_STAGING,
+			false,
+		) && ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android {
+			sdl.SetHintWithPriority("SDL_APP_ID", "dev.ipf.whitenoise.staging", .OVERRIDE)
+		}
 		if !sdl.Init({.VIDEO}) {
 			fmt.eprintfln("sdl: init failed: %s", sdl.GetError())
 			os.exit(1)

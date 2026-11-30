@@ -70,4 +70,11 @@ git switch -q --detach "$base"
 signed team -m "$checks"$'\n'"$review"
 git clone -q --depth 1 "file://$tmp/repo" "$tmp/shallow"
 (cd "$tmp/shallow"; expect_lane build)
+
+git switch -q -c develop "$base"
+git -c commit.gpgsign=false commit -qm 'Already on develop' --allow-empty
+develop_base=$(git rev-parse HEAD)
+signed team -m "$checks"$'\n'"$review"
+expect_lane build
+(base=$develop_base; expect_lane static)
 printf 'PR gate fixtures passed\n'

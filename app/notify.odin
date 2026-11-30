@@ -101,7 +101,7 @@ end run`
 			return false
 		}
 	} else {
-		spawn_argv({"notify-send", "-a", "White Noise", "--", title, shown})
+		spawn_argv({"notify-send", "-a", WIN_TITLE, "--", title, shown})
 		if ui.prefs.notify_sound {spawn_cmd(NOTIFY_SOUND)}
 	}
 	return true
@@ -136,16 +136,7 @@ notify_test_worker :: proc() {
 	defer free_all(context.temp_allocator)
 	defer frame_wake()
 	state, out, errors, err := host_process_exec(
-		{
-			command = {
-				"notify-send",
-				"-a",
-				"White Noise",
-				"--",
-				notify_test_title,
-				notify_test_body,
-			},
-		},
+		{command = {"notify-send", "-a", WIN_TITLE, "--", notify_test_title, notify_test_body}},
 		context.allocator,
 	)
 	delete(out)

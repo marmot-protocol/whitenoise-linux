@@ -15,12 +15,17 @@
 # into the AppDir (SDL3, libmpv and its codec deps, poppler, cairo,
 # libarchive). Flatpak: packaging/flatpak/*.yml builds those libraries as
 # modules on the GNOME 50 runtime (freedesktop 25.08 base).
-name: Release candidate
+name: Production candidate
 
 on:
+  push:
+    branches: [master]
   workflow_dispatch:
-  schedule:
-    - cron: '41 3 * * *'
+    inputs:
+      source_sha:
+        description: Current master merge SHA to rebuild after a failed run
+        type: string
+        required: true
   pull_request:
     paths:
       - .github/workflows/release.yml
@@ -33,7 +38,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/master' && 'wn-rc' || format('rc-validation-{0}', github.run_id) }}
+  group: ${{ github.event_name != 'pull_request' && format('wn-production-{0}', github.sha) || format('wn-production-pr-{0}', github.run_id) }}
   cancel-in-progress: false
 
 env:
@@ -55,96 +60,91 @@ env:
   APPIMAGE_EXTRACT_AND_RUN: "1"
 
 jobs:
-  stamp:
-    name: Select and stamp green Canary
-    if: github.event_name != 'pull_request' && github.repository == 'marmot-protocol/whitenoise-linux' && github.ref == 'refs/heads/master'
+  candidate:
+    name: Check the reviewed release merge
+    if: >-
+      github.repository == 'marmot-protocol/whitenoise-linux' && github.ref == 'refs/heads/master'
+      && github.event_name != 'pull_request' && github.run_attempt == '1'
     runs-on: ubuntu-24.04
-    environment: wn-rc-stamp
     permissions:
       actions: read
-      attestations: read
-      checks: read
-      contents: write
+      contents: read
     outputs:
-      canary_sha: ${{ steps.canary.outputs.canary_sha }}
-      canary_run_id: ${{ steps.canary.outputs.canary_run_id }}
-      tag: ${{ steps.reserve.outputs.tag }}
-      commit_sha: ${{ steps.reserve.outputs.commit_sha }}
+      commit_sha: ${{ steps.source.outputs.sha }}
+      version: ${{ steps.source.outputs.version }}
+      tag: ${{ steps.source.outputs.tag }}
+      package_version: ${{ steps.source.outputs.package_version }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          path: policy
+          fetch-depth: 2
           persist-credentials: false
-      - name: Find an exact green Canary
-        id: canary
+      - name: Select a versioned merge
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RETRY_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -euo pipefail
+          policy="$GITHUB_WORKSPACE/scripts"
+          . "$policy/release-source.sh"
+          . "$policy/release-assets.sh"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$RETRY_SHA" != "$GITHUB_SHA" ]]; then
+            release_die 'Retry SHA must be the current master merge'
+          fi
+          candidate=$(release_candidate "$GITHUB_SHA")
+          if [[ -n "$candidate" ]]; then
+            release_master origin "$GITHUB_SHA"
+            retained=$(production_retained "$GITHUB_SHA")
+            [[ -z "$retained" ]] || release_die "Use retained production run $retained"
+            mdk=$(awk '$1 == "mdk-commit" && $2 == "=" {print $3}' DEPS_PIN)
+            bash scripts/mdk-release.sh stable "$mdk"
+            read -r version tag <<< "$candidate"
+            printf 'sha=%s\nversion=%s\ntag=%s\npackage_version=v%s\n' \
+              "$GITHUB_SHA" "$version" "$tag" "${version/+/-build.}" >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            release_die 'Current master is not a versioned release merge'
+          fi
+
+  approve:
+    name: Approve the production build
+    needs: candidate
+    if: github.run_attempt == '1' && needs.candidate.outputs.commit_sha != ''
+    environment: wn-production-build
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Require a recorded approval
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          source="$RUNNER_TEMP/rc-source"
-          git init -q "$source"
-          cd "$source"
-          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
-          bash "$GITHUB_WORKSPACE/policy/scripts/canary.sh" green
-      - name: Select an unpublished source
-        id: select
-        if: steps.canary.outputs.canary_sha != ''
-        working-directory: ${{ runner.temp }}/rc-source
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CANARY_SHA: ${{ steps.canary.outputs.canary_sha }}
-        run: |
-          git fetch --tags origin refs/heads/master
-          bash "$GITHUB_WORKSPACE/policy/scripts/rc-select.sh" "$CANARY_SHA"
-          git checkout --detach "$CANARY_SHA"
-      - name: Sign the stamp commit and tag
-        id: sign
-        if: steps.select.outputs.stamp == 'true'
-        working-directory: ${{ runner.temp }}/rc-source
-        env:
-          WN_RC_GIT_SIGNING_KEY: ${{ secrets.WN_RC_GIT_SIGNING_KEY }}
-          CANARY_SHA: ${{ steps.canary.outputs.canary_sha }}
-          GIT_AUTHOR_NAME: White Noise Release CI
-          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
-          GIT_COMMITTER_NAME: White Noise Release CI
-          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
-        run: |
-          stamp=$(bash "$GITHUB_WORKSPACE/policy/scripts/rc-stamp.sh" "$CANARY_SHA" "$(date -u +%F)")
-          read -r tag commit <<< "$stamp"
-          printf 'tag=%s\ncommit_sha=%s\n' "$tag" "$commit" >> "$GITHUB_OUTPUT"
-      - name: Reserve only the signed tag on GitHub
-        id: reserve
-        if: steps.sign.outputs.tag != ''
-        working-directory: ${{ runner.temp }}/rc-source
-        env:
-          GH_TOKEN: ${{ secrets.WN_RC_TAG_TOKEN || github.token }}
-          WN_RC_TAG: ${{ steps.sign.outputs.tag }}
-          WN_RC_COMMIT: ${{ steps.sign.outputs.commit_sha }}
-        run: |
-          ref="refs/tags/$WN_RC_TAG"
-          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push --no-follow-tags origin "$ref:$ref"
-          local_oid=$(git rev-parse "$ref")
-          remote_oid=$(git ls-remote --refs origin "$ref" | cut -f1)
-          test "$local_oid" = "$remote_oid"
-          printf 'tag=%s\ncommit_sha=%s\n' "$WN_RC_TAG" "$WN_RC_COMMIT" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          . scripts/release-source.sh
+          release_require_approval wn-production-build
 
   appimage:
-    needs: stamp
-    if: needs.stamp.outputs.commit_sha != ''
+    needs: [candidate, approve]
+    if: github.run_attempt == '1' && needs.candidate.outputs.commit_sha != ''
     name: AppImage (x86_64)
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     environment: wn-boat-build
     env:
       BOAT_CI_KEY: ${{ secrets.BOAT_CI_KEY }}
-      WN_RC_TAG: ${{ needs.stamp.outputs.tag }}
+      WN_PACKAGE_VERSION: ${{ needs.candidate.outputs.package_version }}
     defaults:
       run:
         shell: bash scripts/ci-boat.sh run {0}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.stamp.outputs.commit_sha }}
+          ref: ${{ needs.candidate.outputs.commit_sha }}
           persist-credentials: false
 
       - name: Identify package source
@@ -157,17 +157,17 @@ jobs:
         run: bash scripts/ci-boat.sh start native
 
       - name: Check release version
-        run: bash scripts/version.sh "$WN_RC_TAG"
+        run: bash scripts/version.sh "$WN_PACKAGE_VERSION"
 
       - name: Set AppImage filename
         shell: bash
-        run: echo "APPIMAGE_NAME=WhiteNoise-$WN_RC_TAG-x86_64.AppImage" >> "$GITHUB_ENV"
+        run: echo "APPIMAGE_NAME=WhiteNoise-$WN_PACKAGE_VERSION-x86_64.AppImage" >> "$GITHUB_ENV"
 
       - name: Build
         env:
           WN_METRICS_WRITE_TOKEN: ${{ secrets.WN_METRICS_WRITE_TOKEN }}
           WN_AUDIT_WRITE_TOKEN: ${{ secrets.WN_AUDIT_WRITE_TOKEN }}
-        run: scripts/build.sh
+        run: scripts/build.sh test
 
       - name: Build AppImage updater
         run: bash scripts/build-appimage-updater.sh
@@ -228,6 +228,7 @@ jobs:
             ${{ env.APPIMAGE_NAME }}
             ${{ env.APPIMAGE_NAME }}.zsync
           if-no-files-found: error
+          retention-days: 30
 
       - name: Remove generated observability credentials
         if: always() && steps.start.outcome == 'success'
@@ -240,8 +241,8 @@ jobs:
 
   orchard-publisher:
     name: Orchard publisher (x86_64)
-    needs: stamp
-    if: ${{ !cancelled() && (github.event_name == 'pull_request' || (needs.stamp.result == 'success' && needs.stamp.outputs.commit_sha != '')) }}
+    needs: [candidate, approve]
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || (github.run_attempt == '1' && needs.approve.result == 'success')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     environment: ${{ github.event_name == 'pull_request' && 'wn-github-pr' || 'wn-boat-build' }}
@@ -254,7 +255,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.stamp.outputs.commit_sha || github.sha }}
+          ref: ${{ needs.candidate.outputs.commit_sha || github.sha }}
           persist-credentials: false
 
       - name: Identify publisher source
@@ -317,8 +318,8 @@ jobs:
 
   flatpak:
     name: Flatpak (x86_64)
-    needs: [stamp, orchard-publisher]
-    if: ${{ !cancelled() && needs.orchard-publisher.result == 'success' }}
+    needs: [candidate, orchard-publisher]
+    if: ${{ !cancelled() && needs.orchard-publisher.result == 'success' && (github.event_name == 'pull_request' || github.run_attempt == '1') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     environment: ${{ github.event_name == 'pull_request' && 'wn-github-pr' || 'wn-boat-build' }}
@@ -327,18 +328,18 @@ jobs:
         shell: bash scripts/ci-boat.sh run {0}
     env:
       BOAT_CI_KEY: ${{ github.event_name != 'pull_request' && secrets.BOAT_CI_KEY || '' }}
-      WN_RC_TAG: ${{ needs.stamp.outputs.tag }}
+      WN_PACKAGE_VERSION: ${{ needs.candidate.outputs.package_version }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.stamp.outputs.commit_sha || github.sha }}
+          ref: ${{ needs.candidate.outputs.commit_sha || github.sha }}
           persist-credentials: false
 
       - name: Identify package source and filename
         shell: bash
         run: |
           sha=$(git rev-parse HEAD)
-          name=${WN_RC_TAG:-${GITHUB_REF_NAME//\//-}}
+          name=${WN_PACKAGE_VERSION:-${GITHUB_REF_NAME//\//-}}
           printf 'WN_SOURCE_SHA=%s\nWN_FLATPAK_BUNDLE=WhiteNoise-%s-x86_64.flatpak\n' "$sha" "$name" >> "$GITHUB_ENV"
           echo "Flatpak source: $sha"
 
@@ -347,8 +348,8 @@ jobs:
         run: bash scripts/ci-boat.sh start flatpak
 
       - name: Check release version
-        if: env.WN_RC_TAG != ''
-        run: bash scripts/version.sh "$WN_RC_TAG"
+        if: env.WN_PACKAGE_VERSION != ''
+        run: bash scripts/version.sh "$WN_PACKAGE_VERSION"
 
       - name: Prepare Flatpak builder
         id: flatpak-prepare
@@ -365,7 +366,7 @@ jobs:
             > packaging/flatpak/ci-manifest.json
           flatpak-builder --user --install-deps-from=flathub --install-deps-only \
             --arch=x86_64 --state-dir=build/flatpak-state build/flatpak packaging/flatpak/ci-manifest.json
-          if [[ -n $WN_RC_TAG ]]; then
+          if [[ -n $WN_PACKAGE_VERSION ]]; then
             # Hash full commit IDs for the SDK and its installed extensions.
             if digest=$({
               flatpak-builder --version || exit 1
@@ -406,10 +407,10 @@ jobs:
           mkdir -p build/flatpak-state
           tar -xzf build/flatpak-module-cache.tar.gz -C build/flatpak-state
 
-      # Only RC jobs write this cache, before any app module runs. Save just
+      # Only production jobs write this cache, before any app module runs. Save just
       # the installed module snapshots, not the SDK, sources, or build trees.
       - name: Build tokenless Flatpak modules
-        if: env.WN_RC_TAG != '' && steps.flatpak-cache.outputs.cache-primary-key != '' && steps.flatpak-cache.outputs.cache-hit != 'true'
+        if: env.WN_PACKAGE_VERSION != '' && steps.flatpak-cache.outputs.cache-primary-key != '' && steps.flatpak-cache.outputs.cache-hit != 'true'
         id: flatpak-cache-build
         run: |
           xvfb-run --auto-servernum flatpak-builder \
@@ -432,8 +433,8 @@ jobs:
 
       - name: Build Flatpak and bundle
         env:
-          WN_METRICS_WRITE_TOKEN: ${{ needs.stamp.outputs.commit_sha != '' && secrets.WN_METRICS_WRITE_TOKEN || '' }}
-          WN_AUDIT_WRITE_TOKEN: ${{ needs.stamp.outputs.commit_sha != '' && secrets.WN_AUDIT_WRITE_TOKEN || '' }}
+          WN_METRICS_WRITE_TOKEN: ${{ needs.candidate.outputs.commit_sha != '' && secrets.WN_METRICS_WRITE_TOKEN || '' }}
+          WN_AUDIT_WRITE_TOKEN: ${{ needs.candidate.outputs.commit_sha != '' && secrets.WN_AUDIT_WRITE_TOKEN || '' }}
         run: |
           xvfb-run --auto-servernum flatpak-builder \
             --user --repo=build/flatpak-repo \
@@ -469,7 +470,7 @@ jobs:
         run: |
           chmod +x build/orchard-publish
           args=()
-          if [[ -n "$WN_RC_TAG" ]]; then args+=("$WN_RC_TAG"); fi
+          if [[ -n "$WN_PACKAGE_VERSION" ]]; then args+=("$WN_PACKAGE_VERSION"); fi
           scripts/orchard-package.sh build/flatpak build/orchard-release "${args[@]}"
 
       # Install the archived bytes, not the preparer's internal layout. Remove
@@ -503,12 +504,14 @@ jobs:
           name: orchard
           path: build/orchard-release/*
           if-no-files-found: error
+          retention-days: 30
 
       - uses: actions/upload-artifact@v4
         with:
           name: flatpak
           path: ${{ env.WN_FLATPAK_BUNDLE }}
           if-no-files-found: error
+          retention-days: 30
 
       - name: Stop build guest
         if: always()
@@ -516,189 +519,51 @@ jobs:
         run: bash scripts/ci-boat.sh stop
 
   cross:
-    needs: stamp
-    if: needs.stamp.outputs.commit_sha != ''
+    needs: [candidate, approve]
+    if: github.run_attempt == '1' && needs.candidate.outputs.commit_sha != ''
     uses: ./.github/workflows/cross.yml
     with:
-      source_sha: ${{ needs.stamp.outputs.commit_sha }}
-      version: ${{ needs.stamp.outputs.tag }}
+      source_sha: ${{ needs.candidate.outputs.commit_sha }}
+      version: ${{ needs.candidate.outputs.package_version }}
     secrets: inherit
 
-  # The tarball the AUR's whitenoise-linux-bin installs, built on Arch
-  # against Arch's libraries from the same metadata as whitenoise-linux-git.
-  archlinux:
-    needs: stamp
-    if: needs.stamp.outputs.commit_sha != ''
-    name: Arch Linux (x86_64)
+  retain:
+    name: Record the production candidate
+    needs: [candidate, appimage, flatpak, cross]
+    if: github.run_attempt == '1' && needs.candidate.outputs.commit_sha != ''
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    environment: wn-boat-build
-    env:
-      BOAT_CI_KEY: ${{ secrets.BOAT_CI_KEY }}
-      WN_RC_TAG: ${{ needs.stamp.outputs.tag }}
-      WN_RELEASE_VERSION: ${{ needs.stamp.outputs.tag }}
-    defaults:
-      run:
-        shell: bash scripts/ci-boat.sh run {0}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.stamp.outputs.commit_sha }}
-          persist-credentials: false
-
-      - name: Identify package source
-        shell: bash
-        run: git rev-parse HEAD
-
-      - name: Start Arch build guest
-        id: start
-        shell: bash
-        run: bash scripts/ci-boat.sh start arch
-
-      - name: Install git
-        run: pacman -Syu --noconfirm --needed git
-
-      - name: Check release version
-        run: bash scripts/version.sh "$WN_RC_TAG"
-
-      - name: Install build dependencies
-        run: |
-          source packaging/arch/whitenoise-linux-git/PKGBUILD
-          pacman -S --noconfirm --needed "${depends[@]}" "${makedepends[@]}"
-
-      # The PKGBUILD's pinned release, checked against its sha256 there.
-      - name: Install Odin
-        run: |
-          source packaging/arch/whitenoise-linux-git/PKGBUILD
-          if [ "$_odin" != "$ODIN_VERSION" ]; then
-            echo "PKGBUILD pins Odin $_odin, this workflow $ODIN_VERSION" >&2
-            exit 1
-          fi
-          curl -sSfL -o /tmp/odin.tar.gz "${source[1]}"
-          echo "${sha256sums[1]}  /tmp/odin.tar.gz" | sha256sum -c -
-          mkdir -p /opt/odin
-          tar -xzf /tmp/odin.tar.gz -C /opt/odin --strip-components=1
-
-      - name: Build
-        env:
-          WN_METRICS_WRITE_TOKEN: ${{ secrets.WN_METRICS_WRITE_TOKEN }}
-          WN_AUDIT_WRITE_TOKEN: ${{ secrets.WN_AUDIT_WRITE_TOKEN }}
-        run: scripts/arch-package.sh
-
-      - name: Retrieve Arch package
-        shell: bash
-        run: bash scripts/ci-boat.sh pull dist
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: archlinux
-          path: dist/*-archlinux-x86_64.tar.zst
-          if-no-files-found: error
-
-      - name: Remove generated observability credentials
-        if: always() && steps.start.outcome == 'success'
-        run: rm -f build/observability-tokens.toml
-
-      - name: Stop build guest
-        if: always()
-        shell: bash
-        run: bash scripts/ci-boat.sh stop
-
-  aur-check:
-    name: Verify AUR packages
-    needs: [stamp, archlinux]
-    if: needs.stamp.outputs.commit_sha != ''
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    environment: wn-boat-build
-    env:
-      BOAT_CI_KEY: ${{ secrets.BOAT_CI_KEY }}
-      WN_RC_TAG: ${{ needs.stamp.outputs.tag }}
-    defaults:
-      run:
-        shell: bash scripts/ci-boat.sh run {0}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.stamp.outputs.commit_sha }}
-          persist-credentials: false
-
-      - name: Identify package source
-        shell: bash
-        run: git rev-parse HEAD
-
-      - name: Start Arch build guest
-        shell: bash
-        run: bash scripts/ci-boat.sh start arch
-
-      - name: Install tools
-        run: pacman -Syu --noconfirm --needed git namcap
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: archlinux
-          path: dist
-
-      - name: Send Arch package to guest
-        shell: bash
-        run: bash scripts/ci-boat.sh push "dist/WhiteNoise-$WN_RC_TAG-archlinux-x86_64.tar.zst"
-
-      - name: Render the packages
-        run: bash scripts/aur-render.sh
-
-      # The candidate is not public yet. makepkg checks the real PKGBUILD
-      # checksum against the artifact under its future download name.
-      - name: Install and boot whitenoise-linux-bin
-        run: |
-          archive="WhiteNoise-$WN_RC_TAG-archlinux-x86_64.tar.zst"
-          srcdest=$(mktemp -d)
-          trap 'rm -rf "$srcdest"' EXIT
-          chown builder "$srcdest"
-          install -o builder -m 0644 "dist/$archive" "$srcdest/$archive"
-          su builder -c "cd build/aur/whitenoise-linux-bin && SRCDEST='$srcdest' makepkg --nodeps"
-          pacman -U --noconfirm build/aur/whitenoise-linux-bin/whitenoise-linux-bin-*.pkg.tar.zst
-          namcap build/aur/whitenoise-linux-bin/PKGBUILD build/aur/whitenoise-linux-bin/whitenoise-linux-bin-*.pkg.tar.zst
-          data="$(mktemp -d)"
-          (cd "$data" && SDL_VIDEODRIVER=dummy WN_SHOT=1 WN_VAULT_PW=ci-smoke whitenoise "$data")
-
-      # Downloads every pinned source the from-source package lists and
-      # checks its digest; the archlinux job already built the same inputs.
-      - name: Verify whitenoise-linux sources
-        run: su builder -c 'cd build/aur/whitenoise-linux && makepkg --verifysource --nodeps'
-
-      - name: Stop build guest
-        if: always()
-        shell: bash
-        run: bash scripts/ci-boat.sh stop
-
-  publish:
-    name: Publish immutable prerelease
-    needs: [stamp, appimage, flatpak, cross, archlinux, aur-check]
-    if: needs.stamp.outputs.commit_sha != ''
-    runs-on: ubuntu-24.04
-    concurrency:
-      group: wn-release-metadata
-      queue: max
     permissions:
       actions: read
-      attestations: read
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          path: policy
           persist-credentials: false
-      - name: Publish this run's assets and provenance
+      - name: Hash the finished packages
         env:
           GH_TOKEN: ${{ github.token }}
-          WN_RC_TAG: ${{ needs.stamp.outputs.tag }}
-          WN_RC_COMMIT: ${{ needs.stamp.outputs.commit_sha }}
-          WN_CANARY_SHA: ${{ needs.stamp.outputs.canary_sha }}
-          WN_CANARY_RUN: ${{ needs.stamp.outputs.canary_run_id }}
+          PACKAGE_VERSION: ${{ needs.candidate.outputs.package_version }}
+          VERSION: ${{ needs.candidate.outputs.version }}
+          TAG: ${{ needs.candidate.outputs.tag }}
         run: |
-          source="$RUNNER_TEMP/rc-source"
-          git init -q "$source"
-          cd "$source"
-          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
-          bash "$GITHUB_WORKSPACE/policy/scripts/rc-publish.sh" "$GITHUB_WORKSPACE/dist"
+          set -euo pipefail
+          . scripts/release-source.sh
+          . scripts/release-assets.sh
+          dist="$RUNNER_TEMP/production"
+          manifest="$RUNNER_TEMP/manifest"
+          production_download "$GITHUB_RUN_ID" "WhiteNoise-$PACKAGE_VERSION" "$dist"
+          jq -n --arg sha "$GITHUB_SHA" --arg version "$VERSION" --arg tag "$TAG" \
+            --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+            '{schema:1, commit_sha:$sha, version:$version, tag:$tag, run_id:$run, run_attempt:$attempt}' \
+            > "$dist/release-source.json"
+          mkdir "$manifest"
+          production_sums "$dist" > "$manifest/SHA256SUMS.txt"
+          mv "$dist/release-source.json" "$manifest/"
+          printf 'Production candidate: %s (%s). Soak the packages in this run.\n' "$VERSION" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: production-manifest
+          path: ${{ runner.temp }}/manifest/*
+          if-no-files-found: error
+          retention-days: 30

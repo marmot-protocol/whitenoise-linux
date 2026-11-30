@@ -101,19 +101,18 @@ Maintainers regenerate the bundle with `bash scripts/emoji-bundle.sh`, using lib
 
 | Builds | Where |
 | --- | --- |
-| ngit checks and Android debug APK | Boat, dispatched by the exe.dev coordinator |
-| GitHub Linux CI and release builds | GitHub-hosted Ubuntu dispatches disposable Boat workers (32 GiB for Linux ARM64) |
+| ngit PR checks | Boat, dispatched by the exe.dev coordinator |
+| GitHub nightly builds | Boat workers, with Android signing on GitHub-hosted Ubuntu |
+| GitHub Linux release builds | GitHub-hosted Ubuntu dispatches disposable Boat workers (32 GiB for Linux ARM64) |
 | OpenBSD | KVM guest inside a Boat worker |
 | GitHub pull requests | GitHub-hosted runners, no Boat credentials |
 | macOS | GitHub-hosted `macos-15` |
 | GitHub Release publication and pre-commit gate | GitHub-hosted Ubuntu |
 
-`wn-boat-build` is a GitHub environment restricted to `master` and `v*`
-tags. Its `BOAT_CI_KEY` can start, access, and delete its own workers in
-the `wn-github-build` Boat environment. Rotate the key before it expires.
-The key stays on GitHub; the sandbox starts without injected credentials.
-Each job sends only the settings it needs and copies its artifacts back
-for upload. The release candidate workflow publishes desktop packages.
+The Boat key in `wn-boat-build` can start, access, and delete its own workers
+in the `wn-github-build` Boat environment. Rotate the key before it expires.
+The key stays on GitHub. Each job sends only the settings it needs and copies
+its artifacts back for upload.
 
 ## Cross releases for other platforms
 
@@ -179,7 +178,7 @@ Run the build as your normal user, with `sudo` or `doas` configured for package 
 
 ### Checking cross builds
 
-GitHub's full PR gate and the release candidate workflow call `.github/workflows/cross.yml`. No compiler runs under the emulators it uses.
+GitHub's full PR gate and the production build call `.github/workflows/cross.yml`. Linux ARM64 and Windows compile before running their emulator checks. OpenBSD builds natively inside its guest.
 
 | Job | What it proves |
 | --- | --- |
@@ -198,26 +197,54 @@ odin check app -target:openbsd_amd64 -vet-unused-imports
 
 These commands type-check the app; they do not link it or verify runtime behavior.
 
-## Test and promote a release candidate
+## Publish a production release
 
-Hourly CI runs the native tests and staging AppImage smoke on GitHub's `master`. The `canary` ref advances only when both pass. The daily release candidate workflow uses that ref and its successful `Advance Canary` job, not the current `master` tip.
+Daily work goes to `develop`, where nightly staging builds use the MDK RC
+pin. Production builds use a reviewed release PR merged to `master`.
 
-The workflow signs a child commit that changes only `APP_VERSION` and the metainfo release entry. It assigns the next revision for that UTC date and reserves the signed `vYYYY.M.D-build.REVISION` tag on GitHub. `master` keeps the development version. After all release builds and smokes pass, the workflow publishes an immutable prerelease. A retry uses the same tag and commit.
+1. Pick the green Staging commit from the nightly's `provenance.json`. If its MDK RC has not reached Stable, run `just promote-rc <rc-version>` in the MDK repository. Check that the Stable promotion's `source_sha` matches the nightly's `mdk_commit`.
+2. Branch `release/YYYY.MM.DD` from that commit. Bump `APP_VERSION` in `app/advanced.odin` to `YYYY.M.D+REV`. Pick a date later than the current stable release. Add the full version to `<releases>` in `assets/whitenoise-linux.metainfo.xml`. Pin the MDK Stable `release_sha` in `DEPS_PIN` and add `release-notes/YYYY.MM.DD.md`. After review, land the release PR on `master` with a two-parent merge commit. Do not squash or rebase it onto `master`.
+3. The version bump selects the resulting `master` commit for `release.yml`. Approve the build in GitHub Actions and wait for it to succeed. Record that run ID. The build uploads packages as Actions artifacts and does not publish a GitHub Release.
+4. Download the packages from that run and verify them against `SHA256SUMS.txt` from the `production-manifest` artifact. Check that `release-source.json` names the reviewed commit. Use those exact packages for 2–4 days. If a fix is needed, bump the revision in a new release PR and restart the soak with the new artifacts.
+5. Run `just tag-release <tag> <run-id>` from a checkout with the ngit `origin` and access to the GitHub mirror. Use the date in `APP_VERSION` as `vYYYY.MM.DD`, without the revision. The command checks the selected run's manifest, signs one tag on the exact `master` commit, pushes the same tag to both forges, and queues `promote.yml`.
+6. Approve publication in GitHub Actions. The workflow verifies and publishes the selected run's packages without rebuilding them. Check that [GitHub Latest](https://github.com/marmot-protocol/whitenoise-linux/releases/latest) points at the new tag.
+7. Run `just publish <tag>` to announce the release to Orchard and Zapstore. It checks GitHub Latest and the version before asking for a signer. It verifies the downloaded assets before signing any announcement.
+8. Sync `master` back into `develop`. Keep the MDK RC pin from `develop` when merging `DEPS_PIN`, so the next nightly does not switch to MDK Stable.
 
-1. Find the highest-version immutable release with `rc-source.json` on [GitHub Releases](https://github.com/marmot-protocol/whitenoise-linux/releases). Download the packages you want to test and verify them against `SHA256SUMS.txt`.
-2. When the candidate is ready, edit its title and notes on GitHub. Run `just release <tag>` from a checkout with the ngit `origin`. This pushes the unchanged tag to ngit and queues promotion.
-3. Confirm the `Promote release candidate` workflow succeeds and [GitHub Latest](https://github.com/marmot-protocol/whitenoise-linux/releases/latest) points at that tag. Promotion changes release metadata only. The app updaters use Latest, and the AUR job publishes recipes for the same bytes.
-4. Run `just publish <tag>` to announce that release to the stores. The command rejects other tags before asking for a signer.
+### Configure production approvals
 
-### Set up the first candidate
+Before the first production run, create the `wn-production-build` and
+`wn-production-publish` environments in the GitHub repository settings.
+Set required reviewers for both, disallow bypass, and allow deployments
+only from `master`.
+The workflows check the approval history and stop if no reviewer approved
+the run. An environment GitHub creates on demand is not enough.
 
-1. Land the base-owned PR policy before the workflow cutover. Check the cutover proposal on ngit with `ngit ci status <sha> --require-ci-trust maintainer-directed --json`. It takes the build lane. On an ordinary proposal, check that the trusted signature and trailers skip the native build without skipping pre-commit.
-2. Land hourly Canary before switching both release workflows together. Once the mirror contains the new packaging code, dispatch `ci.yml` on `master`. Check that `Advance Canary` points at that commit. Dispatch again and confirm the same green SHA skips the build.
-3. Keep immutable releases enabled on GitHub. Before the first production dispatch, confirm `enabled: true` with `gh api repos/marmot-protocol/whitenoise-linux/immutable-releases` using a maintainer credential with Administration read access. Add the dedicated OpenPGP release-source public key to `packaging/ci/rc-source-signers.asc` in a reviewed change. Put the matching armored, unattended private key in `WN_RC_GIT_SIGNING_KEY` in the `master`-only `wn-rc-stamp` environment. Do not reuse the AppImage key. If the default token cannot push the tag because of workflow-file permissions, add `WN_RC_TAG_TOKEN` with repository-scoped Contents and Workflows write access.
-4. Dispatch `release.yml` on `master`. CI checks that GitHub reports the published prerelease as immutable. Verify the signed tagged source and checksums, and check that Latest did not move.
-5. Before the first live promotion, use an immutable prerelease in a scratch repository to check that the metadata change preserves the release ID, tag, asset IDs, and digests. After authorized promotion, verify the AppImage, Sparkle, and Windows updater feeds on Latest.
+Keep immutable releases enabled. Add a repository tag ruleset for `v*` with
+**Restrict updates** and **Restrict deletions** and no exclusions. Leave tag
+creation allowed. CI verifies those rules. The repository owner must keep the
+ruleset's bypass list empty because the CI token cannot read it. Configure
+package signing as described below. The release maintainer needs a trusted
+Git signing key, tag push access to both forges, and permission to dispatch
+publication on GitHub.
 
-`bash tests/pr-gate-test.sh` and `bash tests/release-test.sh` exercise signature policy and stamp reservation with temporary keys and local Git repositories.
+If a build fails, dispatch a fresh run for the same merge and approve it:
+
+```sh
+gh workflow run release.yml --ref master -f source_sha=<merge-sha>
+```
+
+The workflow refuses to replace a retained successful run of the same merge.
+If publication fails, run `just tag-release <tag> <run-id>` again and approve
+publication. Do not rerun production jobs from an earlier approval.
+
+Before the first live publication, rehearse both approvals with a
+scratch-only revision that points the workflow repository guards and tag
+command at the scratch GitHub and ngit repositories. Keep the approval and
+signature checks enabled. Check that building leaves GitHub Latest unchanged
+and that publication moves Latest only after approval. Compare the published
+files with the build run's checksums and verify the AppImage, Sparkle, and
+Windows update feeds on Latest.
 
 One NIP-82 release lists all five assets and is sent to `wss://relay.cyberguy.fyi`, `wss://relay.orchard.rocks`, `wss://relay.ditto.pub`, and `wss://relay.zapstore.dev`. Both stores use the publisher in `zapstore.yaml`; `orchard.txt` records that public key for Orchard's repository check.
 
@@ -246,11 +273,7 @@ The public keys are committed; private keys stay in Actions secrets and maintain
 <details>
 <summary><b>Windows: unsigned until someone configures jsign</b></summary>
 
-Release candidates publish the Windows installer, portable zip, and Velopack's feed (`releases.win.json`, `assets.win.json`, `RELEASES`, and `.nupkg` packages). The job first downloads the stable release so Velopack can also publish a delta package.
-
-Installed Windows updaters look through the first ten GitHub releases for Stable.
-Candidate publication pauses if one more prerelease could push Latest off
-that page. Promote a tested candidate before publishing another.
+The production build prepares the Windows installer, portable zip, and Velopack's feed (`releases.win.json`, `assets.win.json`, `RELEASES`, and `.nupkg` packages). The build first downloads the previous stable release so Velopack can also produce a delta package. Only approved publication puts that feed on GitHub Releases.
 
 Windows packages are unsigned unless `JSIGN_STORETYPE` is configured. Unsigned builds may trigger Windows publisher and SmartScreen warnings. To enable Authenticode signing with [jsign](https://ebourg.github.io/jsign/), set:
 
@@ -294,15 +317,36 @@ scripts/store-release-keys.sh /path/to/passwords.kdbx /path/to/key-backup
 
 The script uses the native or Flatpak KeePassXC CLI and prompts for the database password. It creates `White Noise release signing keys` with the AppImage private key, Sparkle seed and Sparkle PEM as attachments, then reads each one back for comparison. Reruns verify existing attachments and add missing ones, but stop if a stored key differs. Nothing is overwritten; source keys are not deleted. Pass KeePassXC unlock options after the two paths if needed, for example `-k /path/to/keyfile` or `--no-password`.
 
-## Staging releases on ngit
+## Download nightly staging builds
 
-On each `master` push, ngit publishes the Android debug APK in the job's Blossom artifacts. For desktop previews, use the [GitHub release candidate downloads](#test-and-promote-a-release-candidate).
+The [nightly CI run](https://github.com/marmot-protocol/whitenoise-linux/actions/workflows/ci.yml)
+is scheduled for 03:17 UTC and builds the mirrored `develop` commit. It can also run
+on manual dispatch from the default branch. Download
+`whitenoise-staging-<full-sha>` from a successful run's artifacts. It contains
+the x86-64 AppImage, x86-64 Flatpak, signed ARM64 Android APK, and
+`provenance.json` with the exact MDK RC version and commit. Linux uses the
+staging desktop ID `dev.ipf.whitenoise.staging`. The Android staging app ID is
+`dev.ipf.whitenoise.linux.staging`. These builds keep their data separate
+from production. Nightly artifacts do not go to GitHub Releases or the stores.
 
-Blossom publication requires the coordinator's `--blossom-servers` setting and a `--blossom-max-artifact-bytes` limit large enough for the APK.
+Keep `master` as the default branch on both forges. Before enabling
+nightlies, create `develop` from canonical `master`, merge a reviewed pin to
+a published MDK RC into `develop`, and mirror it to GitHub. The current
+snapshot pin is not an RC. The nightly refuses pins that do not match an
+immutable `marmotc` RC and its upstream RC record. MDK expires superseded RCs
+after 30 days. Merge a new RC pin before the old release expires.
+
+Configure `wn-staging-signing` for `master`. Do not require reviewer
+approval for this environment, so scheduled runs can sign the APK.
+Set `WN_STAGING_ANDROID_KEYSTORE_BASE64` to a base64-encoded staging-only
+PKCS#12 keystore with the alias `whitenoise-staging`. Set
+`WN_STAGING_ANDROID_STOREPASS` to the password shared by the keystore and
+the key. Back up the keystore. Existing staging installs accept updates only
+with the same signing key.
 
 ### Build the Android APK locally
 
-On x86-64 Linux, use the same pinned Odin and Rust toolchains as the desktop build. Install a JDK 17 or newer, the Android API 36 platform, Build Tools 36.0.0, and NDK 30.0.16248370. See the [APK workflow](../.ngit/act/workflows/release-android.yml) for the remaining Ubuntu packages.
+On x86-64 Linux, use the same pinned Odin and Rust toolchains as the desktop build. Install a JDK 17 or newer, the Android API 36 platform, Build Tools 36.0.0, and NDK 30.0.16248370. See [the Android SDK setup script](../scripts/android-sdk.sh) for the Ubuntu packages CI installs.
 
 ```bash
 bash scripts/android-build.sh android-arm64
@@ -310,6 +354,6 @@ bash scripts/android-build.sh android-arm64
 
 Set `JAVA_HOME` to your JDK and `ANDROID_HOME` to your SDK. The script produces `build/cross/android-arm64/WhiteNoise-arm64-v8a-debug.apk`. Use `android-amd64` for an x86-64 emulator. Both builds require a user systemd session and reserve 8 GiB of available RAM for the rest of the system.
 
-The APK is for sideloading, uses a debug key, and does not update the separate White Noise Android app.
+The local debug APK is for sideloading and is not part of the nightly artifacts. It does not update the separate White Noise Android app.
 
 <sub>[Back to the README](../README.md#further-reading)</sub>

@@ -51,11 +51,11 @@ Open **Settings > Help & about** and select **Reach out to support**. This opens
 
 ## Install
 
-Every release on the [Releases](https://github.com/marmot-protocol/whitenoise-linux/releases) page ships these builds:
+Download these builds from the [latest stable release](https://github.com/marmot-protocol/whitenoise-linux/releases/latest):
 
 | Platform | Download |
 | --- | --- |
-| Linux x86-64 | AppImage, Flatpak bundle, or `whitenoise-linux-bin` from the AUR |
+| Linux x86-64 | AppImage or Flatpak bundle |
 | Linux ARM64 and x86-64 | Tarball; needs glibc 2.39 or newer |
 | Windows 10 or newer | Installer or portable zip |
 | macOS 13 or newer | `White Noise.app` for Intel and Apple silicon |
@@ -68,11 +68,10 @@ chmod +x WhiteNoise-*-x86_64.AppImage
 ./WhiteNoise-*-x86_64.AppImage
 ```
 
-On Arch, `yay -S whitenoise-linux-bin` installs the prebuilt package.
-
 First-run setup has three stages: Protect this computer, Choose your account, and Start a chat. The first stage introduces the local vault, then asks you to choose and confirm a password on separate screens. Back keeps your entries; About this password explains what the vault protects and its recovery limits. Then create a Nostr identity, import an nsec, or connect a remote signer. The last stage shows relay and key-package readiness before your first chat. Later launches unlock the same vault.
 
 The [install guide](docs/install.md) covers Flatpak updates through Orchard, the self-updaters, the macOS first-launch prompt and OpenBSD.
+For previews from `develop`, see [nightly staging builds](docs/building.md#download-nightly-staging-builds).
 
 ## One vault, seven helpers
 
@@ -124,7 +123,7 @@ just translations  # merge new strings into the catalogs, on a translation branc
 
 ## Contributing
 
-Issues and patches go to [Committish](https://committish.app/r/naddr1qvzqqqrhnypzqen829vwvvu0az0a5svwg2st72n69vfj2pxax3lszkscjudkg3psqyv8wumn8ghj7un9d3shjtnr093x2un8w4ujuenedyq3gamnwvaz7tmjv4kxz7fwdenkjapwv3jhvqqsv3shy6mdv968getj94kxjmn40qlzryl7), the primary forge over ngit; GitHub is a mirror. Run `scripts/install-hooks.sh` before your first commit; CI runs the same checks. A commit that closes an ngit issue carries one `fixes nevent1…` trailer per issue.
+Issues and patches go to [Committish](https://committish.app/r/naddr1qvzqqqrhnypzqen829vwvvu0az0a5svwg2st72n69vfj2pxax3lszkscjudkg3psqyv8wumn8ghj7un9d3shjtnr093x2un8w4ujuenedyq3gamnwvaz7tmjv4kxz7fwdenkjapwv3jhvqqsv3shy6mdv968getj94kxjmn40qlzryl7), the primary forge over ngit; GitHub is a mirror. For day-to-day changes, set the PR target to `develop` with `-o target-branch=develop` when pushing your `pr/` branch. Run `scripts/install-hooks.sh` before your first commit; CI runs the same checks. A commit that closes an ngit issue carries one `fixes nevent1…` trailer per issue.
 
 ## Further reading
 
@@ -135,7 +134,7 @@ Issues and patches go to [Committish](https://committish.app/r/naddr1qvzqqqrhnyp
 | [Configuration](docs/configuration.md) | Data directory, SOCKS5 proxy, telemetry, `marmot://` links |
 | [Security model](docs/security.md) | The vault, password checks, helper sandboxing |
 | [Building from source](docs/building.md) | Nix, distro packages, cross builds, releases |
-| [Development](docs/development.md) | Tests, hot reload, caches, MDK patches |
+| [Development](docs/development.md) | Contributor checkout, tests, hot reload, caches, MDK patches |
 | [Stickers](docs/stickers.md) and [GIFs](docs/gifs.md) | The picker's two media tabs |
 | [Dictation](docs/stt.md) and [Read aloud](docs/tts.md) | Local speech models, sizes, licenses |
 | [Timing diagnostics](docs/timings.md) | Debug > Timings and what each stage measures |

@@ -532,7 +532,11 @@ parse_int_or :: proc(text: string, fallback: int) -> int {
 	return ok ? value : fallback
 }
 
-WIN_TITLE :: "White Noise"
+@(private)
+WN_STAGING :: #config(WN_STAGING, false)
+@(private)
+APP_DATA_NAME :: "whitenoise-staging" when WN_STAGING else "whitenoise"
+WIN_TITLE :: "White Noise Staging" when WN_STAGING else "White Noise"
 
 // Unread total in the window title, so a minimized window still says
 // how much is waiting: "(3) White Noise". Same count the rail
@@ -599,7 +603,7 @@ app_main :: proc() {
 			fmt.eprintfln("Cannot locate the user data directory: %v", err)
 			return
 		}
-		home = fmt.aprintf("%s/whitenoise", data)
+		home = fmt.aprintf("%s/%s", data, APP_DATA_NAME)
 	}
 	when ODIN_OS == .OpenBSD {home = sandbox_prepare(home)}
 	defer {when ODIN_OS == .OpenBSD {sandbox_stop()}}

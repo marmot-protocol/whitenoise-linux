@@ -2039,7 +2039,7 @@ apply_autostart :: proc(on: bool) {
 		cfg, err := os.user_config_dir(context.temp_allocator)
 		if err != nil {return}
 		dir := fmt.tprintf("%s/autostart", cfg)
-		path := fmt.tprintf("%s/whitenoise.desktop", dir)
+		path := fmt.tprintf("%s/%s.desktop", dir, APP_DATA_NAME)
 		if !on {os.remove(path); return}
 		os.make_directory_all(dir)
 		// Desktop Entry Exec uses its own quoting, not shell quoting.
@@ -2054,7 +2054,8 @@ apply_autostart :: proc(on: bool) {
 		}
 		escaped, _ = strings.replace_all(escaped, "%", "%%", context.temp_allocator)
 		entry := fmt.tprintf(
-			"[Desktop Entry]\nType=Application\nName=White Noise\nExec=\"%s\"\n",
+			"[Desktop Entry]\nType=Application\nName=%s\nExec=\"%s\"\n",
+			WIN_TITLE,
 			escaped,
 		)
 		_ = os.write_entire_file(path, transmute([]u8)entry)
@@ -2178,7 +2179,7 @@ settings_flip :: proc(ui: ^Ui_State, client: ^marmot.Client, id: string) {
 	case "TgRestore":
 		flip(ui, &ui.prefs.restore_last_chat)
 	case "TgUpdates":
-		when ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android {
+		when APPIMAGE_UPDATES {
 			flip(ui, &ui.prefs.auto_updates)
 			appimage_update_set_mode(ui.prefs.auto_updates ? .Automatic : .Manual)
 		} else when ODIN_OS == .Darwin {

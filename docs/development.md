@@ -115,8 +115,8 @@ Keep `build/cargo/native` and `build/cross/<target>/cargo` between builds. Cargo
 - **Cargo.** Rust and C/C++ compiler versions, target, and build flags select separate cache directories. `CARGO_TARGET_DIR` selects the native cache root; the build appends its compiler-environment fingerprint.
 - **Cross dependencies.** Cross builds also retain the target sysroot, SDL, speech runtime, and vcpkg outputs. Their stamps include the inputs that produced them; changing those inputs rebuilds the affected dependency.
 - **CI restores.** GitHub's macOS jobs cache Cargo state, the installed vcpkg prefix, libmpv, and other C dependencies by dependency and toolchain inputs, not by app commit. Cargo still checks its inputs, and the cross build checks the C dependency stamps before reuse.
-- **Windows CI.** GitHub `master` builds save vcpkg binary archives for the Boat SDK and dependency recipe. Tag builds can restore them. vcpkg checks each package's ABI before reuse; packaging, signing, and smoke checks still run as before.
-- **OpenBSD CI.** Release candidate builds reuse MDK sources and Cargo state when the guest SDK matches. A successful cold build saves the cache. Cargo checks the staged source, and every run builds and boots the package. On Boat build failures, the `failure-openbsd-amd64-*` artifact holds the guest console, QEMU output, and available host memory diagnostics.
+- **Windows CI.** Production builds save and restore vcpkg binary archives for the Boat SDK and dependency recipe. vcpkg checks each package's ABI before reuse. Packaging, signing, and smoke checks still run.
+- **OpenBSD CI.** Production builds reuse MDK sources and Cargo state when the guest SDK matches. A successful cold build saves the cache. Cargo checks the staged source, and every run builds and boots the package. On Boat build failures, the `failure-openbsd-amd64-*` artifact holds the guest console, QEMU output, and available host memory diagnostics.
 - **Orchard CI.** GitHub `master` saves the publisher executable by source digest, Rust version, and build recipe. Push jobs reuse it on a cache hit. The Flatpak job still builds the bundle and boots the app from both release formats.
 - **Flatpak CI.** The module cache key uses the resolved manifest, the builder version, and the installed runtime commits. Workflow-only edits no longer invalidate it. Only `master` saves the cache, before the app module runs.
 - **C/C++ helpers and Odin outputs.** Native and cross builds cache these by input contents, compiler, target, and flags. Output manifests detect missing or corrupted files and reject dangling links.
@@ -130,9 +130,24 @@ Keep `build/cargo/native` and `build/cross/<target>/cargo` between builds. Cargo
 
 ## Where the build checks run
 
-GitHub and ngit check the proposal head with the base tree's signing
-policy. To use the static lane, sign every commit the proposal introduces
-with an OpenPGP key trusted by that policy. Each introduced commit needs
+For contribution and release commands, use the canonical ngit remote, not
+the HTTPS source mirror:
+
+```sh
+git remote set-url origin nostr://cyberguy.fyi/relay.ngit.dev/darkmatter-linux
+git fetch origin develop
+git switch --track origin/develop
+```
+
+GitHub checks the proposal head with the target tree's signing policy.
+ngit loads its policy from mirrored `master` and compares the exact proposal
+head against the repository ref for the PR's signed target. Set `develop`
+explicitly for daily work. Omit the target for a release PR to the default
+`master` branch. If ngit CI cannot resolve the target or check out the exact
+proposal head, it runs the full build.
+
+To use the static lane, sign every commit the proposal introduces with an
+OpenPGP key trusted by that policy. Each introduced commit needs
 exactly one nonempty `Local-Checks:` trailer listing the checks you ran and
 one nonempty `Local-Review:` trailer naming the review you received. CI
 checks the trailers, not whether the checks or review happened. Missing,
@@ -147,11 +162,11 @@ even if a later commit reverts them. The
 runs the native C and Odin suite, the Linux and Windows package boots,
 and the OpenBSD filesystem, helper, and startup tests.
 
-The GitHub `CI` workflow runs Canary on `master` at `:17` each hour.
-It pins the run's commit and advances the `canary` branch only after the
-native build, tests, and AppImage boot pass. To retry a failed revision
-while it is still `master`, dispatch `CI` on `master` from Actions.
-An unchanged green revision skips the build.
+GitHub `CI` reads the mirrored `develop` branch for
+[nightly staging builds](building.md#download-nightly-staging-builds).
+Production CI runs on `master` after a release PR bumps `APP_VERSION`.
+See [the release guide](building.md#publish-a-production-release) for build
+approval, testing, and publication.
 
 <details>
 <summary><b>Test signing keys and build cache keys</b></summary>
@@ -162,15 +177,11 @@ An unchanged green revision skips the build.
 
 </details>
 
-The GitHub `Release` workflow keeps one Flatpak cache warm-up running and one
-waiting for the latest `master` push. Tagged builds, PR checks, and manual runs
-are independent.
-
 ## Observability tokens come from CI secrets
 
 GitHub's desktop release jobs read `WN_METRICS_WRITE_TOKEN` and
-`WN_AUDIT_WRITE_TOKEN` from Actions secrets. PR jobs and the ngit Android
-debug build do not use them. Local builds without them contain no write
+`WN_AUDIT_WRITE_TOKEN` from Actions secrets. PR jobs and nightly staging
+builds do not use them. Local builds without them contain no write
 tokens.
 
 > [!CAUTION]

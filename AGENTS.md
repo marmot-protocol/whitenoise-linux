@@ -326,40 +326,27 @@ any vault or identity exists. Unlock keeps its own copy without the map.
 
 ## Packaging
 
-`.github/workflows/release.yml` builds immutable prereleases from a green
-Canary. It signs a version commit outside `master` and tags that exact
-commit on GitHub. Desktop previews come from those prereleases.
-`promote.yml` moves Latest without rebuilding. ngit builds the Android debug
-APK on each `master` push. The Flatpak manifest is
+Use `develop` for daily work and nightly staging builds. Release to `master`
+through a reviewed PR that bumps `APP_VERSION` (`YYYY.M.D+REV`), updates
+AppStream, adds `release-notes/YYYY.MM.DD.md`, and pins the MDK Stable
+revision in `DEPS_PIN`. Use a two-parent merge commit. Approve the production
+build for that commit. Test that run's artifacts for 2–4 days before running
+`just tag-release <tag> <run-id>` to sign its `vYYYY.MM.DD` tag.
+
+Approve the queued publication workflow to publish the tested artifacts
+without rebuilding. Once the release is GitHub Latest, run
+`just publish <tag>` to verify its assets and sign the NIP-82 announcements
+for Orchard and Zapstore. Sync `master` back into `develop`, preserving the
+MDK RC pin on `develop`. See the [release guide](docs/building.md#publish-a-production-release).
+
+The Flatpak manifest is
 `packaging/flatpak/dev.ipf.whitenoise.yml`; it builds
 the app inside the GNOME 50 SDK (freedesktop 25.08 base, which is what
 ships webkit2gtk-4.1 for wn-webview; libmpv and poppler as modules,
 network on during the build for cargo and the pinned clones), so it is a
 self-published bundle, not a Flathub submission.
 
-Arch gets three AUR packages. `packaging/arch/whitenoise-linux-git/PKGBUILD`
-builds master from source: `prepare()` runs `scripts/build.sh fetch`, which
-downloads every pinned input including the speech runtime and the Rust
-crates, and `build()` compiles with `CARGO_NET_OFFLINE=true`. Odin is the
-pinned release tarball, kept in step with `ODIN_VERSION` in the workflows.
-That PKGBUILD is also the one copy of the package metadata. The RC
-workflow's `archlinux` job installs its depends and makedepends in
-an `archlinux` container and runs `scripts/arch-package.sh`, which compiles
-inside `unshare --net` and produces
-`WhiteNoise-<tag>-archlinux-x86_64.tar.zst`. The `aur-check` job renders
-`whitenoise-linux-bin` for that tarball with `scripts/aur-bin.sh`, installs
-and boots it, renders the from-source `whitenoise-linux` with
-`scripts/aur-source.sh` (every `DEPS_PIN` entry becomes a checksummed source)
-and checks its sources before the prerelease is public. Promotion pushes
-all three recipes if `AUR_SSH_PRIVATE_KEY` exists and the release is Latest.
-
-`just release <tag>` pushes the verified RC tag to ngit and queues
-promotion. `just publish <tag>` requires GitHub Latest before asking for
-the store signer. It downloads the assets and release notes, checks the
-assets against `SHA256SUMS.txt`, and runs `scripts/zapstore.ts` to sign the
-NIP-82 announcements for Zapstore and Orchard. See [the release guide](docs/building.md#test-and-promote-a-release-candidate).
-
-All of them install the same tree through `scripts/install-tree.sh
+Desktop packages share the install tree from `scripts/install-tree.sh
 <prefix> <id>`. The app reads data and helper programs from disk at runtime,
 and `res_dir` and `helper_path` (`app/paths.odin`) resolve them relative to
 the running binary, so that layout is a contract with them:
@@ -395,8 +382,8 @@ prefer the bundled Nerd Font when it has the glyph. Other characters retain
 the selected text stack. Inline glyphs use native text metrics; icon buttons
 apply ink-box centering without changing the shared glyph cache.
 
-Canary boots the staging AppImage with SDL's dummy driver. The RC boots the
-signed AppImage on Ubuntu 22.04 with Xvfb and checks the updater separately.
+The production build boots the signed AppImage on Ubuntu 22.04 with Xvfb
+and checks the updater separately.
 
 ## i18n
 
@@ -524,16 +511,13 @@ Commit messages: imperative subject under 50 characters, capitalized, no
 trailing period, a blank line, then a body wrapped at 72 explaining what and
 why rather than how.
 
-`master` requires a reviewed PR on ngit (`origin`). Push a topic branch as
-`pr/<topic>` to `origin`, or use `ngit send`. Merge the PR after review.
-GitHub is a mirror. Do not open PRs there.
+Open PRs on ngit (`origin`), not on the GitHub mirror. For daily work, push
+`pr/<topic>` to `origin` with `-o target-branch=develop`, or use
+`ngit send --target-branch develop`. Omit the target option for release PRs
+to the default `master` branch. Merge them only after review.
 
-Direct pushes to `master` are allowed in two cases:
-
-- Release commits that only update the version or release metadata do not
-  need a PR.
-- A quick fix can go directly to `master` only if the committer's Nostr
-  `npub` is Danny's
-  (`npub1ven4zk8xxw873876gx8y9g9l9fazkye9qnwnglcptgvfwxmygscqsxddfh`)
-  and Danny explicitly approves that specific push. Each commit must have
-  fewer than 100 added and deleted lines combined.
+A non-release quick fix can go directly to `master` only if the committer's
+Nostr `npub` is Danny's
+(`npub1ven4zk8xxw873876gx8y9g9l9fazkye9qnwnglcptgvfwxmygscqsxddfh`)
+and Danny explicitly approves that specific push. Each commit must have
+fewer than 100 added and deleted lines combined.

@@ -16,78 +16,61 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Load public mirror policy
-        id: policy
-        run: |
-          if ! git fetch --no-tags https://github.com/marmot-protocol/whitenoise-linux.git \
-            refs/heads/master:refs/remotes/pr-policy/master; then
-            exit 0
-          fi
-          base=$(git rev-parse refs/remotes/pr-policy/master)
-          if ! git cat-file -e "$base:scripts/pr-gate.sh" ||
-             ! git cat-file -e "$base:packaging/ci/team-signers.asc"; then
-            exit 0
-          fi
-          policy=$(mktemp -d)
-          git archive "$base" scripts/pr-gate.sh packaging/ci/team-signers.asc | tar -x -C "$policy"
-          if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
-            git fetch --no-tags --unshallow origin "$GITHUB_SHA" || true
-          fi
-          if [ "$(git rev-parse --is-shallow-repository)" = true ] ||
-             [ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]; then
-            echo 'recover=true' >> "$GITHUB_OUTPUT"
-          fi
-          printf 'base=%s\nroot=%s\n' "$base" "$policy" >> "$GITHUB_OUTPUT"
-
       - uses: danconwaydev/setup-ngit@v3
         id: ngit
-        if: steps.policy.outputs.recover == 'true'
         continue-on-error: true
 
-      - name: Check base-owned signature policy
+      - name: Check master-owned signature policy against the proposal target
         id: classify
         env:
-          PR_BASE: ${{ steps.policy.outputs.base }}
-          POLICY_ROOT: ${{ steps.policy.outputs.root }}
-          RECOVER: ${{ steps.policy.outputs.recover }}
           NGIT_SETUP: ${{ steps.ngit.outcome }}
+          GIT_NO_REPLACE_OBJECTS: '1'
         run: |
           set -o pipefail
-          if [ -z "$POLICY_ROOT" ]; then
-            echo 'PR gate: mirror policy unavailable, using build lane'
+          build_lane() {
+            echo "PR gate: $1, using build lane"
             exit 0
+          }
+          if [ "$NGIT_SETUP" != success ] || [ -z "${NGIT_CI_TRIGGER_EVENT:-}" ]; then
+            build_lane 'signed proposal unavailable'
           fi
-          trap 'rm -rf "$POLICY_ROOT"' EXIT
-          if [ "$RECOVER" = true ]; then
-            if [ "$NGIT_SETUP" != success ] || [ -z "${NGIT_CI_TRIGGER_EVENT:-}" ]; then
-              echo 'PR gate: exact full history unavailable, using build lane'
-              exit 0
-            fi
-            mkdir "$POLICY_ROOT/proposal"
-            cd "$POLICY_ROOT/proposal"
-            git init -q -b master
-            repo=nostr://cyberguy.fyi/relay.ngit.dev/darkmatter-linux
-            if ! git fetch --no-tags https://github.com/marmot-protocol/whitenoise-linux.git "$PR_BASE" ||
-               ! git checkout -q -B master "$PR_BASE"; then
-              echo 'PR gate: cannot fetch mirror base, using build lane'
-              exit 0
-            fi
-            if ! { proposal=$(ngit --repo "$repo" --json ci status "$NGIT_CI_TRIGGER_EVENT" |
-                     jq -er '.target | select(.kind == "pr") | .pr') &&
-                   ngit --repo "$repo" pr checkout "$proposal" &&
-                   [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ]; } &&
-               ! { git -c nostr.auto-pr-branches=true fetch --no-tags "$repo" "$GITHUB_SHA" &&
-                   git checkout -q --detach FETCH_HEAD; }; then
-              echo 'PR gate: ngit checkout unavailable, using build lane'
-              exit 0
-            fi
+
+          policy=$(mktemp -d) || build_lane 'cannot prepare comparison tree'
+          trap 'rm -rf "$policy"' EXIT
+          git init -q -b master "$policy/proposal" || build_lane 'cannot initialize comparison tree'
+          cd "$policy/proposal" || build_lane 'cannot enter comparison tree'
+
+          repo=nostr://cyberguy.fyi/relay.ngit.dev/darkmatter-linux
+          if ! proposal=$(ngit --repo "$repo" --json ci status --log-tail none "$NGIT_CI_TRIGGER_EVENT" |
+                 jq -er '.target | select(.kind == "pr") | .pr | select(startswith("nevent1"))') ||
+             ! target=$(ngit --repo "$repo" --json pr view --offline --log-tail none "$proposal" |
+                 jq -er --arg id "$proposal" 'select(.id == $id) | .target_branch // ""'); then
+            build_lane 'signed target branch unavailable'
           fi
-          if [ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ] ||
-             [ "$(git rev-parse --is-shallow-repository)" != false ]; then
-            echo 'PR gate: exact full history unavailable, using build lane'
-            exit 0
+          if [ -z "$target" ]; then
+            target=$(git ls-remote --symref "$repo" HEAD |
+              awk '$1 == "ref:" && $3 == "HEAD" && sub(/^refs\/heads\//, "", $2) { print $2 }') ||
+              build_lane 'canonical default branch unavailable'
           fi
-          bash "$POLICY_ROOT/scripts/pr-gate.sh" "$PR_BASE" "$GITHUB_SHA"
+          if [ "$target" != master ] && [ "$target" != develop ]; then
+            build_lane 'unsupported target branch'
+          fi
+
+          if ! git fetch --no-tags https://github.com/marmot-protocol/whitenoise-linux.git refs/heads/master ||
+             ! git archive FETCH_HEAD scripts/pr-gate.sh packaging/ci/team-signers.asc | tar -x -C "$policy"; then
+            build_lane 'master policy unavailable'
+          fi
+          if ! git fetch --no-tags "$repo" "refs/heads/$target" ||
+             ! base=$(git rev-parse FETCH_HEAD) ||
+             ! git checkout -q -B "$target" "$base"; then
+            build_lane 'cannot fetch signed target branch'
+          fi
+          # The target belongs to the signed PR root, but its head can advance.
+          if ! ngit --repo "$repo" pr checkout --offline "$proposal" ||
+             [ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]; then
+            build_lane 'exact signed proposal head unavailable'
+          fi
+          bash "$policy/scripts/pr-gate.sh" "$base" "$GITHUB_SHA"
 
       - name: Restore the exact source revision and build state
         if: steps.classify.outputs.lane != 'static'

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Shared by packaging and release checks; the app embeds this same literal.
-# Pass a release tag to also check that it matches the source version.
+# The package version carries the revision. The public tag names the date.
 set -euo pipefail
 
 version_error() { echo "$*" >&2; exit 1; }
@@ -24,23 +24,22 @@ parse_version() {
 }
 
 case "${1:-}" in
-  --tag)
-    [[ $# == 2 && "$2" == v*-build.* ]] || version_error 'Expected a release tag'
-    value=${2#v}
-    parse_version "${value/-build./+}"
+  --parse)
+    [[ $# == 2 ]] || version_error 'Expected an app version'
+    parse_version "$2"
     ;;
-  --date)
-    [[ $# == 2 && "$2" =~ ^([0-9]{4})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$ ]] ||
-      version_error 'Expected a UTC date in YYYY-MM-DD format'
-    check_calendar "${BASH_REMATCH[@]:1:3}"
-    printf '%s.%d.%d\n' "${BASH_REMATCH[1]}" "$((10#${BASH_REMATCH[2]}))" "$((10#${BASH_REMATCH[3]}))"
+  --release-tag)
+    [[ $# == 2 ]] || version_error 'Expected an app version'
+    parsed=$(parse_version "$2")
+    read -r version date <<< "$parsed"
+    printf 'v%s\n' "${date//-/.}"
     ;;
   *)
     tree=${WN_VERSION_ROOT:-$(dirname "$0")/..}
     version=$(sed -n 's/^APP_VERSION :: "\([^"]*\)".*/\1/p' "$tree/app/advanced.odin")
     parse_version "$version" >/dev/null
     if [[ $# -gt 0 && "$1" != "v${version/+/-build.}" ]]; then
-      version_error "Release tag must be v${version/+/-build.}, got '$1'"
+      version_error "Package version must be v${version/+/-build.}, got '$1'"
     fi
     printf '%s\n' "$version"
     ;;
