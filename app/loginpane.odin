@@ -489,9 +489,11 @@ login_pane :: proc(ui: ^Ui_State) {
 			},
 			) {
 				login_caption(
-					tr("A settings backup does not restore accounts, secret keys, or chats."),
+					tr(
+						"Backups include your settings, drafts, custom emoji, and themes. Your account keys and message history are not included.",
+					),
 				)
-				micro_button("LoginBackup", tr("Import settings backup"))
+				micro_button("LoginBackup", tr("Import a local settings backup"))
 				micro_button("LoginProxy", tr("Connection settings (SOCKS5 proxy)"))
 			}
 		} else if ui.login_method == .Existing {

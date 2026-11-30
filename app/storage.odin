@@ -515,6 +515,12 @@ backup_modal :: proc(ui: ^Ui_State) {
 			return
 		}
 		nendo.text(blurb, {font = FONT_BODY, size = 12, color = TEXT_DIM})
+		if !creating {
+			nendo.text(
+				tr("Your account keys and message history are not included."),
+				{font = FONT_BODY, size = 12, color = TEXT_DIM},
+			)
+		}
 
 		// Both fields draw through gate_field, so they share height, mask and
 		// focus ring; only the field taking keys shows the ring and caret.
