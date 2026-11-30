@@ -97,7 +97,7 @@ SETTINGS_TASKS := [?]Settings_Task {
 	{.Chats, N_("Upload custom emoji"), "RowEmoji", "emoji messaging"},
 	{.Chats, N_("Change your GM"), "RowGm", "good morning greeting daily"},
 	{
-		.Chats,
+		.Folders,
 		N_("Organize your folders"),
 		"SettingsFolderActions",
 		"chats create rename order delete drag rules",
@@ -284,7 +284,7 @@ settings_desktop_only :: proc(anchor: string) -> bool {
 @(private)
 SETTINGS_CATEGORY_GROUPS := [][]Settings_Section {
 	{.Account},
-	{.Appearance, .Notifications, .Chats, .Language},
+	{.Appearance, .Notifications, .Chats, .Folders, .Language},
 	{.Privacy, .Connection},
 	{.Advanced, .Help},
 }
@@ -298,6 +298,7 @@ SETTINGS_CATEGORY_ICONS := #partial [Settings_Section]struct {
 	.Appearance    = {ICON_BRUSH, 3},
 	.Notifications = {ICON_BELL, 4},
 	.Chats         = {ICON_CHATS, 1},
+	.Folders       = {ICON_FOLDER, 2},
 	.Language      = {ICON_MIC, 3},
 	.Privacy       = {ICON_LOCK, 0},
 	.Connection    = {ICON_GLOBE, 2},
@@ -511,6 +512,7 @@ settings_open :: proc(
 	jump: Settings_Jump = .Replace,
 ) {
 	if !settings_available(ui, section) {return}
+	if ui.folder_open && ui.folder_inline {close_folder_modal(ui)}
 	if ui.page != .Settings && !ui.settings_profile_return {
 		ui.settings_return_page = ui.page
 		ui.settings_return_focus = ui.new_chat_open ? .Compose : ui.focus
@@ -556,6 +558,8 @@ settings_open :: proc(
 		compose_debug_json(ui, client)
 	case .Advanced, .Privacy:
 		load_advanced(ui, client)
+	case .Folders:
+		if ui.account_ref != "" {load_archived(client, ui)}
 	}
 }
 
@@ -573,7 +577,6 @@ settings_enter :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 restore_workspace :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	ui.page = ui.prefs.page
 	if ui.page < .Chats || ui.page > max(Page) {ui.page = .Chats}
-	ui.chat_filter = ui.prefs.chat_filter
 	if ui.page == .Settings {
 		section := ui.prefs.settings_category
 		if section == .Home && settings_wide() {section = .Appearance}
@@ -582,6 +585,8 @@ restore_workspace :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 	if client == nil || ui.account_ref == "" {return}
 	#partial switch ui.page {
+	case .Chats:
+		if folder_needs_archive(ui.prefs, ui.chat_folder) {load_archived(client, ui)}
 	case .Contacts:
 		load_contacts(client, ui, .Details)
 	case .Archived:
@@ -593,6 +598,7 @@ restore_workspace :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 
 @(private)
 settings_leave :: proc(ui: ^Ui_State) {
+	if ui.folder_open && ui.folder_inline {close_folder_modal(ui)}
 	keys_forget(ui)
 	settings_theme_preview_reset(ui)
 	page, found := ui.settings_return_page.?
@@ -745,6 +751,7 @@ settings_search_field :: proc(ui: ^Ui_State) {
 settings_open_result :: proc(ui: ^Ui_State, client: ^marmot.Client, index: int) {
 	task := SETTINGS_TASKS[index]
 	if task.anchor == "RowEditProfile" {
+		if ui.folder_open && ui.folder_inline {close_folder_modal(ui)}
 		ui.settings_result = index + 1
 		ui.settings_search_return = .Home
 		settings_edit_profile(ui, client)
@@ -855,10 +862,10 @@ settings_open_result :: proc(ui: ^Ui_State, client: ^marmot.Client, index: int) 
 
 @(private)
 settings_nav_target :: proc(id: string) -> Maybe(Settings_Section) {
-	for section in Settings_Section {
-		if section >= .Appearance &&
-		   section <= .Help &&
-		   SETTINGS_SECTIONS[section] == id {return section}
+	for group in SETTINGS_CATEGORY_GROUPS {
+		for section in group {
+			if SETTINGS_SECTIONS[section] == id {return section}
+		}
 	}
 	return nil
 }
@@ -951,6 +958,21 @@ settings_handle_navigation :: proc(ui: ^Ui_State, client: ^marmot.Client) -> boo
 		}
 	}
 	return settings_category_click(ui, client)
+}
+
+@(private)
+settings_sidebar_input :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
+	if !ui.folder_open || !ui.folder_inline {return false}
+	if ui.folder_edit_page == .Rules && ui.folder_rule_menu >= 0 {return false}
+	if nendo.pointer_over(nendo.id("SettingsSearchBox")) &&
+	   ((rl.TouchActive() ? mouse_released() : mouse_pressed()) ||
+			   rl.IsMouseButtonPressed(.MIDDLE)) {
+		close_folder_modal(ui)
+		settings_search_field(ui)
+		if clicked("SettingsSearchClear") {settings_handle_navigation(ui, client)}
+		return true
+	}
+	return settings_handle_navigation(ui, client)
 }
 
 @(private)

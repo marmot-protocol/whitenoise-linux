@@ -568,8 +568,9 @@ phone_back_action :: proc(ui: ^Ui_State) {
 			stash_draft(ui)
 			stash_staged(ui)
 			ui.settings_dirty = true
-			if ui.chats[ui.selected].archived {ui.page = .Archived}
+			if ui.chats[ui.selected].archived && !ui.archive_return_to_folder {ui.page = .Archived}
 		}
+		ui.archive_return_to_folder = false
 		compose_keyboard = false
 		touch_field = {}
 		ui.chat_head_menu = false
@@ -902,7 +903,7 @@ modal_open :: proc(ui: ^Ui_State) -> bool {
 		ui.lang_open ||
 		ui.shortcuts_open ||
 		ui.export_open ||
-		ui.folder_open ||
+		(ui.folder_open && !ui.folder_inline) ||
 		ui.theme_edit ||
 		ui.backup_mode != .None ||
 		ui.vault_pw_open ||

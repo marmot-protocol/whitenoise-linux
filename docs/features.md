@@ -241,7 +241,7 @@ Enabling it accepts the [Gemma terms](https://ai.google.dev/gemma/terms) and [pr
 
 ### Folders that file chats themselves
 
-Folder rules file chats automatically. A chat goes to the first folder, in folder order, whose rules match; a chat you move by hand stays put.
+Folder filters can overlap: a chat can match more than one folder. In the grouped view, each chat appears in the first matching custom folder unless you move it by hand.
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../assets/docs/features-rules-narrow-dark.svg">
@@ -267,21 +267,20 @@ Each folder and nested rule group can match all of its children or any one of th
 | Is pinned | Is pinned in your chat list |
 | Is archived | Is in Archive |
 
-Archived chats use the same folder placement in Archive and stay out of Chats.
-Choose **Archive** in a chat's menu to move it there. Select **Undo** in the
-confirmation toast to bring it back, or open **Archive** and choose **Restore** later.
+Archive is a separate tab. Choose **Archive** in a chat's menu to move it there.
+Select **Undo** to bring it back, or open **Archive** and choose **Restore** later.
+You can include archived chats in a custom folder; there is no default Archived folder.
 
 - **Hand placement wins over rules.** Choosing "Follow folder rules" in the move dialog hands the chat back to the rules.
 - **Deleting a folder asks first.** This applies from both Settings and its context menu; only the folder is removed and its chats stay in your chat list.
-- **Settings > Chats > Folders** lists every chat under its folder. Drag a chat onto a folder (including **Unfiled**) to keep it there, or drag a folder header to reorder folders.
+- **Settings > Folders** lists each folder and its chat count. Select a folder to edit it, drag its handle to reorder it, or select **+** to create one. **Restore default folders** brings back missing Chats, Unread, and Groups folders without changing the ones you kept.
 
 <details>
-<summary><b>Checked boxes, sidebar modes and when member lists are read</b></summary>
+<summary><b>Included chats, sidebar modes, and when member lists are read</b></summary>
 
-- In **Settings > Chats > Folders**, chats placed by hand show a checked box. Clearing it hands the chat back to the rules.
-- **Sort chats by** sets the order inside each folder: most recent activity, name A to Z, or unread first. Pins keep their existing order at the top. Equal titles and chats with the same unread state stay in recent-activity order.
-- In Recent mode, every folder appears beside Chats, Unread, and Groups as a filter. The full Chats list still uses recent activity.
-- In Grouped mode, empty folders stay out of the chat list sidebar.
+- Use **Included chats** in the folder editor to add chats by hand or remove chats that match a rule. Open **Advanced rules** to match on group size or membership, combine rule groups, or set exclusions.
+- Open **Appearance and sorting** to set a description, icon, color, or chat order. Sort by most recent activity, name A to Z, or unread first. Pins keep their existing order at the top. Equal titles and chats with the same unread state stay in recent-activity order.
+- Folder filters follow the order in **Settings > Folders**. When no filter is selected, Grouped mode gathers chats under custom folders and hides empty sections.
 - Member rules read each group's member list on every chat-list refresh, and only while such a rule exists.
 
 </details>

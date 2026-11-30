@@ -119,4 +119,36 @@ archive_chat_dispatch :: proc(t: ^testing.T) {
 	testing.expect(t, !nendo.element(nendo.id("ToastUndo")).found)
 	testing.expect_value(t, ui.selected, 0)
 	testing.expect_value(t, len(ui.chats), 2)
+
+	rl.SetWindowSize(390, 650)
+	if !testing.expect(t, single_pane()) {return}
+	ui.chat_folder = "Past chats"
+	ui.timeline_loading = true
+	append(&ui.archived, Chat_Row_Ui{group_id = "past-chat", archived = true})
+	defer {delete(ui.archived); delete(ui.prefs.last_chat); delete(ui.compose)}
+	for origin in ([2]Page{.Chats, .Archived}) {
+		ui.page = origin
+		select_archived_chat(&ui, nil, 0, from_folder = origin == .Chats)
+		if !testing.expect(t, ui.page == .Chats && ui.selected >= 0 && phone_detail(&ui)) {return}
+		testing.expect_value(t, ui.chats[ui.selected].group_id, "past-chat")
+		phone_back_action(&ui)
+		testing.expect_value(t, ui.selected, -1)
+		testing.expect_value(t, ui.page, origin)
+		testing.expect_value(t, ui.chat_folder, "Past chats")
+		testing.expect_value(t, phone_detail(&ui), origin == .Archived)
+	}
+}
+
+@(test)
+archive_data_needed_by_folder_editor :: proc(t: ^testing.T) {
+	ui := Ui_State {
+		page        = .Chats,
+		folder_open = true,
+		folder_mode = .Move,
+	}
+	testing.expect(t, !visible_archive_data(&ui))
+	ui.folder_mode = .Create
+	testing.expect(t, visible_archive_data(&ui))
+	ui.folder_open = false
+	testing.expect(t, !visible_archive_data(&ui))
 }

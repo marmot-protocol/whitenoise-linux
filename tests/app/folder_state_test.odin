@@ -406,3 +406,86 @@ folder_state_archive_scope_placement_and_order :: proc(t: ^testing.T) {
 	testing.expect_value(t, sections[3].count, 2)
 	testing.expect_value(t, ui.prefs.folder_of["manual"], "Manual")
 }
+
+@(test)
+folder_state_archive_requires_opt_in :: proc(t: ^testing.T) {
+	ui: Ui_State
+	folder_state_fixture(&ui, .Name_Has)
+	set := ui.prefs.folder_rules["State"]
+	set.match = .Any
+	set.rules[0].value = "work"
+	append(&set.rules, Folder_Rule{kind = .Archived, exclude = true})
+	ui.prefs.folder_rules["State"] = set
+	ui.prefs.folder_of = make(map[string]string, context.temp_allocator)
+	ui.prefs.folder_of["placed"] = "State"
+	placed := Chat_Row_Ui {
+		group_id = "placed",
+		title    = "Work",
+		archived = true,
+	}
+	lookup := folder_lookup(&ui)
+	testing.expect(t, !folder_needs_archive(ui.prefs, "State"))
+	testing.expect(t, !folder_member(&ui, "State", &placed, lookup))
+	testing.expect_value(t, chat_folder_slot(&ui, &placed, lookup), 0)
+
+	included := Chat_Row_Ui {
+		group_id = "included",
+		archived = true,
+	}
+	ui.prefs.folder_includes = make(map[string]map[string]bool, context.temp_allocator)
+	includes := make(map[string]bool, context.temp_allocator)
+	includes[included.group_id] = true
+	ui.prefs.folder_includes["State"] = includes
+	lookup = folder_lookup(&ui)
+	testing.expect(t, folder_needs_archive(ui.prefs, "State"))
+	testing.expect(t, folder_member(&ui, "State", &included, lookup))
+	testing.expect(t, !folder_member(&ui, "State", &placed, lookup))
+	ui.archived = make([dynamic]Chat_Row_Ui, context.temp_allocator)
+	append(&ui.archived, placed, included)
+	testing.expect_value(t, folder_counts(&ui)[0], 1)
+
+	nested := Folder_Rules {
+		rules = make([dynamic]Folder_Rule, context.temp_allocator),
+	}
+	append(&nested.rules, Folder_Rule{kind = .Archived})
+	set.rules[1] = {
+		kind    = .Group_Node,
+		exclude = true,
+		nested  = nested,
+	}
+	testing.expect(t, !folder_rules_include_archive(set))
+	nested.rules[0].exclude = true
+	testing.expect(t, folder_rules_include_archive(set))
+	testing.expect(t, folder_member(&ui, "State", &placed, folder_lookup(&ui)))
+}
+
+@(test)
+folder_state_grouped_placement_precedence :: proc(t: ^testing.T) {
+	ui: Ui_State
+	folder_state_fixture(&ui, .Unread)
+	append(&ui.prefs.folders, "Included", "Placed")
+	chat := Chat_Row_Ui {
+		group_id = "chat",
+		unread   = 1,
+	}
+	ui.prefs.folder_includes = make(map[string]map[string]bool, context.temp_allocator)
+	includes, excludes :=
+		make(map[string]bool, context.temp_allocator),
+		make(map[string]bool, context.temp_allocator)
+	includes[chat.group_id] = true
+	ui.prefs.folder_includes["Included"] = includes
+	ui.prefs.folder_of = make(map[string]string, context.temp_allocator)
+	ui.prefs.folder_excludes = make(map[string]map[string]bool, context.temp_allocator)
+	ui.prefs.folder_excludes["Included"] = excludes
+	lookup := folder_lookup(&ui)
+	testing.expect_value(t, chat_folder_slot(&ui, &chat, lookup), 1)
+	ui.prefs.folder_of[chat.group_id] = "Placed"
+	testing.expect_value(t, chat_folder_slot(&ui, &chat, lookup), 2)
+	ui.prefs.folder_of[chat.group_id] = ""
+	testing.expect_value(t, chat_folder_slot(&ui, &chat, lookup), 3)
+	ui.prefs.folder_of[chat.group_id] = "Removed folder"
+	excludes[chat.group_id] = true
+	ui.prefs.folder_excludes["Included"] = excludes
+	lookup = folder_lookup(&ui)
+	testing.expect_value(t, chat_folder_slot(&ui, &chat, lookup), 0)
+}
