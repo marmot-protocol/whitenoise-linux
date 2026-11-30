@@ -86,10 +86,9 @@ contact_rail_matches :: proc(ui: ^Ui_State) -> []Contact_Order {
 	return all[:shown]
 }
 
-// centered_note with one action under it.
-@(private = "file")
-contact_action_note :: proc(id_str, title, sub, button_id, button: string) {
-	if nendo.box(nendo.id(id_str))(
+@(private)
+contact_action_note :: proc(empty: bool) {
+	if nendo.box(nendo.id(empty ? "NoContacts" : "ContactsCollapsed"))(
 	{
 		width = nendo.grow(),
 		height = nendo.grow(),
@@ -98,36 +97,28 @@ contact_action_note :: proc(id_str, title, sub, button_id, button: string) {
 		gap = 8,
 	},
 	) {
+		title := empty ? tr("Start a chat") : tr("Contact list collapsed")
+		sub :=
+			empty ? tr("Ask someone for their public key.") : tr("Open it again with › in the left column or the button below.")
 		nendo.text(title, {font = FONT_TITLE, size = 24, color = TEXT_DIM})
 		nendo.text(sub, {font = FONT_BODY, size = 14, color = TEXT_DIM})
-		micro_button(button_id, button)
+		if empty {
+			login_button("NoContactsNewChat", tr("New chat"), primary = true)
+			micro_button("NoContactsImport", tr("Import contacts"))
+		} else {
+			micro_button("ContactsShowList", tr("Show contact list"))
+		}
 	}
 }
 
 contacts_pane :: proc(ui: ^Ui_State) {
 	contact, found := shown_contact(ui)
 	if !found {
-		switch contact_note(len(ui.contacts), !single_pane() && rail_narrow(ui)) {
-		case .No_Contacts:
-			contact_action_note(
-				"NoContacts",
-				tr("People you follow show up here."),
-				tr(
-					"Starting a chat does not add someone to People. You can also import a contacts CSV or JSON export.",
-				),
-				"NoContactsImport",
-				tr("Import contacts"),
-			)
-		case .Collapsed:
-			contact_action_note(
-				"ContactsCollapsed",
-				tr("Contact list collapsed"),
-				tr("Open it again with › in the left column or the button below."),
-				"ContactsShowList",
-				tr("Show contact list"),
-			)
-		case .Pick:
+		note := contact_note(len(ui.contacts), !single_pane() && rail_narrow(ui))
+		if note == .Pick {
 			centered_note("PickContact", tr("Contact"), tr("Select a contact from the list."))
+		} else {
+			contact_action_note(note == .No_Contacts)
 		}
 		return
 	}

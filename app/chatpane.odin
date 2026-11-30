@@ -2086,7 +2086,7 @@ new_chat_pane :: proc(ui: ^Ui_State) {
 					)
 					if !retry_open {
 						nendo.text(
-							group ? tr("Give your group a name and a photo.") : no_contacts ? tr("Search for someone or paste their public key to start a chat.") : tr("Choose someone to talk to."),
+							group ? tr("Give your group a name and a photo.") : no_contacts ? tr("Paste someone's public key to start a chat.") : tr("Choose someone to talk to."),
 							{font = FONT_BODY, size = 14, color = TEXT_DIM},
 						)
 					}
@@ -2099,7 +2099,7 @@ new_chat_pane :: proc(ui: ^Ui_State) {
 					ui,
 					"NCSearch",
 					&ui.nc_search,
-					tr("Search by name or Nostr address, or paste a public key..."),
+					tr("Name, Nostr address, or public key"),
 					ui.focus == .NC_Search,
 					0,
 				)
