@@ -43,6 +43,8 @@ The watcher skips existing build and vendor trees at startup. If a packaging com
 
 All tests live under `tests/`; `just test` runs the same checks as CI. For a focused Odin run, use `tests/odin.sh app [odin test flags]` or `tests/odin.sh app/sdlrl`. The runner assembles a temporary package so tests retain access to private symbols.
 
+`tests/odin.sh app` runs the shared suite. `tests/odin.sh app --isolated` adds every test that opens with `test_isolated`, each in a fresh process, up to `WN_BUILD_JOBS` at a time (one per CPU by default). On Linux the test executable links with LLD when the Clang that Odin uses provides it. Pass `-linker=default` for the system linker.
+
 End-to-end testing (a QEMU VM harness, a headless control daemon, and multi-VM messaging scenarios) lives in the separate [`darkmatter-automated-testing`](https://github.com/marmot-protocol/darkmatter-automated-testing) repo, which builds this checkout.
 
 On Linux, the tray needs a StatusNotifier host. Without one, the app starts with its window visible and closing it quits. To check the tray, enable **Close to tray**, close the window, then use the icon to reopen it. Close the window again and choose **Quit** from the tray menu.
