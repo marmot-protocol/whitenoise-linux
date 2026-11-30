@@ -66,9 +66,12 @@ diff over 300 changed lines.
 6. **PR page.** Follow `pr-description` for each task, one `task` subagent per
    page, and show the user every preview in one batch. After approval, render,
    then, from the task checkout (ngit discovers the repository from its
-   working directory, and the seed does not have the signed object), send the
-   verified commit, not `HEAD`, and pin the base to that commit's parent:
-   `ngit send "$(grep -m1 '^Base: ' "$dir/review.md" | cut -d' ' -f2)..$(cat "$dir/commit")" --base "$(grep -m1 '^Base: ' "$dir/review.md" | cut -d' ' -f2)" --subject "$(head -n 1 "$dir/commit-msg")" --description "$(cat "$dir/body.md")" --force-pr --json`
+   working directory, and the seed does not have the signed object), rebase
+   the task branch onto the current `origin/master` (ngit refuses a proposal
+   behind the tip) and send the verified commit, not `HEAD`:
+   `ngit send origin/master..pr/<task> --subject "$(head -n 1 "$dir/commit-msg")" --description "$(cat "$dir/body.md")" --force-pr --json`
+   Do not pass `--base`: ngit 3.2.0 then rejects the proposal as not
+   descended from that commit even when the ancestry holds.
    and record the id with `scripts/dispatch.sh sent <task> <pr-id>`.
 7. **Inbox and cleanup.** `scripts/dispatch.sh inbox` lists every task with its
    state. After a merge, or to release a claim, `ovnfs rm <task>` and
