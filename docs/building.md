@@ -346,7 +346,7 @@ with the same signing key.
 
 ### Build the Android APK locally
 
-On x86-64 Linux, use the same pinned Odin and Rust toolchains as the desktop build. Install a JDK 17 or newer, the Android API 36 platform, Build Tools 36.0.0, and NDK 30.0.16248370. See [the Android SDK setup script](../scripts/android-sdk.sh) for the Ubuntu packages CI installs.
+On x86-64 Linux, use the same pinned Odin and Rust toolchains as the desktop build. Install a JDK 17 or newer, the Android API 36 platform, Build Tools 36.0.0, and NDK 30.0.16248370. See [the CI Containerfile](../packaging/ci/Containerfile) for the Ubuntu packages CI installs.
 
 ```bash
 bash scripts/android-build.sh android-arm64

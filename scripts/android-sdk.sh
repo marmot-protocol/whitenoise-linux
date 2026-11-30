@@ -2,11 +2,6 @@
 set -euo pipefail
 
 sdk=${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK directory}
-apt-get update
-apt-get install -y --no-install-recommends \
-  autoconf automake autopoint bison build-essential flex libtool \
-  libtool-bin m4 meson nasm openjdk-21-jdk-headless patch patchelf \
-  perl python3 zip
 
 tools="$sdk/cmdline-tools/15859902"
 if [ ! -x "$tools/bin/sdkmanager" ]; then
