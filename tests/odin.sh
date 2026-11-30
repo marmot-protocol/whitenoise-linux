@@ -52,6 +52,19 @@ OpenBSD)
   ;;
 Linux)
   LINK_ARGS=('-extra-linker-flags:-Wl,--exclude-libs=libmarmot_c.a')
+  # LLD links the test executable in about 1.2 s where GNU ld takes 11.0 s.
+  # Odin splits ODIN_CLANG_PATH into a command and its arguments, so ask that
+  # Clang unquoted. A caller's -linker flag, or a value with quotes that the
+  # probe cannot split, keeps the default linker. Globbing is off, so a
+  # wildcard in the value is passed to Clang exactly as Odin passes it.
+  clang=${ODIN_CLANG_PATH:-clang}
+  case " $* " in *-linker[:=]*) clang='' ;; esac
+  # A quote or a carriage return is not split here the way Odin splits it.
+  case $clang in *'"'* | *$'\r'*) clang='' ;; esac
+  lld=''
+  # shellcheck disable=SC2086
+  [ -n "$clang" ] && lld="$(set -f; $clang -print-prog-name=ld.lld 2>/dev/null || true)"
+  if [ -x "$lld" ]; then LINK_ARGS=(-linker:lld "${LINK_ARGS[@]}"); fi
   if [ "${CI:-}" = true ]; then
     # A crashed Odin test can leave a mutex locked in the test runner.
     TEST_COMMAND=(timeout --verbose --kill-after=5s 2m)
