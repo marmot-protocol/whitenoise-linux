@@ -653,7 +653,7 @@ export_modal :: proc(ui: ^Ui_State) {
 			// Step 1: password.
 			nendo.text(
 				tr(
-					"Pick a password to encrypt the key with. You will need it to import the key anywhere else.",
+					"You will need the password you choose here and a tool that supports NIP-49 to use the encrypted key. White Noise sign-in accepts an nsec, not this encrypted export.",
 				),
 				{font = FONT_BODY, size = 12, color = TEXT_DIM},
 			)
