@@ -206,7 +206,7 @@ restore_chat_dispatch :: proc(t: ^testing.T) {
 	touch_poll :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		rl.WindowShouldClose()
 		nendo.set_pointer(
-			archive_pointer_position(ui.page, transmute(nendo.Vector2)rl.GetMousePosition()),
+			archive_pointer_position(ui, transmute(nendo.Vector2)rl.GetMousePosition()),
 			rl.IsMouseButtonDown(.LEFT) ? .Down : .Up,
 		)
 		anim_tick(1.0 / 60)
@@ -304,7 +304,7 @@ restore_chat_dispatch :: proc(t: ^testing.T) {
 		// Dismiss without clearing the notice identity. Repeating the same
 		// success must explicitly rearm the banner, even after intervening frames.
 		ui.banner = ""
-		ui.chat_filter = .Unread
+		ui.chat_folder = "Unread"
 		load_chat_list(client, account, &ui)
 		load_archived(client, &ui)
 		for job in account_jobs {thread.join(job.worker)}
@@ -354,7 +354,7 @@ restore_chat_dispatch :: proc(t: ^testing.T) {
 			for job in account_jobs {thread.join(job.worker)}
 			account_job_drain(&ui)
 			testing.expect_value(t, ui.page, Page.Archived)
-			testing.expect_value(t, ui.chat_filter, Chat_Filter.Unread)
+			testing.expect_value(t, ui.chat_folder, "Unread")
 			testing.expect_value(t, string(ui.sidebar_filter[:]), "Restored")
 			testing.expect_value(t, ui.selected, selected)
 			testing.expect_value(t, len(ui.staged), 1)
@@ -394,7 +394,7 @@ restore_chat_dispatch :: proc(t: ^testing.T) {
 		// Restore confirms in place: Archive keeps its page, filter and search,
 		// and no conversation opens.
 		testing.expect_value(t, ui.page, Page.Archived)
-		testing.expect_value(t, ui.chat_filter, Chat_Filter.Unread)
+		testing.expect_value(t, ui.chat_folder, "Unread")
 		testing.expect_value(t, string(ui.sidebar_filter[:]), "Restored")
 		testing.expect_value(t, ui.selected, -1)
 		restored := -1
@@ -452,7 +452,7 @@ restore_chat_dispatch :: proc(t: ^testing.T) {
 	testing.expect_value(t, ui.client_status_kind, Status_Kind.Error)
 	ui.account_ref = account
 
-	ui.page, ui.chat_filter = .Chats, .Chats
+	ui.page, ui.chat_folder = .Chats, ""
 	ui.client_status = ""
 	clear(&ui.sidebar_filter)
 	for chat, i in ui.chats {

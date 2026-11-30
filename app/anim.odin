@@ -638,9 +638,7 @@ update_drag_scroll :: proc(ui: ^Ui_State, blocked: bool) {
 			return
 		}
 		if ui.board_drag.kind != .None {return}
-		if single_pane() &&
-		   nendo.pointer_over(nendo.id("FolderBoard")) &&
-		   point.x < nendo.element(nendo.id("FolderBoard")).rect.x + 44 {return}
+		if folder_board_grip_at_pointer(ui) {return}
 		// The timeline is blocked while a body selection is running
 		// (`blocked`); every other container is fair game.
 		for target in drag_targets {

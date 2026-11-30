@@ -7,10 +7,21 @@ import "nendo"
 import rl "sdlrl"
 
 @(private)
+visible_archive_data :: proc(ui: ^Ui_State) -> bool {
+	return(
+		ui.page == .Archived ||
+		(ui.folder_open && ui.folder_mode != .Move) ||
+		(ui.page == .Settings && ui.settings_section == .Folders) ||
+		(ui.page == .Chats && folder_needs_archive(ui.prefs, ui.chat_folder)) \
+	)
+}
+
+@(private)
 archived_apply :: proc(ui: ^Ui_State, job: ^Chat_List_Work) {
 	rows := job.rows
 	if rows == nil {return}
 	chat_members_free(&ui.archive_members)
+	ui.archive_folder_reads = folder_read_status(job)
 	previous := chat_facts_previous(ui.archived[:], job.failed_facts)
 	fresh: [dynamic]Chat_Row_Ui
 	for i in 0 ..< rows.rows_len {
@@ -47,13 +58,21 @@ archive_press_clear :: proc(ui: ^Ui_State) {
 }
 
 @(private)
-archive_pointer_position :: proc(page: Page, pointer: nendo.Vector2) -> nendo.Vector2 {
-	if page == .Archived {
+archive_pointer_position :: proc(ui: ^Ui_State, pointer: nendo.Vector2) -> nendo.Vector2 {
+	if archive_rows_visible(ui) {
 		if point, ok := rl.GetCoalescedLeftClick(); ok {
 			return transmute(nendo.Vector2)point / UI_ZOOM
 		}
 	}
 	return pointer / UI_ZOOM
+}
+
+@(private)
+archive_rows_visible :: proc(ui: ^Ui_State) -> bool {
+	return(
+		ui.page == .Archived ||
+		(ui.page == .Chats && ui.chat_folder != "" && len(ui.archived) > 0) \
+	)
 }
 
 @(private)
@@ -67,22 +86,28 @@ archive_action_at_pointer :: proc(ui: ^Ui_State) -> (action: Archive_Action, ind
 	return .None, -1
 }
 
-@(private = "file")
-ARCHIVED_ROW_H :: f32(84)
-
 @(private)
-select_archived_chat :: proc(ui: ^Ui_State, client: ^marmot.Client, index: int) {
+select_archived_chat :: proc(
+	ui: ^Ui_State,
+	client: ^marmot.Client,
+	index: int,
+	from_folder: bool,
+) {
 	if index < 0 || index >= len(ui.archived) {return}
+	if ui.page == .Archived {clear(&ui.sidebar_filter)}
 	ui.page = .Chats
-	clear(&ui.sidebar_filter)
 	id := ui.archived[index].group_id
-	for chat, i in ui.chats {
-		if chat.group_id == id {select_chat(ui, client, i); return}
+	selected := 0
+	for selected < len(ui.chats) && ui.chats[selected].group_id != id {
+		selected += 1
 	}
-	chat := chat_clone(ui.archived[index])
-	chat.search_only = true
-	append(&ui.chats, chat)
-	select_chat(ui, client, len(ui.chats) - 1)
+	if selected == len(ui.chats) {
+		chat := chat_clone(ui.archived[index])
+		chat.search_only = true
+		append(&ui.chats, chat)
+	}
+	select_chat(ui, client, selected)
+	ui.archive_return_to_folder = from_folder
 }
 
 @(private)
@@ -91,7 +116,7 @@ archived_row :: proc(index: u32, chat: Chat_Row_Ui) {
 	if nendo.box(nendo.id("ArchivedRow", key))(
 	{
 		width = nendo.grow(),
-		height = nendo.fixed(ARCHIVED_ROW_H),
+		height = nendo.fixed(INBOX_ARCHIVE_ROW_H),
 		padding = {left = 12, right = 12, top = 12, bottom = 12},
 		gap = 12,
 		align = {y = .Center},
@@ -167,14 +192,18 @@ ARCHIVE_GAP :: u16(8)
 
 @(private = "file")
 archive_window :: proc(ui: ^Ui_State, id: nendo.Id, rows: []$T) {
-	window := nendo.virtual_rows(id, len(rows), ARCHIVED_ROW_H, gap = ARCHIVE_GAP)
+	window := nendo.virtual_rows(id, len(rows), INBOX_ARCHIVE_ROW_H, gap = ARCHIVE_GAP)
 	for row in rows[window.first:window.end] {
 		index: int
 		when T == int {index = row} else {index = row.index}
 		chat := ui.archived[index]
 		// Key by chat so restoring one slides the rows below it into place.
 		if nendo.box(nendo.id("ChatRowMove", nendo.id(chat.group_id).id))(
-		{width = nendo.grow(), height = nendo.fixed(ARCHIVED_ROW_H), transition = layout_motion()},
+		{
+			width = nendo.grow(),
+			height = nendo.fixed(INBOX_ARCHIVE_ROW_H),
+			transition = layout_motion(),
+		},
 		) {
 			chat_row(u32(index), chat, false, .Unarchive)
 		}
@@ -190,7 +219,7 @@ archive_rows :: proc(ui: ^Ui_State, order: []int) {
 	rows := inbox_rows(ui, order, ui.archived[:])
 	sections, grouped := inbox_sections(ui, rows, source = ui.archived[:])
 	header_height :: f32(28)
-	stride := ARCHIVED_ROW_H + f32(ARCHIVE_GAP)
+	stride := INBOX_ARCHIVE_ROW_H + f32(ARCHIVE_GAP)
 	visible := make([]int, len(sections), context.temp_allocator)
 	offsets := make([]f32, len(sections) + 1, context.temp_allocator)
 	count := 0
@@ -336,7 +365,7 @@ archived_pane :: proc(ui: ^Ui_State) {
 		if nendo.box(nendo.id("ArchivedList"))(
 		{
 			width = nendo.grow(),
-			height = nendo.grow(min = single_pane() ? ARCHIVED_ROW_H : 0),
+			height = nendo.grow(min = single_pane() ? INBOX_ARCHIVE_ROW_H : 0),
 			direction = .Column,
 			clip = {y = true, scroll = true},
 		},

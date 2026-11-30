@@ -261,8 +261,7 @@ status_bar_viewports :: proc(t: ^testing.T) {
 	ui.prefs.reduce_motion = true
 	ui.account_ref = "viewport"
 	append(&ui.accounts, Account_Row_Ui{id_hex = "viewport", name = "Viewport"})
-	append(&ui.prefs.folders, "Empty folder")
-	for i in 0 ..< 12 {append(&ui.chats, Chat_Row_Ui{group_id = fmt.tprintf("group-%d", i), title = fmt.tprintf("Group %d", i)})}
+	for i in 0 ..< 12 {append(&ui.prefs.folders, fmt.tprintf("Folder %d", i + 1))}
 	defer {
 		delete(ui.accounts); delete(ui.chats)
 		delete(ui.prefs.folders)
@@ -284,13 +283,13 @@ status_bar_viewports :: proc(t: ^testing.T) {
 			nendo.set_dimensions({f32(size[0]) / zoom, f32(size[1]) / zoom})
 			for page in ([]Page{.Profile, .Settings}) {
 				ui.page = page
-				for section in ([]Settings_Section{.Chats, .Appearance}) {
+				for section in ([]Settings_Section{.Folders, .Appearance}) {
 					if page == .Profile && section == .Appearance {continue}
 					rail_w, collapsed := ui.prefs.rail_w, ui.prefs.rail_collapsed
 					defer ui.prefs.rail_w, ui.prefs.rail_collapsed = rail_w, collapsed
 					if page == .Settings {
-						ui.prefs.rail_collapsed = section == .Chats
-						ui.prefs.rail_w = section == .Chats ? RAIL_W_MIN : RAIL_W_MAX
+						ui.prefs.rail_collapsed = section == .Folders
+						ui.prefs.rail_w = section == .Folders ? RAIL_W_MIN : RAIL_W_MAX
 					}
 					settings_open(&ui, nil, section)
 					ui.page = page
@@ -401,7 +400,7 @@ status_bar_viewports :: proc(t: ^testing.T) {
 						}
 					}
 					target := nendo.id(page == .Profile ? "SignOutBtn" : "ZoomMinus")
-					if page == .Settings && section == .Chats {
+					if page == .Settings && section == .Folders {
 						board := nendo.id("FolderBoard")
 						if data := nendo.scroll(viewport); data.found {
 							bounds := nendo.element(board).rect
@@ -411,30 +410,33 @@ status_bar_viewports :: proc(t: ^testing.T) {
 								0,
 							)
 						}
-						if data := nendo.scroll(board); data.found {data.position.y = 0}
 						for _ in 0 ..< 3 {build_layout(&ui, 0)}
-						empty := nendo.element(nendo.id("BoardEmpty", 0))
-						testing.expect(
-							t,
-							empty.found &&
-							empty.rect.y < status.y &&
-							empty.rect.y + empty.rect.height > box.y,
-						)
-						target = nendo.id("BoardChat", 11)
-						for id in ([]string{"SettingsPage", "FolderBoard"}) {
-							data := nendo.scroll(nendo.id(id))
-							if data.found {data.position.y = min(0, data.viewport.height - data.content.height)}
-							for _ in 0 ..< 3 {build_layout(&ui, 0)}
-						}
-						// Related links can put the page bottom beyond the board's
-						// virtualized rows. Scroll back until the final row mounts.
-						for _ in 0 ..< 64 {
-							if nendo.element(target).found {break}
+						first := nendo.element(nendo.id("BoardHead", 0))
+						top := max(first.rect.y, box.y)
+						bottom := min(first.rect.y + first.rect.height, box.y + box.height)
+						if testing.expect(t, first.found && top < bottom) {
+							nendo.set_pointer(
+								{first.rect.x + first.rect.width / 2, (top + bottom) / 2},
+								.Up,
+							)
 							data := nendo.scroll(viewport)
-							if !data.found {break}
-							data.position.y = min(0, data.position.y + 44)
+							nendo.update_scroll(
+								.Off,
+								{0, -data.content.height / NENDO_SCROLL_PIXELS},
+								0,
+							)
 							for _ in 0 ..< 3 {build_layout(&ui, 0)}
 						}
+						data := nendo.scroll(viewport)
+						bottom_offset := min(0, data.viewport.height - data.content.height)
+						testing.expectf(
+							t,
+							data.found && abs(data.position.y - bottom_offset) < 0.1,
+							"Wheeling over the folder board must scroll the settings page (%v at %v zoom)",
+							size,
+							zoom,
+						)
+						target = nendo.id("SettingsFolderRestore")
 					}
 					scroll_into_view(viewport, target)
 					for _ in 0 ..< 3 {build_layout(&ui, 0)}
@@ -495,6 +497,7 @@ settings_modal_reflow :: proc(t: ^testing.T, ui: ^Ui_State) {
 	}
 	ui.page, ui.focus = .Chats, .Compose
 	ui.settings_return_page = nil
+	append(&ui.chats, Chat_Row_Ui{group_id = "viewport-chat", title = "Viewport chat"})
 	ui.selected = 0
 	resize(ui, 1600, 1000)
 	settings_open(ui, nil, .Composer)

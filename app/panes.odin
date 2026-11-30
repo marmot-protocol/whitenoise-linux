@@ -39,38 +39,8 @@ Folder_Section :: struct {
 	start, count, unread: int,
 }
 
-// Why the chat list shows no rows. The search text outranks the Unread
-// pill: it is the part you can edit, so its message names it.
 @(private)
-Chat_Rail_Empty :: enum {
-	None,
-	No_Chats,
-	No_Matches,
-	No_Unread,
-	No_Groups,
-}
-
-@(private)
-chat_rail_empty :: proc(total, rows: int, query: bool, scope: Chat_Filter) -> Chat_Rail_Empty {
-	switch {
-	case rows > 0:
-		return .None
-	case total == 0:
-		return .No_Chats
-	case query:
-		return .No_Matches
-	case scope == .Unread:
-		return .No_Unread
-	case scope == .Groups:
-		return .No_Groups
-	}
-	return .No_Chats
-}
-
-// The rail's chats in rail order under the search text and the Unread
-// pill, and how many it holds unfiltered. The header counts both.
-@(private)
-chat_rail_matches :: proc(ui: ^Ui_State) -> (matched: []int, total: int) {
+chat_rail_matches :: proc(ui: ^Ui_State, lookup: Folder_Lookup) -> (matched: []int, total: int) {
 	filter := strings.to_lower(string(ui.sidebar_filter[:]), context.temp_allocator)
 	chats := ui.chats[:]
 	order := rail_order(chats, ui.prefs.pinned)
@@ -82,11 +52,7 @@ chat_rail_matches :: proc(ui: ^Ui_State) -> (matched: []int, total: int) {
 		if len(filter) > 0 &&
 		   !strings.contains(strings.to_lower(chat.title, context.temp_allocator), filter) &&
 		   !(i < len(ui.filter_hits) && ui.filter_hits[i]) {continue}
-		if ui.chat_filter == .Unread &&
-		   chat.unread == 0 &&
-		   !ui.prefs.unread_ids[chat.group_id] {continue}
-		if ui.chat_filter == .Groups &&
-		   (chat.conversation_kind != .GROUP || chat.group_id == ui.prefs.notes_group) {continue}
+		if ui.chat_folder != "" && !folder_member(ui, ui.chat_folder, chat, lookup) {continue}
 		order[count] = i
 		count += 1
 	}
@@ -97,12 +63,14 @@ chat_rail_matches :: proc(ui: ^Ui_State) -> (matched: []int, total: int) {
 chat_rail :: proc(ui: ^Ui_State, ordered: []Inbox_Row, total: int) {
 	clear(&ui.rail_rows)
 	pending := onboard_pending(ui)
-	if single_pane() && pending && ui.chat_filter == .Chats {
+	if single_pane() &&
+	   pending &&
+	   (ui.chat_folder == "" || ui.chat_folder == ui.prefs.folder_defaults[.Chats]) {
 		get_started_pane(ui, .Inline)
 	}
 	if !pending &&
 	   !ui.prefs.recent_chats &&
-	   ui.chat_filter == .Chats &&
+	   ui.chat_folder == "" &&
 	   len(ui.prefs.folders) == 0 &&
 	   total > 0 &&
 	   f32(rl.GetScreenHeight()) / UI_ZOOM >= 600 {
@@ -114,14 +82,17 @@ chat_rail :: proc(ui: ^Ui_State, ordered: []Inbox_Row, total: int) {
 		)
 	}
 	if len(ordered) == 0 {
-		chat_rail_empty_note(ui, 0, total)
+		chat_rail_empty_note(ui, total)
 		return
 	}
 
 	row_h := chat_row_height()
+	for row in ordered {
+		if row.archived {row_h = max(row_h, INBOX_ARCHIVE_ROW_H); break}
+	}
 	gap := f32(INBOX_GAP)
 	stride := row_h + gap
-	if ui.prefs.recent_chats || len(ui.prefs.folders) == 0 {
+	if ui.chat_folder != "" || ui.prefs.recent_chats || len(ui.prefs.folders) == 0 {
 		for &row, i in ordered {
 			row.top = f32(i) * stride
 			append(&ui.rail_rows, row)
@@ -136,7 +107,7 @@ chat_rail :: proc(ui: ^Ui_State, ordered: []Inbox_Row, total: int) {
 	offsets := make([]f32, len(sections) + 1, context.temp_allocator)
 	count := 0
 	for section, i in sections {
-		// Empty folders stay out of the rail; Settings > Chats lists them.
+		// Empty folders stay out of the rail; Settings > Folders lists them.
 		if section.count == 0 {
 			continue
 		}
@@ -185,17 +156,9 @@ chat_rail :: proc(ui: ^Ui_State, ordered: []Inbox_Row, total: int) {
 }
 
 @(private = "file")
-chat_rail_empty_note :: proc(ui: ^Ui_State, rows, total: int) {
-	switch chat_rail_empty(
-		total,
-		rows,
-		len(ui.sidebar_filter) > 0 || ui.chat_folder != "",
-		ui.chat_filter,
-	) {
-	case .None:
-	case .No_Chats:
-		nendo.text(tr("No chats yet"), {font = FONT_BODY, size = 13, color = TEXT_DIM})
-	case .No_Matches:
+chat_rail_empty_note :: proc(ui: ^Ui_State, total: int) {
+	switch {
+	case len(ui.sidebar_filter) > 0:
 		chat_rail_hint(
 			"ChatListNoMatch",
 			tr("Try a different search."),
@@ -203,22 +166,16 @@ chat_rail_empty_note :: proc(ui: ^Ui_State, rows, total: int) {
 			tr("Clear search"),
 			tr("No matching chats"),
 		)
-	case .No_Unread:
+	case ui.chat_folder != "" && (total > 0 || ui.chat_folder != ui.prefs.folder_defaults[.Chats]):
 		chat_rail_hint(
-			"ChatListNoUnread",
-			tr("You have read every chat."),
+			"ChatListEmptyFolder",
+			tr("No chats match this folder."),
 			"ChatListShowAll",
 			tr("Show all chats"),
-			tr("No unread chats"),
+			tr("No chats"),
 		)
-	case .No_Groups:
-		chat_rail_hint(
-			"ChatListNoGroups",
-			tr("Groups you join will appear here."),
-			"ChatListShowAll",
-			tr("Show all chats"),
-			tr("No groups yet"),
-		)
+	case:
+		nendo.text(tr("No chats yet"), {font = FONT_BODY, size = 13, color = TEXT_DIM})
 	}
 }
 

@@ -2,6 +2,7 @@ package main
 
 import marmot "../marmot"
 import "core:slice"
+import "core:strings"
 import "core:unicode"
 import "core:unicode/utf8"
 import "nendo"
@@ -9,6 +10,9 @@ import rl "sdlrl"
 
 @(private)
 INBOX_GAP :: u16(2)
+
+@(private)
+INBOX_ARCHIVE_ROW_H :: f32(84)
 
 @(private)
 Folder_Sort :: enum {
@@ -24,6 +28,7 @@ Inbox_Row :: struct {
 	activity_at:    u64,
 	top:            f32, // relative to InboxRows, including folder headers
 	pinned, unread: bool,
+	archived:       bool,
 }
 
 @(private)
@@ -31,23 +36,29 @@ inbox_rows :: proc(ui: ^Ui_State, chats: []int, source: []Chat_Row_Ui = nil) -> 
 	chat_source := source != nil ? source : ui.chats[:]
 	rows := make([]Inbox_Row, len(chats), context.temp_allocator)
 	for index, at in chats {
-		chat := &chat_source[index]
-		rows[at] = {
-			index       = index,
-			key         = chat.group_id,
-			activity_at = chat.activity_at > 100_000_000_000 ? chat.activity_at / 1000 : chat.activity_at,
-			pinned      = ui.prefs.pinned[chat.group_id],
-			unread      = chat.unread > 0 || ui.prefs.unread_ids[chat.group_id],
-		}
+		rows[at] = inbox_item(ui, &chat_source[index], index)
 	}
 	slice.sort_by_cmp(rows, inbox_recent_compare)
 	return rows
 }
 
 @(private = "file")
+inbox_item :: proc(ui: ^Ui_State, chat: ^Chat_Row_Ui, index: int) -> Inbox_Row {
+	return {
+		index = index,
+		key = chat.group_id,
+		activity_at = chat.activity_at > 100_000_000_000 ? chat.activity_at / 1000 : chat.activity_at,
+		pinned = ui.prefs.pinned[chat.group_id],
+		unread = chat.unread > 0 || ui.prefs.unread_ids[chat.group_id],
+		archived = chat.archived,
+	}
+}
+
+@(private = "file")
 inbox_recent_compare :: proc(a, b: Inbox_Row) -> slice.Ordering {
 	if a.pinned != b.pinned {return a.pinned ? .Less : .Greater}
 	if a.activity_at != b.activity_at {return a.activity_at > b.activity_at ? .Less : .Greater}
+	if a.archived != b.archived {return a.archived ? .Greater : .Less}
 	if a.index != b.index {return a.index < b.index ? .Less : .Greater}
 	return .Equal
 }
@@ -132,6 +143,77 @@ inbox_sections :: proc(
 }
 
 @(private)
+inbox_folder_rows :: proc(
+	ui: ^Ui_State,
+	indices: []int,
+	lookup: Folder_Lookup,
+) -> (
+	[]Inbox_Row,
+	int,
+) {
+	if ui.chat_folder == "" {return inbox_rows(ui, indices), 0}
+	archive_limit := folder_needs_archive(ui.prefs, ui.chat_folder) ? len(ui.archived) : 0
+	rows := make([]Inbox_Row, len(indices) + archive_limit, context.temp_allocator)
+	for index, at in indices {rows[at] = inbox_item(ui, &ui.chats[index], index)}
+	count := len(indices)
+	if archive_limit > 0 {
+		filter := strings.to_lower(string(ui.sidebar_filter[:]), context.temp_allocator)
+		for &chat, i in ui.archived {
+			if !folder_member(ui, ui.chat_folder, &chat, lookup) {continue}
+			if filter != "" &&
+			   !strings.contains(strings.to_lower(chat.title, context.temp_allocator), filter) &&
+			   !strings.contains(
+					   strings.to_lower(chat.preview, context.temp_allocator),
+					   filter,
+				   ) {continue}
+			rows[count] = inbox_item(ui, &chat, i)
+			count += 1
+		}
+	}
+	rows = rows[:count]
+	slice.sort_by_cmp(rows, inbox_recent_compare)
+	start := 0
+	for start < len(rows) && rows[start].pinned {start += 1}
+	#partial switch ui.prefs.folder_sorts[ui.chat_folder] {
+	case .Name:
+		slice.sort_by_cmp_with_data(
+			rows[start:],
+			proc(a, b: Inbox_Row, data: rawptr) -> slice.Ordering {
+				ui := (^Ui_State)(data)
+				a_title := a.archived ? ui.archived[a.index].title : ui.chats[a.index].title
+				b_title := b.archived ? ui.archived[b.index].title : ui.chats[b.index].title
+				cmp := inbox_title_compare(a_title, b_title)
+				return cmp != .Equal ? cmp : inbox_recent_compare(a, b)
+			},
+			ui,
+		)
+	case .Unread:
+		slice.sort_by_cmp(rows[start:], proc(a, b: Inbox_Row) -> slice.Ordering {
+			if a.unread != b.unread {return a.unread ? .Less : .Greater}
+			return inbox_recent_compare(a, b)
+		})
+	}
+	return rows, count - len(indices)
+}
+
+@(private)
+inbox_select_folder :: proc(ui: ^Ui_State, client: ^marmot.Client, name: string) {
+	ui.chat_folder = ""
+	for stored in ui.prefs.folders {
+		if stored == name {
+			ui.chat_folder = stored
+			break
+		}
+	}
+	clear(&ui.rail_rows)
+	if data := nendo.scroll(nendo.id("ChatList")); data.found {data.position.y = 0}
+	scroll_residual = {}
+	if client != nil && ui.account_ref != "" && folder_needs_archive(ui.prefs, ui.chat_folder) {
+		load_archived(client, ui)
+	}
+}
+
+@(private)
 inbox_draw_rows :: proc(ui: ^Ui_State, id: nendo.Id, rows: []Inbox_Row, height: f32) {
 	window := nendo.virtual_rows(id, len(rows), height, gap = INBOX_GAP)
 	for row in rows[window.first:window.end] {
@@ -140,9 +222,18 @@ inbox_draw_rows :: proc(ui: ^Ui_State, id: nendo.Id, rows: []Inbox_Row, height: 
 		// Filled like the rail beneath, so a row gliding past another
 		// covers it instead of mixing the two rows' text.
 		if nendo.box(nendo.id("InboxRowMove", nendo.id(row.key).id))(
-		{width = nendo.grow(), color = PANEL, transition = layout_motion()},
+		{
+			width = nendo.grow(),
+			height = nendo.fixed(height),
+			color = PANEL,
+			transition = layout_motion(),
+		},
 		) {
-			chat_row(u32(row.index), ui.chats[row.index], row.index == ui.selected, .Archive)
+			if row.archived {
+				archived_row(u32(len(ui.chats) + row.index), ui.archived[row.index])
+			} else {
+				chat_row(u32(row.index), ui.chats[row.index], row.index == ui.selected, .Archive)
+			}
 		}
 	}
 }
@@ -152,8 +243,11 @@ inbox_cycle :: proc(ui: ^Ui_State, client: ^marmot.Client, step: int) {
 	if len(ui.rail_rows) == 0 || step == 0 {return}
 	// A selection outside this filter enters from the nearest end.
 	at := step > 0 ? step - 1 : step
-	for row, pos in ui.rail_rows {
-		if row.index == ui.selected {at = pos + step; break}
+	if ui.selected >= 0 && ui.selected < len(ui.chats) {
+		selected := ui.chats[ui.selected].group_id
+		for row, pos in ui.rail_rows {
+			if row.key == selected {at = pos + step; break}
+		}
 	}
 	row := ui.rail_rows[(at + len(ui.rail_rows)) %% len(ui.rail_rows)]
 	owner := nendo.id("ChatList")
@@ -166,7 +260,8 @@ inbox_cycle :: proc(ui: ^Ui_State, client: ^marmot.Client, step: int) {
 	if view.found && clip.found && list.found {
 		// Recover the content position before applying any unlaid-out scroll input.
 		top := list.rect.y + row.top - clip.rect.y - view.clip.offset.y + view.position.y
-		delta := clamp(top, 0, max(0, view.viewport.height - chat_row_height())) - top
+		height := row.archived ? INBOX_ARCHIVE_ROW_H : chat_row_height()
+		delta := clamp(top, 0, max(0, view.viewport.height - height)) - top
 		view.position.y = clamp(
 			view.position.y + delta,
 			-max(0, view.content.height - view.viewport.height),
@@ -175,7 +270,11 @@ inbox_cycle :: proc(ui: ^Ui_State, client: ^marmot.Client, step: int) {
 		scroll_residual = {}
 	}
 	ui.page = .Chats
-	select_chat(ui, client, row.index)
+	if row.archived {
+		select_archived_chat(ui, client, row.index, from_folder = true)
+	} else {
+		select_chat(ui, client, row.index)
+	}
 }
 
 @(private)

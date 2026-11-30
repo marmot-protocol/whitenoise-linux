@@ -17,6 +17,7 @@ Chat_List_Work :: struct {
 	blocked:          map[string]bool, // owned copy of ui.blocked; the worker must not read Ui_State
 	members:          map[string][]string, // group id to member pubkey hex, read only when read_members
 	read_members:     bool, // some folder rule looks at membership
+	failed_members:   bool,
 	folder_facts:     map[string]Folder_Async_Facts,
 	read_facts:       Folder_Async_Facts,
 	failed_facts:     Folder_Async_Facts,
@@ -28,12 +29,66 @@ Chat_List_Work :: struct {
 @(private)
 chat_list_revision: u64
 
+@(private)
+folder_draft_reads :: proc(ui: ^Ui_State) -> (members: bool, facts: Folder_Async_Facts) {
+	if !ui.folder_open || ui.folder_mode == .Move {return}
+	for rule in ui.folder_rules {
+		#partial switch rule.kind {
+		case .Has_Member, .Fewer_Than, .More_Than:
+			members = true
+		case .Unread_Mention:
+			facts += {.Mention}
+		case .Pending_Send:
+			facts += {.Pending}
+		}
+	}
+	return
+}
+
+@(private)
+Folder_Reads :: struct {
+	members_attempted: bool,
+	members_failed:    bool,
+	facts_attempted:   Folder_Async_Facts,
+	facts_failed:      Folder_Async_Facts,
+}
+
+@(private)
+folder_read_status :: proc(job: ^Chat_List_Work) -> Folder_Reads {
+	return {
+		members_attempted = job.read_members,
+		members_failed = job.failed_members,
+		facts_attempted = job.read_facts,
+		facts_failed = job.err != "" ? job.read_facts : job.failed_facts,
+	}
+}
+
+@(private = "file")
+folder_snapshot_missing :: proc(
+	reads: Folder_Reads,
+	members: bool,
+	facts: Folder_Async_Facts,
+) -> bool {
+	return (members && !reads.members_attempted) || facts - reads.facts_attempted != {}
+}
+
+@(private)
+folder_reads_missing :: proc(ui: ^Ui_State, members: bool, facts: Folder_Async_Facts) -> bool {
+	return(
+		folder_snapshot_missing(ui.chat_folder_reads, members, facts) ||
+		(len(ui.archived) > 0 &&
+				visible_archive_data(ui) &&
+				folder_snapshot_missing(ui.archive_folder_reads, members, facts)) \
+	)
+}
+
 // The job's own copies of UI state, taken on the UI thread.
 @(private)
 chat_list_snapshot :: proc(job: ^Chat_List_Work, ui: ^Ui_State) {
 	for hex in ui.blocked {job.blocked[strings.clone(hex)] = true}
-	job.read_members = folder_rules_need_members(ui.prefs)
-	job.read_facts = folder_async_facts(ui.prefs)
+	members, facts := folder_draft_reads(ui)
+	job.read_members = members || folder_rules_need_members(ui.prefs)
+	job.read_facts = facts + folder_async_facts(ui.prefs)
 }
 
 @(private)
@@ -43,10 +98,11 @@ chat_list_read :: proc(job: ^Chat_List_Work) {
 	if marmot.presented_chat_list(job.client, job.account, job.include_archived, &job.rows) !=
 	   .OK {
 		job.err = marmot.last_error()
+		job.failed_members = job.read_members
 		return
 	}
 	if job.read_members {
-		chat_members_fetch(job.client, job.account, job.rows, &job.members)
+		job.failed_members = chat_members_fetch(job.client, job.account, job.rows, &job.members)
 	}
 	chat_identity_members_fetch(job.client, job.account, job.rows, &job.members)
 	for fact in Folder_Async_Fact {

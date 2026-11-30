@@ -1,5 +1,4 @@
-// UI prefs persistence: a tiny JSON blob in XDG config. All load/save
-// failures are swallowed; defaults keep the app booting.
+// UI prefs persistence: a tiny JSON blob in XDG config.
 package main
 
 import "core:time"
@@ -35,7 +34,7 @@ Prefs :: struct {
 	default_retention:     map[string]u64, // account → founding timer in seconds
 	page:                  Page,
 	settings_category:     Settings_Section,
-	chat_filter:           Chat_Filter,
+	chat_folder:           string,
 	window_w, window_h:    i32, // window points, not renderer pixels
 	notes_group:           string, // group id of the solo "Notes to self" chat
 	locale:                string, // en/it/de/ja/ko/fi; catalogs applied via i18n.odin
@@ -87,6 +86,11 @@ Prefs :: struct {
 	folder_colors:         map[string]u32, // folder name → RGB; absent uses the theme accent
 	folder_sorts:          map[string]Folder_Sort,
 	folder_rules:          map[string]Folder_Rules, // folder name → automatic filing rules
+	folder_defaults:       [Folder_Default]string,
+	folders_seeded:        bool,
+	folder_descriptions:   map[string]string,
+	folder_includes:       map[string]map[string]bool,
+	folder_excludes:       map[string]map[string]bool,
 	// Advanced (telemetry/audit toggles live in marmot's shared
 	// sqlite, not here)
 	trusted_sites:         [dynamic]string,
@@ -233,7 +237,34 @@ load_settings :: proc(ui: ^Ui_State, mode: Settings_Load = .Session) {
 	sign_in_reviews_free(ui.prefs.sign_ins_recognized)
 	retention_defaults_free(ui.prefs.default_retention)
 	ui.prefs = default_prefs()
+	legacy_filter: int
+	migrate_folders := false
 	defer {
+		if migrate_folders && !ui.prefs.folders_seeded {
+			folder_restore_defaults(ui)
+			kind := Folder_Default.Chats
+			switch legacy_filter {
+			case 1:
+				kind = .Unread
+			case 2:
+				kind = .Groups
+			case 3:
+				if ui.prefs.page == .Chats {
+					ui.page, ui.prefs.page = .Archived, .Archived
+				}
+			case:
+			}
+			delete(ui.prefs.chat_folder)
+			ui.prefs.chat_folder = ""
+			if ui.prefs.recent_chats || kind != .Chats {
+				ui.prefs.chat_folder = strings.clone(ui.prefs.folder_defaults[kind])
+			}
+			ui.settings_dirty = true
+		}
+		ui.chat_folder = ""
+		for name in ui.prefs.folders {
+			if name == ui.prefs.chat_folder {ui.chat_folder = name; break}
+		}
 		if len(ui.prefs.recent_emoji) == 0 {
 			for emoji in QUICK_REACT {
 				append(&ui.prefs.recent_emoji, strings.clone(emoji))
@@ -242,9 +273,16 @@ load_settings :: proc(ui: ^Ui_State, mode: Settings_Load = .Session) {
 	}
 	if mode == .Session {load_hidden(ui)}
 
-	data, read_err := os.read_entire_file(settings_path(), context.temp_allocator)
+	path := settings_path()
+	data, read_err := os.read_entire_file(path, context.temp_allocator)
 	defer mem.zero_slice(data)
 	if read_err != nil {
+		ui.prefs.recent_chats = true
+		if path != "" && read_err == .Not_Exist {
+			migrate_folders = true
+		} else {
+			fmt.eprintfln("settings: couldn't read settings.json: %v", read_err)
+		}
 		return
 	}
 	// Decode folder rules separately so one bad tree cannot reset other preferences.
@@ -253,18 +291,30 @@ load_settings :: proc(ui: ^Ui_State, mode: Settings_Load = .Session) {
 		prefs_wire: struct {
 			using _:        Prefs,
 			ignore_folders: struct{} `json:"folder_rules"`,
+			chat_filter:    json.Value,
 		} `json:"prefs"`,
 	}
 	wire.prefs_wire.message_lines = DEFAULT_MESSAGE_LINES
 	decode := json.unmarshal(data, &wire)
+	defer json.destroy_value(wire.prefs_wire.chat_filter)
 	settings: Settings = wire
 	settings.prefs = wire.prefs_wire
 	defer sign_in_reviews_free(settings.prefs.sign_ins_recognized)
 	defer retention_defaults_free(settings.prefs.default_retention)
 	if decode != nil {
 		settings_discard_private(settings.nicknames, settings.drafts, settings.blocked)
+		if err, unsupported := decode.(json.Unsupported_Type_Error); unsupported {
+			fmt.eprintfln(
+				"settings: couldn't decode settings.json: unsupported %v at line %d",
+				err.token.kind,
+				err.token.pos.line,
+			)
+		} else {
+			fmt.eprintfln("settings: couldn't decode settings.json: %v", decode)
+		}
 		return
 	}
+	migrate_folders = true
 	ui.theme = clamp(settings.theme, 0, max(len(theme_packs) - 1, 0))
 	// The name wins when it still resolves: a user theme's index moves
 	// when files come and go, the name doesn't.
@@ -288,6 +338,17 @@ load_settings :: proc(ui: ^Ui_State, mode: Settings_Load = .Session) {
 	// zoom_pct 0 marks a pre-prefs settings.json (or a fresh one):
 	// keep the defaults instead of adopting a zeroed struct.
 	if settings.prefs.zoom_pct != 0 {
+		#partial switch value in wire.prefs_wire.chat_filter {
+		case json.Integer:
+			if value >= 1 && value <= 3 {legacy_filter = int(value)}
+		case json.String:
+			switch value {
+			case "Unread":
+				legacy_filter = 1
+			case "Groups":
+				legacy_filter = 2
+			}
+		}
 		for relay in ui.prefs.fetch_relays {delete(relay)}
 		delete(ui.prefs.quick_reactions)
 		delete(ui.prefs.fetch_relays)
@@ -312,18 +373,8 @@ load_settings :: proc(ui: ^Ui_State, mode: Settings_Load = .Session) {
 	} else {
 		ui.prefs.settings_category = settings_category(category)
 	}
-	// Saved archive-filter workspaces open the dedicated Archive page.
-	if ui.prefs.page == .Chats && int(ui.prefs.chat_filter) == 3 {
-		ui.prefs.page = .Archived
-	}
-	switch ui.prefs.chat_filter {
-	case .Chats, .Unread, .Groups:
-	case:
-		ui.prefs.chat_filter = .Chats
-	}
 	ui.page = ui.prefs.page
 	ui.settings_section = ui.prefs.settings_category
-	ui.chat_filter = ui.prefs.chat_filter
 	// Fields added after prefs shipped: 0 means an older settings.json.
 	if ui.prefs.scroll_speed == 0 {
 		ui.prefs.scroll_speed = 200
@@ -570,10 +621,13 @@ remember_workspace :: proc(ui: ^Ui_State) {
 	if category == .Home {category = ui.prefs.settings_category}
 	if ui.prefs.page == ui.page &&
 	   ui.prefs.settings_category == category &&
-	   ui.prefs.chat_filter == ui.chat_filter {return}
+	   ui.prefs.chat_folder == ui.chat_folder {return}
 	ui.prefs.page = ui.page
 	ui.prefs.settings_category = category
-	ui.prefs.chat_filter = ui.chat_filter
+	if ui.prefs.chat_folder != ui.chat_folder {
+		delete(ui.prefs.chat_folder)
+		ui.prefs.chat_folder = strings.clone(ui.chat_folder)
+	}
 	ui.settings_dirty = true
 }
 
