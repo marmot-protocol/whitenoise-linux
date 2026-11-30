@@ -152,7 +152,7 @@ shell_overlay_open :: proc(ui: ^Ui_State) -> bool {
 		ui.accounts_open ||
 		ui.gs_open ||
 		ui.peer_open ||
-		ui.folder_open ||
+		(ui.folder_open && !folder_editor_in_settings(ui)) ||
 		ui.devices.panel != .None ||
 		ui.event_data.id != "" ||
 		ui.reaction_details_id != "" \
@@ -478,7 +478,10 @@ build_layout_pass :: proc(ui: ^Ui_State, frame_time: f32) -> []nendo.Render_Comm
 			if ui.folder_menu_open {
 				folder_menu(ui)
 			}
-			if open_now(nendo.id("FolderModal"), ui.folder_open) {
+			if open_now(
+				nendo.id("FolderModal"),
+				ui.folder_open && !folder_editor_in_settings(ui),
+			) {
 				folder_modal(ui)
 			}
 			if open_now(nendo.id("PeerModal"), ui.peer_open) {
@@ -1183,7 +1186,7 @@ app_main :: proc() {
 			devctl_poll(&ui, client, int(frame), &pointer)
 			if ui.lock_requested {lock_now(&ui); lock_wait_frame(); break}
 			handle_file_drop(&ui) // publish preparation chips before this frame's layout
-			pointer = archive_pointer_position(ui.page, pointer)
+			pointer = archive_pointer_position(&ui, pointer)
 			nendo.set_pointer(pointer, (rl.IsMouseButtonDown(.LEFT)) ? .Down : .Up)
 			timeline_captured := false
 			if overlay_captured || photo_captured || location_captured {
@@ -1400,9 +1403,12 @@ app_main :: proc() {
 			// anim_dt, not the raw frame time: the first frame after an idle
 			// wait would otherwise spend a whole layout move in one step.
 			render_commands := build_layout(&ui, anim_dt)
-			if !layout_overflow &&
-			   (settings_resolve_scroll(&ui) || composer_reveal_inspector(&ui)) {
-				render_commands = build_layout(&ui, 0)
+			if !layout_overflow {
+				rebuild := settings_resolve_scroll(&ui)
+				rebuild = folder_editor_resolve_scroll(&ui) || rebuild
+				rebuild = folder_board_reveal_created(&ui) || rebuild
+				if rebuild ||
+				   composer_reveal_inspector(&ui) {render_commands = build_layout(&ui, 0)}
 			}
 			if tl_restore && !layout_overflow {
 				if data := nendo.scroll(nendo.id("Timeline")); data.found {

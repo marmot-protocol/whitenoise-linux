@@ -359,6 +359,8 @@ Focus :: enum {
 	Folder, // folder-modal name box
 	FolderColor, // custom folder RGB input
 	FolderRule, // folder-editor rule box, index in ui.folder_rule_focus
+	FolderDescription,
+	FolderIncludeSearch,
 	Pal, // command-palette query box
 	PollQ, // question in the composer
 	PollOpt, // poll option box, index in ui.poll_focus
@@ -554,13 +556,6 @@ Page :: enum {
 	Profile,
 }
 
-@(private)
-Chat_Filter :: enum {
-	Chats,
-	Unread,
-	Groups,
-}
-
 Member_Ui :: struct {
 	id_hex:   string,
 	npub:     string, // bech32 of id_hex, the row's subline
@@ -617,6 +612,14 @@ Picker_Mode :: enum {
 	Message, // the composer, or a reaction when picker_target is set
 	Quick_Reaction, // settings one-tap reactions
 	Group_Image, // ui.gemoji, for an emoji group image (emoji_mix.odin)
+}
+
+@(private)
+Folder_Edit_Page :: enum {
+	Form,
+	Chats,
+	Rules,
+	Appearance,
 }
 
 Ui_State :: struct {
@@ -898,8 +901,7 @@ Ui_State :: struct {
 	qr_open:                             bool, // contact QR modal
 	qr_tex:                              ^rl.Texture2D,
 	qr_npub:                             string,
-	chat_filter:                         Chat_Filter, // mutually exclusive inbox scope
-	chat_folder:                         string, // recent-mode scope, borrowed from prefs.folders
+	chat_folder:                         string, // selected filter, borrowed from prefs.folders
 	row_menu:                            int, // right-clicked rail chat index, -1 = closed
 	row_menu_x:                          f32, // its panel anchor, layout coords
 	row_menu_y:                          f32,
@@ -912,12 +914,17 @@ Ui_State :: struct {
 	folder_sort:                         Folder_Sort,
 	folder_search:                       [dynamic]u8,
 	folder_color_input:                  [dynamic]u8,
+	folder_description:                  [dynamic]u8,
+	folder_include_search:               [dynamic]u8,
+	folder_include_changes:              map[string]bool,
+	folder_edit_page:                    Folder_Edit_Page,
+	folder_edit_reveal:                  nendo.Id,
 	folder_rules:                        [dynamic]Folder_Rule_Draft, // the editor's rule rows, reserved to FOLDER_RULES_CAP
 	folder_rule_focus:                   int, // which rule box has the caret (focus == .FolderRule)
 	folder_rule_menu:                    int, // rule row whose type menu is open, -1 = none
 	folder_rule_next_id:                 u32,
 	folder_match:                        Folder_Match, // the editor's all/any toggle
-	board_drag:                          Board_Drag, // a chat or folder held in Chats settings
+	board_drag:                          Board_Drag, // folder held on the Folders page
 	folder_menu_open:                    bool,
 	folder_menu_name:                    string, // "" opens the Chats menu
 	folder_menu_x, folder_menu_y:        f32,

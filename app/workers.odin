@@ -443,7 +443,7 @@ drain_live :: proc(live: ^Live, ui: ^Ui_State, client: ^marmot.Client) {
 	   needed - ui.chat_folder_facts_attempted != {} {live.refresh_dirty = true}
 	// Coalesce events while a read is running; never wait for that read on a frame.
 	if live.refresh != nil || !live.refresh_dirty || client == nil || ui.account_ref == "" {return}
-	include_archived := ui.page == .Archived
+	include_archived := visible_archive_data(ui)
 	for pending in account_jobs {
 		if pending.account == ui.account_ref &&
 		   (archive_job_kind(pending.kind) ||
@@ -465,7 +465,7 @@ drain_live :: proc(live: ^Live, ui: ^Ui_State, client: ^marmot.Client) {
 live_apply :: proc(live: ^Live, ui: ^Ui_State, client: ^marmot.Client, job: ^Chat_List_Work) {
 	if string(job.account) != ui.account_ref {return}
 	if job.revision != chat_list_revision {
-		live.refresh_dirty ||= ui.page == .Archived
+		live.refresh_dirty ||= visible_archive_data(ui)
 		return
 	}
 	// Unread counts before the reload, to spot the chats that gained

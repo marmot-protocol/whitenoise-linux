@@ -1,16 +1,3 @@
-// Automatic folders: each folder may carry rules, and a chat that no one
-// has moved by hand files under the first folder, in folder order, whose
-// rules match it.
-//
-//   chat ── placed by hand? ──yes──► that folder
-//             │ no
-//             ▼
-//   folders[0].rules match? ──yes──► folders[0]
-//   folders[1].rules match? ──yes──► folders[1]
-//   ...                        no ──► Unfiled
-//
-// Every group combines its own children. Exclusion reverses the result
-// of one child before its parent combines it with the other children.
 package main
 
 import "base:intrinsics"
@@ -42,6 +29,7 @@ Folder_Rule_Kind :: enum {
 	Pinned = 13,
 	Archived = 14,
 	Group_Node = 15,
+	All_Active = 16,
 }
 
 @(private)
@@ -98,6 +86,7 @@ FOLDER_RULE_LABELS := #sparse[Folder_Rule_Kind]string {
 	.Pinned         = N_("Is pinned"),
 	.Archived       = N_("Is archived"),
 	.Group_Node     = "",
+	.All_Active     = N_("All active chats"),
 }
 
 @(private = "file")
@@ -120,6 +109,7 @@ FOLDER_RULE_ICONS := #sparse[Folder_Rule_Kind]string {
 	.Pinned         = ICON_PIN,
 	.Archived       = ICON_ARCHIVE,
 	.Group_Node     = "",
+	.All_Active     = ICON_CHATS,
 }
 
 // What the rules read about one inbox row, gathered once per frame.
@@ -165,6 +155,8 @@ folder_rule_holds :: proc(rule: Folder_Rule, facts: Chat_Facts) -> bool {
 		return facts.pinned
 	case .Archived:
 		return facts.archived
+	case .All_Active:
+		return !facts.archived
 	case .Group_Node:
 		return folder_rules_match(rule.nested, facts)
 	}
@@ -240,38 +232,13 @@ folder_enum_token :: proc(
 	return false
 }
 
-// Where a chat files: a hand placement ("" keeps it in Unfiled) into a
-// folder that still exists, else the first folder whose rules match,
-// else Unfiled (len(folders)).
 @(private)
-chat_folder_slot :: proc(ui: ^Ui_State, chat: ^Chat_Row_Ui, lookup: Folder_Lookup) -> int {
-	unfiled := len(ui.prefs.folders)
-	if folder, placed := ui.prefs.folder_of[chat.group_id]; placed {
-		if folder == "" {return unfiled}
-		if slot, found := lookup.slots[folder]; found {return slot}
+folder_rules_reference :: proc(set: Folder_Rules, kind: Folder_Rule_Kind) -> bool {
+	for rule in set.rules {
+		if rule.kind == kind ||
+		   (rule.kind == .Group_Node && folder_rules_reference(rule.nested, kind)) {return true}
 	}
-	if len(ui.prefs.folder_rules) == 0 {return unfiled}
-
-	member_index := chat.archived ? ui.archive_members : ui.chat_members
-	members, known := member_index[chat.group_id]
-	facts := Chat_Facts {
-		title             = strings.to_lower(chat.title, context.temp_allocator),
-		unread            = chat.unread > 0 || ui.prefs.unread_ids[chat.group_id],
-		draft             = draft_key(ui.account_ref, chat.group_id) in ui.drafts,
-		members           = members,
-		known             = known,
-		unread_mention    = chat.unread_mention && chat.unread > 0 && !chat.pending,
-		pending_send      = chat.pending_send || lookup.pending[chat.group_id],
-		conversation_kind = chat.conversation_kind,
-		accepted          = chat.accepted,
-		muted             = ui.prefs.muted_ids[chat.group_id] || (chat.native_muted && (!chat.has_muted_until || chat.muted_until > lookup.now_ms)),
-		pinned            = ui.prefs.pinned[chat.group_id],
-		archived          = chat.archived,
-	}
-	for name, i in ui.prefs.folders {
-		if folder_rules_match(ui.prefs.folder_rules[name], facts) {return i}
-	}
-	return unfiled
+	return false
 }
 
 // Membership costs one marmot read per chat, so the chat list asks for
@@ -385,7 +352,7 @@ folder_rules_store :: proc(ui: ^Ui_State, name: string, set: Folder_Rules) {
 	ui.prefs.folder_rules[strings.clone(name)] = set
 }
 
-@(private = "file")
+@(private)
 folder_rule_typed :: proc(kind: Folder_Rule_Kind) -> bool {
 	return kind <= .More_Than
 }
@@ -395,7 +362,7 @@ folder_rule_counts :: proc(kind: Folder_Rule_Kind) -> bool {
 	return kind == .Fewer_Than || kind == .More_Than
 }
 
-@(private = "file")
+@(private)
 folder_rule_box_id :: proc(field_id: u32) -> string {
 	return fmt.tprintf("FolderRuleBox%d", field_id)
 }
@@ -538,13 +505,208 @@ folder_group_parse :: proc(
 	return -1, ""
 }
 
+@(private = "file")
+FOLDER_QUICK_KEYWORD_ID :: "FolderQuickKeyword"
+
+@(private = "file")
+FOLDER_QUICK_RULES := [?]struct {
+	kind:  Folder_Rule_Kind,
+	label: string,
+} {
+	{.All_Active, N_("Include all active chats")},
+	{.Unread, N_("Unread only")},
+	{.Unread_Mention, N_("Unread mentions only")},
+	{.Pinned, N_("Pinned chats only")},
+	{.Group, N_("Groups only")},
+	{.Direct, N_("Direct chats only")},
+	{.Archived, N_("Archived only")},
+}
+
+@(private = "file")
+Folder_Quick_Rule_State :: enum {
+	Enabled,
+	Advanced,
+	Full,
+}
+
+// Quick controls edit individual terms of Match all, not groups or exclusions.
+@(private = "file")
+folder_quick_rule :: proc(
+	ui: ^Ui_State,
+	kind: Folder_Rule_Kind,
+) -> (
+	index: int,
+	state: Folder_Quick_Rule_State,
+) {
+	index = -1
+	for &draft, i in ui.folder_rules {
+		if draft.depth != 0 || draft.kind != kind {continue}
+		if draft.exclude || index >= 0 {return -1, .Advanced}
+		index = i
+	}
+	if ui.folder_match != .All {return index, .Advanced}
+	return index, index < 0 && len(ui.folder_rules) >= FOLDER_RULES_CAP ? .Full : .Enabled
+}
+
+@(private = "file")
+folder_quick_toggle :: proc(
+	ui: ^Ui_State,
+	kind: Folder_Rule_Kind,
+) -> (
+	index, replace: int,
+	state: Folder_Quick_Rule_State,
+) {
+	index, state = folder_quick_rule(ui, kind)
+	if index >= 0 || state == .Advanced {return index, -1, state}
+	opposite: Folder_Rule_Kind
+	#partial switch kind {
+	case .All_Active:
+		opposite = .Archived
+	case .Archived:
+		opposite = .All_Active
+	case .Group:
+		opposite = .Direct
+	case .Direct:
+		opposite = .Group
+	case:
+		return index, -1, state
+	}
+	other, other_state := folder_quick_rule(ui, opposite)
+	if other_state == .Advanced {return index, -1, .Advanced}
+	if other >= 0 {return index, other, .Enabled}
+	return index, -1, state
+}
+
+@(private)
+folder_quick_rules :: proc(ui: ^Ui_State) {
+	if ui.folder_match == .Any {
+		nendo.text(tr("Automatic rules"), {font = FONT_TITLE, size = 14, color = TEXT})
+		nendo.text(
+			tr("This folder adds chats that match any rule. Open Advanced rules to edit them."),
+			{font = FONT_BODY, size = 13, color = TEXT_DIM},
+		)
+		return
+	}
+	active := FOLDER_QUICK_RULES[0]
+	folder_quick_rule_row(ui, active.kind, tr(active.label), rr(14))
+	if nendo.box(nendo.id("FolderQuickRules"))(
+	{width = nendo.grow(), direction = .Column, gap = 8},
+	) {
+		nendo.text(tr("Automatic rules"), {font = FONT_TITLE, size = 14, color = TEXT})
+		folder_quick_keyword(ui)
+		if nendo.box(nendo.id("FolderQuickSwitches"))(
+		{width = nendo.grow(), direction = .Column, gap = 2},
+		) {
+			corner := rr(14).top_left
+			for rule, i in FOLDER_QUICK_RULES[1:] {
+				top := i == 0 ? corner : 0
+				bottom := i == len(FOLDER_QUICK_RULES) - 2 ? corner : 0
+				folder_quick_rule_row(ui, rule.kind, tr(rule.label), {top, top, bottom, bottom})
+			}
+		}
+		nendo.text(
+			tr("Chats must match every rule shown here."),
+			{font = FONT_BODY, size = 12, color = TEXT_DIM},
+		)
+	}
+}
+
+@(private = "file")
+folder_quick_rule_row :: proc(
+	ui: ^Ui_State,
+	kind: Folder_Rule_Kind,
+	label: string,
+	radius: nendo.Radius,
+) {
+	index, _, state := folder_quick_toggle(ui, kind)
+	enabled := state == .Enabled
+	id := nendo.id("FolderQuickRule", u32(kind))
+	if nendo.box(id)(
+	{
+		width = nendo.grow(),
+		height = nendo.fit(min = settings_tap_size(56)),
+		padding = {left = 14, right = 14, top = 8, bottom = 8},
+		gap = 12,
+		align = {y = .Center},
+		color = enabled && hovered() ? HOVER : ROW_BG,
+		radius = radius,
+		border = enabled && ui.focus == .Compose && kb_focus == FOLDER_RULE_LABELS[kind] ? kb_ring(ACCENT) : {},
+	},
+	) {
+		nendo.text(FOLDER_RULE_ICONS[kind], {font = FONT_ICON, size = 22, color = TEXT_DIM})
+		if nendo.box(nendo.id_local("Label"))({width = nendo.grow()}) {
+			nendo.text(label, {font = FONT_BODY, size = 16, color = enabled ? TEXT : TEXT_DIM})
+		}
+		if state == .Advanced && index < 0 {
+			nendo.text(ICON_LOCK, {font = FONT_ICON, size = 14, color = TEXT_DIM})
+		} else if nendo.box(nendo.id_local("Switch"))(
+		{
+			width = nendo.fixed(48),
+			height = nendo.fixed(28),
+			padding = nendo.pad(4),
+			align = {x = index >= 0 ? .Right : .Left, y = .Center},
+			color = index >= 0 && enabled ? ACCENT : CARD_WELL,
+			border = index >= 0 && enabled ? {} : nendo.Border{color = TEXT_DIM, width = bw()},
+			radius = rr(14),
+		},
+		) {
+			if nendo.box()(
+			{
+				width = nendo.fixed(20),
+				height = nendo.fixed(20),
+				color = index >= 0 && enabled ? ON_ACCENT : TEXT_DIM,
+				radius = rr(10),
+			},
+			) {}
+		}
+		if hovered() {
+			switch state {
+			case .Enabled:
+				cursor_raise(.Pointer)
+			case .Advanced:
+				tooltip(tr("Edit in advanced rules"))
+			case .Full:
+				tooltip(tr("Remove a rule to add another."))
+			}
+		}
+	}
+}
+
+@(private = "file")
+folder_quick_keyword :: proc(ui: ^Ui_State) {
+	index, state := folder_quick_rule(ui, .Name_Has)
+	focused :=
+		state == .Enabled && index >= 0 && ui.focus == .FolderRule && ui.folder_rule_focus == index
+	nendo.text(tr("Keyword"), {font = FONT_BODY, size = 12, color = TEXT_DIM})
+	if nendo.box(nendo.id(FOLDER_QUICK_KEYWORD_ID))(
+	{
+		width = nendo.grow(),
+		height = nendo.fixed(settings_tap_size(46)),
+		padding = {left = 14, right = 14},
+		align = {y = .Center},
+		color = ROW_BG,
+		border = focused ? nendo.Border{color = ACCENT, width = bw()} : {},
+		radius = rr(23),
+	},
+	) {
+		if state == .Enabled {
+			empty: [dynamic]u8
+			input := index >= 0 ? &ui.folder_rules[index].input : &empty
+			field_text(ui, FOLDER_QUICK_KEYWORD_ID, input, tr("Optional"), focused, 14, TEXT_DIM)
+			if hovered() {cursor_raise(.Text)}
+		} else {
+			label :=
+				state == .Advanced ? tr("Edit in advanced rules") : tr("Remove a rule to add a keyword")
+			nendo.text(label, {font = FONT_BODY, size = 14, color = TEXT_DIM})
+		}
+	}
+	nendo.text(tr("Matches text in chat titles."), {font = FONT_BODY, size = 12, color = TEXT_DIM})
+}
+
 @(private)
 folder_rules_editor :: proc(ui: ^Ui_State) {
-	eyebrow(tr("RULES"))
 	nendo.text(
-		tr(
-			"Chats that match file here automatically. People counts include you. Anything you move by hand stays where you put it.",
-		),
+		tr("Matching chats are included automatically. People counts include you."),
 		{font = FONT_BODY, size = 12, color = TEXT_LO},
 	)
 	next := 0
@@ -558,7 +720,7 @@ folder_tree_id :: proc(base: string, index: int) -> string {
 
 @(private = "file")
 folder_group_editor :: proc(ui: ^Ui_State, next: ^int, index, depth: int, mode: Folder_Match) {
-	if index >= 0 || len(ui.folder_rules) > 1 {
+	if index >= 0 || len(ui.folder_rules) > 1 || mode == .Any {
 		id := nendo.id(folder_tree_id("FolderMatch", index))
 		if nendo.box(id)(settings_choices(id)) {
 			folder_match_chip(
@@ -768,10 +930,101 @@ folder_rule_menu :: proc(index: int) {
 }
 
 @(private = "file")
-focus_rule :: proc(ui: ^Ui_State, index: int) {
+focus_rule :: proc(ui: ^Ui_State, index: int, id: string = "") {
 	ui.focus = .FolderRule
 	ui.folder_rule_focus = index
-	if rl.HasTouch() {touch_field = nendo.id(folder_rule_box_id(ui.folder_rules[index].field_id))}
+	if rl.HasTouch() {
+		touch_field = nendo.id(id != "" ? id : folder_rule_box_id(ui.folder_rules[index].field_id))
+	}
+}
+
+@(private)
+focus_folder_quick_keyword :: proc(ui: ^Ui_State) -> bool {
+	index, state := folder_quick_rule(ui, .Name_Has)
+	if state != .Enabled {return false}
+	if index < 0 {
+		index = len(ui.folder_rules)
+		folder_rule_insert(ui, .Name_Has, index, 0)
+	}
+	focus_rule(ui, index, FOLDER_QUICK_KEYWORD_ID)
+	return true
+}
+
+@(private)
+folder_quick_keys :: proc(ui: ^Ui_State, order: []string) -> int {
+	n := 0
+	for rule, i in FOLDER_QUICK_RULES {
+		if i == 1 {
+			if _, state := folder_quick_rule(ui, .Name_Has); state == .Enabled {
+				order[n] = FOLDER_QUICK_KEYWORD_ID
+				n += 1
+			}
+		}
+		if _, _, state := folder_quick_toggle(ui, rule.kind); state != .Enabled {continue}
+		order[n] = FOLDER_RULE_LABELS[rule.kind]
+		n += 1
+	}
+	return n
+}
+
+@(private)
+folder_quick_key_id :: proc(key: string) -> nendo.Id {
+	for rule in FOLDER_QUICK_RULES {
+		if key ==
+		   FOLDER_RULE_LABELS[rule.kind] {return nendo.id("FolderQuickRule", u32(rule.kind))}
+	}
+	return {}
+}
+
+@(private)
+drop_empty_folder_keyword :: proc(ui: ^Ui_State) {
+	if ui.focus != .FolderRule {return}
+	index := ui.folder_rule_focus
+	if index >= len(ui.folder_rules) {return}
+	draft := &ui.folder_rules[index]
+	if draft.kind == .Name_Has &&
+	   draft.depth == 0 &&
+	   !draft.exclude &&
+	   strings.trim_space(string(draft.input[:])) == "" {folder_rule_remove(ui, index)}
+}
+
+@(private)
+handle_folder_quick_rules :: proc(ui: ^Ui_State, key: Control_Key) -> bool {
+	index, state := folder_quick_rule(ui, .Name_Has)
+	if state == .Enabled {
+		if index < 0 &&
+		   nendo.pointer_over(nendo.id(FOLDER_QUICK_KEYWORD_ID)) &&
+		   ((rl.TouchActive() ? mouse_released() : mouse_pressed()) ||
+				   rl.IsMouseButtonPressed(.MIDDLE)) {
+			index = len(ui.folder_rules)
+			folder_rule_insert(ui, .Name_Has, index, 0)
+		}
+		if index >= 0 &&
+		   field_mouse(ui, &ui.folder_rules[index].input, FOLDER_QUICK_KEYWORD_ID, 14) {
+			focus_rule(ui, index, FOLDER_QUICK_KEYWORD_ID)
+			return true
+		}
+	}
+	released := mouse_released()
+	if !released && key != .Pressed {return false}
+	for rule in FOLDER_QUICK_RULES {
+		if !(released && nendo.pointer_over(nendo.id("FolderQuickRule", u32(rule.kind)))) &&
+		   !(key == .Pressed && kb_focus == FOLDER_RULE_LABELS[rule.kind]) {continue}
+		drop_empty_folder_keyword(ui)
+		ui.focus = .Compose
+		ui.ed_target = nil
+		at, replace, action := folder_quick_toggle(ui, rule.kind)
+		if action != .Enabled {return true}
+		if at >= 0 {
+			folder_rule_remove(ui, at)
+		} else if replace >= 0 {
+			ui.folder_rules[replace].kind = rule.kind
+		} else {
+			folder_rule_insert(ui, rule.kind, len(ui.folder_rules), 0)
+		}
+		return true
+	}
+	return false
 }
 
 // The open type menu captures every event until a release picks a type
@@ -807,7 +1060,10 @@ handle_folder_rule_menu :: proc(ui: ^Ui_State) -> bool {
 
 // Rule-row input inside the editor; true when the event was consumed.
 @(private)
-handle_folder_rules :: proc(ui: ^Ui_State) -> bool {
+handle_folder_rules :: proc(ui: ^Ui_State, key: Control_Key) -> bool {
+	if key == .Pressed && (kb_focus == "FolderRuleAdd" || kb_focus == "FolderGroupAdd") {
+		return click_folder_group(ui, -1, &ui.folder_match, key)
+	}
 	for &draft, i in ui.folder_rules {
 		if !folder_rule_typed(draft.kind) {continue}
 		if field_mouse(ui, &draft.input, folder_rule_box_id(draft.field_id)) {
@@ -826,14 +1082,7 @@ handle_folder_rules :: proc(ui: ^Ui_State) -> bool {
 			return true
 		}
 		if nendo.pointer_over(nendo.id("FolderRuleRemove", u32(i))) {
-			end := folder_subtree_end(ui.folder_rules[:], i)
-			for child in i ..< end {
-				delete(ui.folder_rules[child].input)
-			}
-			copy(ui.folder_rules[i:], ui.folder_rules[end:])
-			resize(&ui.folder_rules, len(ui.folder_rules) - (end - i))
-			ui.ed_target = nil
-			if ui.focus == .FolderRule {ui.focus = .Folder}
+			folder_rule_remove(ui, i)
 			return true
 		}
 		if draft.kind == .Group_Node && click_folder_group(ui, i, &draft.match) {
@@ -854,7 +1103,42 @@ folder_subtree_end :: proc(drafts: []Folder_Rule_Draft, index: int) -> int {
 }
 
 @(private = "file")
-click_folder_group :: proc(ui: ^Ui_State, index: int, mode: ^Folder_Match) -> bool {
+folder_rule_remove :: proc(ui: ^Ui_State, index: int) {
+	end := folder_subtree_end(ui.folder_rules[:], index)
+	for i in index ..< end {delete(ui.folder_rules[i].input)}
+	copy(ui.folder_rules[index:], ui.folder_rules[end:])
+	resize(&ui.folder_rules, len(ui.folder_rules) - (end - index))
+	ui.ed_target = nil
+	if ui.focus == .FolderRule {
+		if ui.folder_rule_focus >= end {
+			ui.folder_rule_focus -= end - index
+		} else if ui.folder_rule_focus >= index {
+			ui.focus = .Folder
+		}
+	}
+}
+
+@(private = "file")
+folder_rule_insert :: proc(ui: ^Ui_State, kind: Folder_Rule_Kind, at, depth: int) {
+	// Moving existing rows can invalidate the active edit buffer pointer.
+	if at < len(ui.folder_rules) || len(ui.folder_rules) == cap(ui.folder_rules) {
+		ui.ed_target = nil
+	}
+	inject_at(
+		&ui.folder_rules,
+		at,
+		Folder_Rule_Draft{kind = kind, field_id = ui.folder_rule_next_id, depth = depth},
+	)
+	ui.folder_rule_next_id += 1
+}
+
+@(private = "file")
+click_folder_group :: proc(
+	ui: ^Ui_State,
+	index: int,
+	mode: ^Folder_Match,
+	key: Control_Key = .None,
+) -> bool {
 	if clicked(folder_tree_id("FolderMatchAll", index)) {
 		mode^ = .All
 		return true
@@ -866,8 +1150,10 @@ click_folder_group :: proc(ui: ^Ui_State, index: int, mode: ^Folder_Match) -> bo
 	if len(ui.folder_rules) >= FOLDER_RULES_CAP {
 		return false
 	}
-	group := clicked(folder_tree_id("FolderGroupAdd", index))
-	if !group && !clicked(folder_tree_id("FolderRuleAdd", index)) {
+	group :=
+		clicked(folder_tree_id("FolderGroupAdd", index)) ||
+		(key == .Pressed && kb_focus == "FolderGroupAdd")
+	if !group && !clicked(folder_tree_id("FolderRuleAdd", index)) && key != .Pressed {
 		return false
 	}
 	depth, at := 0, len(ui.folder_rules)
@@ -875,17 +1161,7 @@ click_folder_group :: proc(ui: ^Ui_State, index: int, mode: ^Folder_Match) -> bo
 		depth = ui.folder_rules[index].depth + 1
 		at = folder_subtree_end(ui.folder_rules[:], index)
 	}
-	inject_at(
-		&ui.folder_rules,
-		at,
-		Folder_Rule_Draft {
-			depth = depth,
-			field_id = ui.folder_rule_next_id,
-			kind = group ? .Group_Node : .Name_Has,
-		},
-	)
-	ui.folder_rule_next_id += 1
-	ui.ed_target = nil // Insertions can move the text buffer's owner.
+	folder_rule_insert(ui, group ? .Group_Node : .Name_Has, at, depth)
 	if !group {
 		focus_rule(ui, at)
 	} else if ui.focus == .FolderRule {

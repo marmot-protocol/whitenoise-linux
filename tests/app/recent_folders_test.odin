@@ -40,6 +40,7 @@ recent_folder_filters :: proc(t: ^testing.T) {
 	ui.account_ref = "offline-fixture"
 	append(&ui.accounts, Account_Row_Ui{name = "Offline fixture"})
 	append(&ui.prefs.folders, "Work", "Empty")
+	folder_restore_defaults(&ui)
 	append(
 		&ui.chats,
 		Chat_Row_Ui{group_id = "old", title = "Project older", activity_at = 100},
@@ -52,10 +53,6 @@ recent_folder_filters :: proc(t: ^testing.T) {
 			archived = true,
 		},
 	)
-	ui.prefs.folder_of = make(map[string]string)
-	ui.prefs.folder_of["old"] = "Work"
-	ui.prefs.folder_of["archived"] = "Work"
-	ui.prefs.folder_rules = make(map[string]Folder_Rules)
 	rules := Folder_Rules {
 		match = .All,
 	}
@@ -93,7 +90,6 @@ recent_folder_filters :: proc(t: ^testing.T) {
 	click(t, &ui, nendo.id("FolderPill", 0))
 	commands := frame(&ui)
 	testing.expect_value(t, ui.chat_folder, "Work")
-	testing.expect_value(t, ui.chat_filter, Chat_Filter.Chats)
 	if testing.expect_value(t, len(ui.rail_rows), 2) {
 		testing.expect_value(t, ui.rail_rows[0].key, "new")
 		testing.expect_value(t, ui.rail_rows[1].key, "old")
@@ -118,10 +114,10 @@ recent_folder_filters :: proc(t: ^testing.T) {
 	for command in commands {
 		if command.kind != .Text {continue}
 		text := command.text.text
-		if text == "No matching chats" {found_empty = true}
+		if text == "No chats match this folder." {found_empty = true}
 	}
 	testing.expect(t, found_empty, "an empty folder does not claim the entire inbox is empty")
-	click(t, &ui, nendo.id("AllPill"))
+	click(t, &ui, nendo.id("ChatListShowAll"))
 	frame(&ui)
 	testing.expect_value(t, ui.chat_folder, "")
 	testing.expect_value(t, len(ui.rail_rows), 3)
@@ -154,7 +150,7 @@ recent_folder_filters :: proc(t: ^testing.T) {
 	frame(&ui)
 	testing.expect_value(t, ui.chat_folder, "")
 	testing.expect(t, !ui.prefs.recent_chats)
-	testing.expect(t, !nendo.element(nendo.id("FolderPill", 0)).found)
+	testing.expect(t, nendo.element(nendo.id("FolderPill", 0)).found)
 	testing.expect(t, nendo.element(nendo.id("FolderHeader", 0)).found)
 
 	first_filler := len(ui.chats)

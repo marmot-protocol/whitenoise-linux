@@ -337,6 +337,8 @@ active_buf :: proc(ui: ^Ui_State) -> ^[dynamic]u8 {
 	if ui.focus == .Device_Name {return &ui.devices.name}
 	if ui.focus == .Device_Own_Name {return &ui.devices.own_name}
 	if ui.folder_open {
+		if ui.focus == .FolderDescription {return &ui.folder_description}
+		if ui.focus == .FolderIncludeSearch {return &ui.folder_include_search}
 		if ui.folder_mode != .Move && ui.focus == .FolderColor {return &ui.folder_color_input}
 		if ui.folder_mode != .Move &&
 		   ui.focus == .FolderRule &&

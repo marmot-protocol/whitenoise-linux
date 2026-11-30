@@ -97,7 +97,7 @@ SETTINGS_TASKS := [?]Settings_Task {
 	{.Chats, N_("Upload custom emoji"), "RowEmoji", "emoji messaging"},
 	{.Chats, N_("Change your GM"), "RowGm", "good morning greeting daily"},
 	{
-		.Chats,
+		.Folders,
 		N_("Organize your folders"),
 		"SettingsFolderActions",
 		"chats create rename order delete drag rules",
@@ -284,7 +284,7 @@ settings_desktop_only :: proc(anchor: string) -> bool {
 @(private)
 SETTINGS_CATEGORY_GROUPS := [][]Settings_Section {
 	{.Account},
-	{.Appearance, .Notifications, .Chats, .Language},
+	{.Appearance, .Notifications, .Chats, .Folders, .Language},
 	{.Privacy, .Connection},
 	{.Advanced, .Help},
 }
@@ -298,6 +298,7 @@ SETTINGS_CATEGORY_ICONS := #partial [Settings_Section]struct {
 	.Appearance    = {ICON_BRUSH, 3},
 	.Notifications = {ICON_BELL, 4},
 	.Chats         = {ICON_CHATS, 1},
+	.Folders       = {ICON_FOLDER, 2},
 	.Language      = {ICON_MIC, 3},
 	.Privacy       = {ICON_LOCK, 0},
 	.Connection    = {ICON_GLOBE, 2},
@@ -556,6 +557,8 @@ settings_open :: proc(
 		compose_debug_json(ui, client)
 	case .Advanced, .Privacy:
 		load_advanced(ui, client)
+	case .Folders:
+		if ui.account_ref != "" {load_archived(client, ui)}
 	}
 }
 
@@ -573,7 +576,6 @@ settings_enter :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 restore_workspace :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	ui.page = ui.prefs.page
 	if ui.page < .Chats || ui.page > max(Page) {ui.page = .Chats}
-	ui.chat_filter = ui.prefs.chat_filter
 	if ui.page == .Settings {
 		section := ui.prefs.settings_category
 		if section == .Home && settings_wide() {section = .Appearance}
@@ -582,6 +584,8 @@ restore_workspace :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 	if client == nil || ui.account_ref == "" {return}
 	#partial switch ui.page {
+	case .Chats:
+		if folder_needs_archive(ui.prefs, ui.chat_folder) {load_archived(client, ui)}
 	case .Contacts:
 		load_contacts(client, ui, .Details)
 	case .Archived:
@@ -855,10 +859,10 @@ settings_open_result :: proc(ui: ^Ui_State, client: ^marmot.Client, index: int) 
 
 @(private)
 settings_nav_target :: proc(id: string) -> Maybe(Settings_Section) {
-	for section in Settings_Section {
-		if section >= .Appearance &&
-		   section <= .Help &&
-		   SETTINGS_SECTIONS[section] == id {return section}
+	for group in SETTINGS_CATEGORY_GROUPS {
+		for section in group {
+			if SETTINGS_SECTIONS[section] == id {return section}
+		}
 	}
 	return nil
 }

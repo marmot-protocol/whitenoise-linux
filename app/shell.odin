@@ -902,7 +902,7 @@ modal_open :: proc(ui: ^Ui_State) -> bool {
 		ui.lang_open ||
 		ui.shortcuts_open ||
 		ui.export_open ||
-		ui.folder_open ||
+		(ui.folder_open && !folder_editor_in_settings(ui)) ||
 		ui.theme_edit ||
 		ui.backup_mode != .None ||
 		ui.vault_pw_open ||

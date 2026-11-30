@@ -104,9 +104,11 @@ workspace_load_boundaries :: proc(t: ^testing.T) {
 	for seed in ([]struct {
 			prefs:  string,
 			page:   Page,
-			filter: Chat_Filter,
-		}{{`"chat_filter":3`, .Archived, .Chats}, {`"chat_filter":4`, .Chats, .Chats}, {`"page":1,"chat_filter":3`, .Contacts, .Chats}, {`"chat_filter":999`, .Chats, .Chats}}) {
-		data := strings.concatenate({`{"prefs":{"zoom_pct":125,`, seed.prefs, `}}`})
+			filter: Folder_Default,
+		}{{`"chat_filter":3`, .Archived, .Chats}, {`"chat_filter":4`, .Chats, .Chats}, {`"page":1,"chat_filter":3`, .Contacts, .Chats}, {`"chat_filter":999`, .Chats, .Chats}, {`"chat_filter":"Unread"`, .Chats, .Unread}}) {
+		data := strings.concatenate(
+			{`{"prefs":{"zoom_pct":125,"recent_chats":true,`, seed.prefs, `}}`},
+		)
 		if !testing.expect(
 			t,
 			os.write_entire_file(settings_path(), transmute([]u8)data) == nil,
@@ -114,7 +116,9 @@ workspace_load_boundaries :: proc(t: ^testing.T) {
 		ui: Ui_State
 		load_settings(&ui, .Preferences)
 		testing.expect_value(t, ui.page, seed.page)
-		testing.expect_value(t, ui.chat_filter, seed.filter)
+		folder := ui.prefs.folder_defaults[seed.filter]
+		testing.expect(t, folder != "")
+		testing.expect_value(t, ui.chat_folder, folder)
 		testing.expect_value(t, ui.prefs.zoom_pct, 125)
 	}
 	for seed in ([]struct {
@@ -172,9 +176,13 @@ workspace_load_boundaries :: proc(t: ^testing.T) {
 	testing.expect_value(t, ui.prefs.window_w, i32(1130))
 	testing.expect_value(t, ui.prefs.window_h, i32(820))
 	testing.expect(t, ui.prefs.reduce_motion && ui.prefs.pinned["chat"])
-	testing.expect_value(t, len(ui.prefs.folders), 8)
+	testing.expect_value(t, len(ui.prefs.folders), 11)
+	testing.expect_value(t, ui.prefs.folders[8], "Chats")
+	testing.expect_value(t, ui.prefs.folders[9], "Unread")
+	testing.expect_value(t, ui.prefs.folders[10], "Groups")
+	testing.expect_value(t, ui.chat_folder, "")
 	testing.expect_value(t, ui.prefs.folder_of["chat"], "Retired")
-	testing.expect_value(t, len(ui.prefs.folder_rules), 1)
+	testing.expect_value(t, len(ui.prefs.folder_rules), 4)
 	valid, found := ui.prefs.folder_rules["Valid"]
 	if !testing.expect(t, found) {return}
 	if !testing.expect_value(t, len(valid.rules), 1) {return}

@@ -324,7 +324,14 @@ chat_row_menu :: proc(ui: ^Ui_State) {
 // Folder menus float at the root so the rail's scroll clip cannot cut them off.
 folder_menu :: proc(ui: ^Ui_State) {
 	width: f32 = single_pane() ? fit_w(280) : 210
-	items: f32 = ui.folder_menu_name == "" ? 3 : 2
+	index := -1
+	for name, i in ui.prefs.folders {
+		if name == ui.folder_menu_name {index = i; break}
+	}
+	settings := ui.page == .Settings
+	can_up := settings && index > 0
+	can_down := settings && index >= 0 && index + 1 < len(ui.prefs.folders)
+	items: f32 = ui.folder_menu_name == "" ? 3 : 2 + f32(int(can_up) + int(can_down))
 	height := items * (tap_size() ? 45 : 33) + 7
 	if data := nendo.element(nendo.id("FolderMenu")); data.found {
 		width = max(width, data.rect.width)
@@ -352,22 +359,22 @@ folder_menu :: proc(ui: ^Ui_State) {
 			ctx_item("ChatsMenuLock", ICON_LOCK, tr("Lock now"))
 		} else {
 			ctx_item("FolderMenuEdit", ICON_PENCIL, tr("Edit folder"))
-			ctx_item("FolderMenuDelete", ICON_TRASH, tr("Delete"))
+			if can_up {ctx_item("FolderMenuMoveUp", "\uf077", tr("Move up"))}
+			if can_down {ctx_item("FolderMenuMoveDown", ICON_DOWN, tr("Move down"))}
+			ctx_item("FolderMenuDelete", ICON_TRASH, tr("Delete"), DANGER)
 		}
 	}
 	scrollbar(nendo.id("FolderMenu"), 11)
 }
 
-@(private = "file")
-open_folder_menu :: proc(ui: ^Ui_State, name: string = "", index: int = -1) {
+@(private)
+folder_menu_at :: proc(ui: ^Ui_State, name: string, anchor: nendo.Id) {
+	data := nendo.element(anchor)
+	if !data.found {return}
 	delete(ui.folder_menu_name)
 	ui.folder_menu_name = strings.clone(name)
-	anchor := index < 0 ? nendo.id("ChatsMenuBtn") : nendo.id("FolderMenuBtn", u32(index))
-	if data := nendo.element(anchor); data.found {
-		box := data.rect
-		ui.folder_menu_x = box.x + box.width
-		ui.folder_menu_y = box.y + box.height + 4
-	}
+	ui.folder_menu_x = data.rect.x + data.rect.width
+	ui.folder_menu_y = data.rect.y + data.rect.height + 4
 	ui.folder_menu_open = true
 }
 
@@ -394,8 +401,20 @@ handle_folder_navigation :: proc(ui: ^Ui_State) -> bool {
 					if name != ui.folder_menu_name {continue}
 					if nendo.pointer_over(nendo.id("FolderMenuEdit")) {
 						open_folder_modal(ui, rename = i)
+					} else if ui.page == .Settings &&
+					   i > 0 &&
+					   nendo.pointer_over(nendo.id("FolderMenuMoveUp")) {
+						ui.prefs.folders[i - 1], ui.prefs.folders[i] =
+							ui.prefs.folders[i], ui.prefs.folders[i - 1]
+						save_settings(ui)
+					} else if ui.page == .Settings &&
+					   i + 1 < len(ui.prefs.folders) &&
+					   nendo.pointer_over(nendo.id("FolderMenuMoveDown")) {
+						ui.prefs.folders[i + 1], ui.prefs.folders[i] =
+							ui.prefs.folders[i], ui.prefs.folders[i + 1]
+						save_settings(ui)
 					} else if nendo.pointer_over(nendo.id("FolderMenuDelete")) {
-						confirm_ask(ui, .Delete_Folder, name, name)
+						confirm_ask(ui, .Delete_Folder, name, folder_label(ui, name))
 					}
 					break
 				}
@@ -405,7 +424,7 @@ handle_folder_navigation :: proc(ui: ^Ui_State) -> bool {
 	}
 	if ui.page != .Chats {return false}
 	if clicked("ChatsMenuBtn") {
-		open_folder_menu(ui)
+		folder_menu_at(ui, "", nendo.id("ChatsMenuBtn"))
 		return true
 	}
 	if clicked("ChatGroupNewFolder") {
@@ -427,7 +446,7 @@ handle_folder_navigation :: proc(ui: ^Ui_State) -> bool {
 			name := i < len(ui.prefs.folders) ? ui.prefs.folders[i] : ""
 			// A nested menu button must win over its section header.
 			if i < len(ui.prefs.folders) && nendo.pointer_over(nendo.id("FolderMenuBtn", u32(i))) {
-				open_folder_menu(ui, name, i)
+				folder_menu_at(ui, name, nendo.id("FolderMenuBtn", u32(i)))
 				return true
 			}
 			if nendo.pointer_over(nendo.id("FolderHeader", u32(i))) {
@@ -448,22 +467,81 @@ folder_searchable :: proc(ui: ^Ui_State) -> bool {
 }
 
 @(private)
+folder_editor_reset_members :: proc(ui: ^Ui_State) {
+	for gid in ui.folder_include_changes {delete(gid)}
+	clear(&ui.folder_include_changes)
+	ui.folder_edit_page = .Form
+	ui.folder_edit_reveal = {}
+}
+
+@(private)
+folder_editor_in_settings :: proc(ui: ^Ui_State) -> bool {
+	return ui.page == .Settings && ui.settings_section == .Folders && ui.folder_mode != .Move
+}
+
+@(private = "file")
+folder_editor_scroll_id :: proc(ui: ^Ui_State) -> nendo.Id {
+	return nendo.id(folder_editor_in_settings(ui) ? "SettingsPage" : "FolderEditorBody")
+}
+
+@(private = "file")
+folder_editor_reset_scroll :: proc(ui: ^Ui_State, anchor: string = "") {
+	ui.folder_edit_reveal = {}
+	if anchor != "" {ui.folder_edit_reveal.id = nendo.id(anchor).id}
+	if folder_editor_in_settings(ui) {
+		ui.settings_anchor = ""
+		ui.settings_scroll_pending = anchor == ""
+	}
+	if ui.folder_mode != .Move {
+		if data := nendo.scroll(folder_editor_scroll_id(ui)); data.found {data.position.y = 0}
+	}
+	scroll_residual = {}
+}
+
+@(private)
+folder_editor_resolve_scroll :: proc(ui: ^Ui_State) -> bool {
+	if ui.folder_edit_reveal.id == 0 || !ui.folder_open {return false}
+	owner := folder_editor_scroll_id(ui)
+	if !nendo.scroll(owner).found || !nendo.element(ui.folder_edit_reveal).found {return false}
+	scroll_into_view(owner, ui.folder_edit_reveal)
+	ui.folder_edit_reveal = {}
+	return true
+}
+
+@(private = "file")
+folder_editor_saved_name :: proc(ui: ^Ui_State) -> string {
+	if ui.folder_mode == .Edit &&
+	   ui.folder_rename >= 0 &&
+	   ui.folder_rename < len(ui.prefs.folders) {
+		return ui.prefs.folders[ui.folder_rename]
+	}
+	return ""
+}
+
+@(private = "file")
+folder_editor_reset_draft :: proc(ui: ^Ui_State) {
+	ui.folder_icon = 0
+	ui.folder_sort = .Recent
+	ed_set(ui, &ui.folder_input, "")
+	ed_set(ui, &ui.folder_description, "")
+	ed_set(ui, &ui.folder_include_search, "")
+	ed_set(ui, &ui.folder_color_input, "")
+	folder_editor_reset_members(ui)
+}
+
+@(private)
 open_folder_modal :: proc(ui: ^Ui_State, gid: string = "", rename: int = -1) {
 	delete(ui.folder_gid)
 	ui.folder_gid = strings.clone(gid)
 	ui.folder_rename = rename
-	ui.folder_icon = 0
-	ui.folder_sort = .Recent
 	ui.folder_mode = gid != "" ? .Move : .Create
-	ed_set(ui, &ui.folder_input, "")
 	ed_set(ui, &ui.folder_search, "")
-	ed_set(ui, &ui.folder_color_input, "")
-	folder_rules_load(ui, "")
+	folder_editor_reset_draft(ui)
 	if rename >= 0 && rename < len(ui.prefs.folders) {
 		ui.folder_mode = .Edit
 		name := ui.prefs.folders[rename]
-		ed_set(ui, &ui.folder_input, name)
-		folder_rules_load(ui, name)
+		ed_set(ui, &ui.folder_input, folder_label(ui, name))
+		ed_set(ui, &ui.folder_description, ui.prefs.folder_descriptions[name])
 		ui.folder_icon = clamp(ui.prefs.folder_icons[name], 0, len(FOLDER_ICONS) - 1)
 		ui.folder_sort = ui.prefs.folder_sorts[name]
 		if rgb, ok := ui.prefs.folder_colors[name]; ok {
@@ -473,11 +551,11 @@ open_folder_modal :: proc(ui: ^Ui_State, gid: string = "", rename: int = -1) {
 	if data := nendo.scroll(nendo.id("FolderList")); data.found {
 		data.position.y = 0
 	}
-	if data := nendo.scroll(nendo.id("FolderEditorBody")); data.found {
-		data.position.y = 0
-	}
+	folder_rules_load(ui, folder_editor_saved_name(ui))
+	folder_editor_reset_scroll(ui)
 	ui.folder_menu_open = false
 	ui.folder_open = true
+	kb_focus = ""
 	ui.focus = ui.folder_mode != .Move || folder_searchable(ui) ? .Folder : .Compose
 }
 
@@ -504,7 +582,7 @@ folder_destination :: proc(ui: ^Ui_State, name: string, index: int, active: bool
 			// With rules in play, leaving every folder hands the chat to them.
 			none := len(ui.prefs.folder_rules) > 0 ? tr("Follow folder rules") : tr("Unfiled")
 			nendo.text(
-				name == "" ? none : name,
+				name == "" ? none : folder_label(ui, name),
 				{font = FONT_TITLE, size = 14, color = TEXT, wrap = .None},
 			)
 		}
@@ -524,7 +602,7 @@ folder_action :: proc(id, label: string, primary: bool = false) {
 		align = {x = .Center, y = .Center},
 		color = primary ? (hovered() ? ACCENT_DIM : ACCENT) : (hovered() ? HOVER : ROW_BG),
 		radius = rr(9),
-		border = primary ? {} : nendo.Border{color = FIELD_BORDER, width = bw()},
+		border = kb_focus == id ? kb_ring(primary ? ON_ACCENT : ACCENT) : primary ? {} : nendo.Border{color = FIELD_BORDER, width = bw()},
 	},
 	) {
 		nendo.text(label, {font = FONT_TITLE, size = 13, color = primary ? ON_ACCENT : TEXT_DIM})
@@ -533,203 +611,448 @@ folder_action :: proc(id, label: string, primary: bool = false) {
 }
 
 @(private = "file")
-folder_editor_focus :: proc(ui: ^Ui_State, focus: Focus) {
+folder_editor_focus :: proc(ui: ^Ui_State, focus: Focus, id: string) {
 	ui.focus = focus
-	id := "FolderBox"
-	#partial switch focus {
-	case .FolderColor:
-		id = "FolderColorBox"
-	case .FolderRule:
-		id = fmt.tprintf("FolderRuleBox%d", ui.folder_rules[ui.folder_rule_focus].field_id)
-	}
-	scroll_into_view(nendo.id(single_pane() ? "FolderModal" : "FolderEditorBody"), nendo.id(id))
+	kb_focus = ""
+	scroll_into_view(folder_editor_scroll_id(ui), nendo.id(id))
 }
 
 @(private = "file")
-folder_editor :: proc(ui: ^Ui_State, width: f32) {
+folder_editor_field :: proc(
+	ui: ^Ui_State,
+	id, label, icon: string,
+	field: ^[dynamic]u8,
+	focus: Focus,
+	preview: nendo.Color = {},
+) {
+	focused := ui.focus == focus
+	name := focus == .Folder
+	if nendo.box(nendo.id(id))(
+	{
+		width = nendo.grow(),
+		height = nendo.fixed(name ? 56 : settings_tap_size(40)),
+		padding = name ? nendo.Padding{left = 16, right = 16} : {left = 12, right = 12},
+		gap = name ? 12 : 10,
+		align = {y = .Center},
+		color = ROW_BG,
+		radius = rr(name ? 28 : 9),
+		border = !name || focused ? {color = focused ? ACCENT : FIELD_BORDER, width = bw()} : {},
+	},
+	) {
+		if name {
+			if nendo.box()({width = nendo.fixed(24), align = {x = .Center, y = .Center}}) {
+				folder_icon_draw(ui.folder_icon, 19, preview)
+			}
+		} else if icon != "" {
+			nendo.text(icon, {font = FONT_ICON, size = 13, color = TEXT_LO})
+		}
+		field_text(ui, id, field, label, focused, name ? 16 : 14, TEXT_LO)
+	}
+}
+
+@(private = "file")
+Folder_Include_Row :: struct {
+	chat:     ^Chat_Row_Ui,
+	included: bool,
+}
+
+@(private = "file")
+folder_include_row_id :: proc(gid: string, included: bool) -> nendo.Id {
+	return nendo.id(included ? "FolderIncludeOn" : "FolderIncludeOff", nendo.id(gid).id)
+}
+
+@(private = "file")
+folder_editor_members :: proc(ui: ^Ui_State) -> (int, []Folder_Include_Row) {
+	context.allocator = context.temp_allocator
+	set, _, _ := folder_rules_parse(ui)
+	lookup := folder_editor_lookup(ui, set)
+	name := folder_editor_saved_name(ui)
+	membership := Folder_Membership {
+		name     = name,
+		rules    = set,
+		includes = ui.prefs.folder_includes[name],
+		excludes = ui.prefs.folder_excludes[name],
+		archived = folder_rules_reference(set, .Archived),
+	}
+	picking := ui.folder_edit_page == .Chats
+	query: string
+	if picking {
+		query = strings.to_lower(
+			strings.trim_space(string(ui.folder_include_search[:])),
+			context.temp_allocator,
+		)
+	}
+	// Search already lowercases titles; reuse that text for name rules.
+	if query != "" {lookup.needs_name = false}
+	rows: [dynamic]Folder_Include_Row
+	count := 0
+	for source, part in ([2][]Chat_Row_Ui{ui.chats[:], ui.archived[:]}) {
+		for &chat in source {
+			if !folder_available_chat(&chat, part == 1) {continue}
+			title: string
+			if query != "" {
+				title = strings.to_lower(chat.title, context.temp_allocator)
+				if !strings.contains(title, query) {continue}
+			}
+			included, staged := ui.folder_include_changes[chat.group_id]
+			if !staged {
+				facts := folder_chat_facts(ui, &chat, lookup)
+				if query != "" {facts.title = title}
+				included = folder_member_with_facts(
+					membership,
+					chat.group_id,
+					ui.prefs.folder_of[chat.group_id],
+					facts,
+				)
+			}
+			if included {count += 1}
+			if picking {append(&rows, Folder_Include_Row{chat = &chat, included = included})}
+		}
+	}
+	return count, rows[:]
+}
+
+@(private = "file")
+FOLDER_EDIT_LINKS := #partial [Folder_Edit_Page]string {
+	.Chats      = "FolderIncludeOpen",
+	.Rules      = "FolderAdvancedOpen",
+	.Appearance = "FolderAppearanceOpen",
+}
+
+@(private = "file")
+folder_editor_link :: proc(page: Folder_Edit_Page, icon, title: string, detail: string = "") {
+	id := FOLDER_EDIT_LINKS[page]
+	if nendo.box(nendo.id(id))(
+	{
+		width = nendo.grow(),
+		height = nendo.fit(min = detail != "" ? 72 : 56),
+		padding = {left = 16, right = 16, top = 10, bottom = 10},
+		gap = 12,
+		align = {y = .Center},
+		color = hovered() ? HOVER : ROW_BG,
+		radius = rr(16),
+		border = kb_focus == id ? kb_ring(ACCENT) : {},
+	},
+	) {
+		if nendo.box()({width = nendo.fixed(24), align = {x = .Center, y = .Center}}) {
+			nendo.text(icon, {font = FONT_ICON, size = 19, color = TEXT_DIM})
+		}
+		label := page == .Chats ? nendo.id("FolderIncludeLabel") : nendo.id_local("Label")
+		if nendo.box(label)({width = nendo.grow(), direction = .Column, gap = 2}) {
+			nendo.text(title, {font = FONT_BODY, size = 16, color = TEXT})
+			if detail != "" {
+				nendo.text(detail, {font = FONT_BODY, size = 13, color = TEXT_DIM})
+			}
+		}
+		nendo.text("\U000f0142", {font = FONT_ICON, size = 20, color = TEXT_DIM})
+		if hovered() {cursor_raise(.Pointer)}
+	}
+}
+
+@(private = "file")
+folder_include_picker :: proc(ui: ^Ui_State) {
+	nendo.text(
+		tr(
+			"Chats added here stay, even if they don't match the rules. Uncheck a chat to keep it out.",
+		),
+		{font = FONT_BODY, size = 13, color = TEXT_DIM},
+	)
+	folder_editor_field(
+		ui,
+		"FolderIncludeSearch",
+		tr("Search chats..."),
+		ICON_SEARCH,
+		&ui.folder_include_search,
+		.FolderIncludeSearch,
+	)
+	_, rows := folder_editor_members(ui)
+	if len(rows) == 0 {
+		nendo.text(tr("No chats found"), {font = FONT_BODY, size = 13, color = TEXT_DIM})
+		return
+	}
+	height := settings_tap_size(46)
+	visible := nendo.virtual_rows(nendo.id("FolderIncludeRows"), len(rows), height, gap = 4)
+	for row in rows[visible.first:visible.end] {
+		id := folder_include_row_id(row.chat.group_id, row.included)
+		if nendo.box(id)(
+		{
+			width = nendo.grow(),
+			height = nendo.fixed(height),
+			padding = {left = 10, right = 10},
+			gap = 8,
+			align = {y = .Center},
+			color = row.included ? SELECTED : (hovered() ? HOVER : ROW_BG),
+			radius = rr(8),
+		},
+		) {
+			key := row.chat.avatar_key != "" ? row.chat.avatar_key : row.chat.group_id
+			avatar("FolderIncludeAvatar", id.id, key, row.chat.title, 28)
+			if nendo.box(nendo.id_local("FolderIncludeTitle"))(
+			{width = nendo.grow(), clip = {x = true}},
+			) {
+				nendo.text(
+					row.chat.title,
+					{font = FONT_TITLE, size = 14, color = TEXT, wrap = .None},
+				)
+			}
+			if nendo.box(nendo.id_local("FolderIncludeCheck"))(
+			{
+				width = nendo.fixed(20),
+				height = nendo.fixed(20),
+				align = {x = .Center, y = .Center},
+				color = row.included ? ACCENT : {},
+				border = {color = row.included ? ACCENT : TEXT_DIM, width = bw()},
+				radius = rr(4),
+			},
+			) {
+				if row.included {nendo.text(ICON_CHECK, {font = FONT_ICON, size = 12, color = ON_ACCENT})}
+			}
+			if hovered() {cursor_raise(.Pointer)}
+		}
+	}
+}
+
+@(private = "file")
+folder_editor_form :: proc(ui: ^Ui_State) {
+	if nendo.box()({width = nendo.grow(), direction = .Column, gap = 6}) {
+		if nendo.box()({padding = {left = 16}}) {
+			nendo.text(tr("Folder name"), {font = FONT_BODY, size = 13, color = TEXT_DIM})
+		}
+		rgb, custom, valid := folder_color_draft(ui)
+		folder_editor_field(
+			ui,
+			"FolderBox",
+			tr("e.g. Work"),
+			"",
+			&ui.folder_input,
+			.Folder,
+			custom && valid ? folder_rgb(rgb) : TEXT_DIM,
+		)
+	}
+	if nendo.box()({width = nendo.grow(), direction = .Column, gap = 8}) {
+		count, _ := folder_editor_members(ui)
+		folder_editor_link(
+			.Chats,
+			ICON_COMMENTS,
+			tr("Included chats"),
+			fmt.tprintf(tr(count == 1 ? N_("%d chat") : N_("%d chats")), count),
+		)
+		if nendo.box()({width = nendo.grow(), padding = {left = 16, right = 16}}) {
+			nendo.text(
+				tr("Chats added here stay, even if they don't match the rules."),
+				{font = FONT_BODY, size = 13, line_height = 17, color = TEXT_DIM},
+			)
+		}
+	}
+	folder_quick_rules(ui)
+	if nendo.box()({width = nendo.grow(), direction = .Column, gap = 4}) {
+		folder_editor_link(.Rules, "\U000f056b", tr("Advanced rules"))
+		folder_editor_link(.Appearance, ICON_BRUSH, tr("Appearance and sorting"))
+	}
+}
+
+@(private = "file")
+folder_editor_appearance :: proc(ui: ^Ui_State, width: f32) {
 	rgb, custom, valid := folder_color_draft(ui)
 	preview := custom && valid ? folder_rgb(rgb) : ACCENT
 	columns :=
 		tap_size() ? clamp(int((width - 46 + 8) / 52), 1, 8) : clamp(int((width - 40 + 8) / 50), 4, 8)
 	color_columns := tap_size() ? min(6, columns) : 6
-	if nendo.box(nendo.id("FolderEditorBody"))(
+	nendo.text(tr("Description"), {font = FONT_TITLE, size = 13, color = TEXT_DIM})
+	folder_editor_field(
+		ui,
+		"FolderDescriptionBox",
+		tr("Optional"),
+		"",
+		&ui.folder_description,
+		.FolderDescription,
+	)
+	nendo.text(tr("Sort chats by"), {font = FONT_TITLE, size = 13, color = TEXT_DIM})
+	if nendo.box(nendo.id("FolderSortOptions"))(
+	{width = nendo.grow(), direction = .Column, gap = 2},
+	) {
+		labels := [Folder_Sort]string {
+			.Recent = N_("Most recent activity"),
+			.Name   = N_("Name A to Z"),
+			.Unread = N_("Unread first"),
+		}
+		corner := rr(14).top_left
+		for mode in Folder_Sort {
+			selected := mode == ui.folder_sort
+			top := mode == .Recent ? corner : 0
+			bottom := mode == .Unread ? corner : 0
+			if nendo.box(nendo.id("FolderSort", u32(mode)))(
+			{
+				width = nendo.grow(),
+				height = nendo.fit(min = settings_tap_size(44)),
+				padding = {left = 16, right = 16, top = 8, bottom = 8},
+				gap = 12,
+				align = {y = .Center},
+				color = selected ? SELECTED : hovered() ? HOVER : ROW_BG,
+				radius = {top, top, bottom, bottom},
+			},
+			) {
+				if nendo.box()({width = nendo.grow()}) {
+					nendo.text(tr(labels[mode]), {font = FONT_BODY, size = 15, color = TEXT})
+				}
+				if selected {nendo.text(ICON_CHECK, {font = FONT_ICON, size = 18, color = ACCENT})}
+				if hovered() {cursor_raise(.Pointer)}
+			}
+		}
+	}
+	eyebrow(tr("COLOR"))
+	if nendo.box(nendo.id("FolderColorDefault"))(
 	{
-		direction = .Column,
-		width = nendo.grow(),
-		height = single_pane() ? nendo.fit() : nendo.fixed(max(60, modal_h(620) - 144)),
-		gap = 12,
-		padding = {right = 6, bottom = 4},
-		clip = {y = !single_pane(), scroll = true},
+		height = nendo.fixed(tap_size() ? tap_min() : 32),
+		padding = {left = 10, right = 10},
+		gap = 8,
+		align = {y = .Center},
+		color = !custom ? SELECTED : (hovered() ? HOVER : ROW_BG),
+		border = {color = !custom ? ACCENT : FIELD_BORDER, width = bw()},
+		radius = rr(8),
 	},
 	) {
-		nendo.text(tr("Folder name"), {font = FONT_TITLE, size = 13, color = TEXT_DIM})
-		if nendo.box(nendo.id("FolderBox"))(
-		{
-			width = nendo.grow(),
-			height = nendo.fixed(tap_size() ? tap_min() : 40),
-			padding = {left = 12, right = 12},
-			gap = 10,
-			align = {y = .Center},
-			color = ROW_BG,
-			radius = rr(9),
-			border = {color = ui.focus == .Folder ? ACCENT : FIELD_BORDER, width = bw()},
-		},
-		) {
-			folder_icon_draw(ui.folder_icon, 17, preview)
-			field_text(
-				ui,
-				"FolderBox",
-				&ui.folder_input,
-				tr("Folder name"),
-				ui.focus == .Folder,
-				14,
-				TEXT_LO,
-			)
-		}
-		nendo.text(tr("Sort chats by"), {font = FONT_TITLE, size = 13, color = TEXT_DIM})
-		if nendo.box(nendo.id("FolderSortOptions"))({direction = .Column, gap = 4}) {
-			settings_option(
-				"FolderSort",
-				u32(Folder_Sort.Recent),
-				tr("Most recent activity"),
-				ui.folder_sort == .Recent,
-			)
-			settings_option(
-				"FolderSort",
-				u32(Folder_Sort.Name),
-				tr("Name A to Z"),
-				ui.folder_sort == .Name,
-			)
-			settings_option(
-				"FolderSort",
-				u32(Folder_Sort.Unread),
-				tr("Unread first"),
-				ui.folder_sort == .Unread,
-			)
-		}
-		folder_rules_editor(ui)
-		eyebrow(tr("COLOR"))
-		if nendo.box(nendo.id("FolderColorDefault"))(
-		{
-			height = nendo.fixed(tap_size() ? tap_min() : 32),
-			padding = {left = 10, right = 10},
-			gap = 8,
-			align = {y = .Center},
-			color = !custom ? SELECTED : (hovered() ? HOVER : ROW_BG),
-			border = {color = !custom ? ACCENT : FIELD_BORDER, width = bw()},
-			radius = rr(8),
-		},
-		) {
-			nendo.text(ICON_FOLDER, {font = FONT_ICON, size = 13, color = ACCENT})
-			nendo.text(tr("Default"), {font = FONT_TITLE, size = 13, color = TEXT})
-			if hovered() {cursor_raise(.Pointer)}
-		}
-		for row in 0 ..< (len(FOLDER_COLORS) + color_columns - 1) / color_columns {
-			if nendo.box(nendo.id("FolderColorRow", u32(row)))({width = nendo.grow(), gap = 8}) {
-				for column in 0 ..< color_columns {
-					i := row * color_columns + column
-					if i >= len(FOLDER_COLORS) {break}
-					selected := custom && valid && rgb == FOLDER_COLORS[i]
-					if nendo.box(nendo.id("FolderColor", u32(i)))(
+		nendo.text(ICON_FOLDER, {font = FONT_ICON, size = 13, color = ACCENT})
+		nendo.text(tr("Default"), {font = FONT_TITLE, size = 13, color = TEXT})
+		if hovered() {cursor_raise(.Pointer)}
+	}
+	for row in 0 ..< (len(FOLDER_COLORS) + color_columns - 1) / color_columns {
+		if nendo.box(nendo.id("FolderColorRow", u32(row)))({width = nendo.grow(), gap = 8}) {
+			for column in 0 ..< color_columns {
+				i := row * color_columns + column
+				if i >= len(FOLDER_COLORS) {break}
+				selected := custom && valid && rgb == FOLDER_COLORS[i]
+				if nendo.box(nendo.id("FolderColor", u32(i)))(
+				{
+					width = nendo.fixed(tap_size() ? tap_min() : 34),
+					height = nendo.fixed(tap_size() ? tap_min() : 34),
+					align = {x = .Center, y = .Center},
+					color = selected ? SELECTED : (hovered() ? HOVER : ROW_BG),
+					border = {color = selected ? ACCENT : FIELD_BORDER, width = bw()},
+					radius = rr(8),
+				},
+				) {
+					if nendo.box(nendo.id("FolderColorSwatch", u32(i)))(
 					{
-						width = nendo.fixed(tap_size() ? tap_min() : 34),
-						height = nendo.fixed(tap_size() ? tap_min() : 34),
+						width = nendo.fixed(20),
+						height = nendo.fixed(20),
+						color = folder_rgb(FOLDER_COLORS[i]),
+						radius = rr(10),
+					},
+					) {}
+					if hovered() {
+						tooltip(tr(FOLDER_COLOR_NAMES[i]))
+						cursor_raise(.Pointer)
+					}
+				}
+			}
+		}
+	}
+	nendo.text(tr("Custom color"), {font = FONT_TITLE, size = 13, color = TEXT_DIM})
+	if nendo.box(nendo.id("FolderColorBox"))(
+	{
+		width = nendo.grow(),
+		height = nendo.fixed(tap_size() ? tap_min() : 36),
+		padding = {left = 12, right = 12},
+		align = {y = .Center},
+		color = ROW_BG,
+		radius = rr(9),
+		border = {color = ui.focus == .FolderColor ? ACCENT : FIELD_BORDER, width = bw()},
+	},
+	) {
+		field_text(
+			ui,
+			"FolderColorBox",
+			&ui.folder_color_input,
+			"#RRGGBB",
+			ui.focus == .FolderColor,
+			13,
+			TEXT_LO,
+		)
+	}
+	eyebrow(tr("ICON"))
+	if nendo.box(nendo.id("FolderIconGrid"))(
+	{direction = .Column, width = nendo.grow(), gap = 8},
+	) {
+		for row in 0 ..< (len(FOLDER_ICONS) + columns - 1) / columns {
+			if nendo.box(nendo.id("FolderIconRow", u32(row)))({width = nendo.grow(), gap = 8}) {
+				for column in 0 ..< columns {
+					i := row * columns + column
+					if i >= len(FOLDER_ICONS) {
+						if nendo.box(nendo.id("FolderIconGap", u32(i)))({width = nendo.grow()}) {}
+						continue
+					}
+					selected := ui.folder_icon == i
+					if nendo.box(nendo.id("FolderIcon", u32(i)))(
+					{
+						width = nendo.grow(),
+						height = nendo.fixed(tap_size() ? tap_min() : 42),
 						align = {x = .Center, y = .Center},
 						color = selected ? SELECTED : (hovered() ? HOVER : ROW_BG),
 						border = {color = selected ? ACCENT : FIELD_BORDER, width = bw()},
-						radius = rr(8),
+						radius = rr(9),
 					},
 					) {
-						if nendo.box(nendo.id("FolderColorSwatch", u32(i)))(
-						{
-							width = nendo.fixed(20),
-							height = nendo.fixed(20),
-							color = folder_rgb(FOLDER_COLORS[i]),
-							radius = rr(10),
-						},
-						) {}
+						folder_icon_draw(i, 20, preview)
 						if hovered() {
-							tooltip(tr(FOLDER_COLOR_NAMES[i]))
+							tooltip(tr(FOLDER_ICON_NAMES[i]))
 							cursor_raise(.Pointer)
 						}
 					}
 				}
 			}
 		}
-		nendo.text(tr("Custom color"), {font = FONT_TITLE, size = 13, color = TEXT_DIM})
-		if nendo.box(nendo.id("FolderColorBox"))(
-		{
-			width = nendo.grow(),
-			height = nendo.fixed(tap_size() ? tap_min() : 36),
-			padding = {left = 12, right = 12},
-			align = {y = .Center},
-			color = ROW_BG,
-			radius = rr(9),
-			border = {color = ui.focus == .FolderColor ? ACCENT : FIELD_BORDER, width = bw()},
-		},
-		) {
-			field_text(
-				ui,
-				"FolderColorBox",
-				&ui.folder_color_input,
-				"#RRGGBB",
-				ui.focus == .FolderColor,
-				13,
-				TEXT_LO,
-			)
-		}
-		eyebrow(tr("ICON"))
-		if nendo.box(nendo.id("FolderIconGrid"))(
-		{direction = .Column, width = nendo.grow(), gap = 8},
-		) {
-			for row in 0 ..< (len(FOLDER_ICONS) + columns - 1) / columns {
-				if nendo.box(nendo.id("FolderIconRow", u32(row)))(
-				{width = nendo.grow(), gap = 8},
-				) {
-					for column in 0 ..< columns {
-						i := row * columns + column
-						if i >= len(FOLDER_ICONS) {
-							if nendo.box(nendo.id("FolderIconGap", u32(i)))(
-							{width = nendo.grow()},
-							) {}
-							continue
-						}
-						selected := ui.folder_icon == i
-						if nendo.box(nendo.id("FolderIcon", u32(i)))(
-						{
-							width = nendo.grow(),
-							height = nendo.fixed(tap_size() ? tap_min() : 42),
-							align = {x = .Center, y = .Center},
-							color = selected ? SELECTED : (hovered() ? HOVER : ROW_BG),
-							border = {color = selected ? ACCENT : FIELD_BORDER, width = bw()},
-							radius = rr(9),
-						},
-						) {
-							folder_icon_draw(i, 20, preview)
-							if hovered() {
-								tooltip(tr(FOLDER_ICON_NAMES[i]))
-								cursor_raise(.Pointer)
-							}
-						}
-					}
-				}
-			}
+	}
+}
+
+@(private)
+folder_settings_editor :: proc(ui: ^Ui_State, width: f32, viewport: f32 = 0) {
+	scrolling := viewport > 0
+	body := nendo.id("FolderEditorBody")
+	if nendo.box(body)(
+	{
+		direction = .Column,
+		width = nendo.grow(),
+		height = nendo.fit(max = viewport),
+		gap = ui.folder_edit_page == .Form ? 16 : 12,
+		padding = {right = scrolling ? 8 : 0, bottom = 4},
+		clip = {y = scrolling, scroll = scrolling},
+	},
+	) {
+		switch ui.folder_edit_page {
+		case .Form:
+			folder_editor_form(ui)
+		case .Chats:
+			folder_include_picker(ui)
+		case .Rules:
+			folder_rules_editor(ui)
+		case .Appearance:
+			folder_editor_appearance(ui, width)
 		}
 	}
-	if !single_pane() {scrollbar(nendo.id("FolderEditorBody"), 14)}
+	if scrolling {scrollbar(body, 14)}
+}
+
+@(private)
+folder_settings_can_save :: proc(ui: ^Ui_State) -> bool {
+	return ui.folder_edit_page != .Form || strings.trim_space(string(ui.folder_input[:])) != ""
 }
 
 // A destination picker and a separate, compact folder editor share one shell.
 folder_modal :: proc(ui: ^Ui_State) {
+	inset :: 20
+	gap :: 16
 	moving := ui.folder_mode == .Move
 	width := modal_w(nendo.id("FolderModal"), moving ? 440 : 480)
+	height := modal_h(720)
+	header_height := settings_tap_size(40)
 	if nendo.box(nendo.id("FolderModal"))(
 	{
 		direction = .Column,
 		width = nendo.fixed(width),
-		height = nendo.fit(max = modal_h(720)),
-		padding = nendo.pad(20),
-		gap = 16,
+		height = nendo.fit(max = height),
+		padding = nendo.pad(inset),
+		gap = gap,
 		floating = {
 			attach_to = .Root,
 			z = 13,
@@ -737,18 +1060,34 @@ folder_modal :: proc(ui: ^Ui_State) {
 			attach = {element = .Center_Center, parent = .Center_Center},
 		},
 		color = CARD,
-		clip = {y = true, scroll = true},
+		clip = {y = moving, scroll = moving},
 		radius = rr(16),
 		border = {color = CARD_BORDER, width = bw()},
 	},
 	) {
 		if nendo.box(nendo.id("FolderHead"))(
-		{width = nendo.grow(), gap = 12, align = {y = .Center}},
+		{
+			width = nendo.grow(),
+			height = moving ? nendo.fit() : nendo.fixed(header_height),
+			gap = 12,
+			align = {y = .Center},
+		},
 		) {
 			if nendo.box(nendo.id("FolderTitle"))({width = nendo.grow()}) {
-				title :=
-					moving ? tr("Move to folder") : (ui.folder_mode == .Edit ? tr("Edit folder") : tr("New folder"))
-				nendo.text(title, {font = FONT_TITLE, size = 20, color = TEXT})
+				title := tr("Move to folder")
+				if !moving {
+					switch ui.folder_edit_page {
+					case .Form:
+						title = ui.folder_mode == .Edit ? tr("Edit folder") : tr("New folder")
+					case .Chats:
+						title = tr("Included chats")
+					case .Rules:
+						title = tr("Advanced rules")
+					case .Appearance:
+						title = tr("Appearance and sorting")
+					}
+				}
+				nendo.text(title, {font = FONT_TITLE, size = 20, color = TEXT, wrap = .Words})
 			}
 			if nendo.box(nendo.id("FolderClose"))(
 			{
@@ -758,9 +1097,11 @@ folder_modal :: proc(ui: ^Ui_State) {
 				align = {x = .Center, y = .Center},
 				color = hovered() ? HOVER : {},
 				radius = rr(7),
+				border = kb_focus == "FolderClose" ? kb_ring(ACCENT) : {},
 			},
 			) {
-				nendo.text(ICON_CLOSE, {font = FONT_ICON, size = 12, color = TEXT_DIM})
+				icon := !moving && ui.folder_edit_page != .Form ? "\U000f004d" : ICON_CLOSE
+				nendo.text(icon, {font = FONT_ICON, size = moving ? 12 : 16, color = TEXT_DIM})
 				if hovered() {cursor_raise(.Pointer)}
 			}
 		}
@@ -796,15 +1137,19 @@ folder_modal :: proc(ui: ^Ui_State) {
 			}
 			query :=
 				folder_searchable(ui) ? strings.to_lower(strings.trim_space(string(ui.folder_search[:])), context.temp_allocator) : ""
-			current := ui.prefs.folder_of[ui.folder_gid]
-			has_current := false
+			current, placed := ui.prefs.folder_of[ui.folder_gid]
+			following_rules := ui.folder_gid != "" && !placed
 			destinations := make([]int, len(ui.prefs.folders), context.temp_allocator)
 			matches := 0
 			for name, i in ui.prefs.folders {
-				has_current = has_current || (ui.folder_gid != "" && name == current)
+				if following_rules {
+					includes := ui.prefs.folder_includes[name]
+					excludes := ui.prefs.folder_excludes[name]
+					following_rules = !includes[ui.folder_gid] && !excludes[ui.folder_gid]
+				}
 				if query != "" &&
 				   !strings.contains(
-						   strings.to_lower(name, context.temp_allocator),
+						   strings.to_lower(folder_label(ui, name), context.temp_allocator),
 						   query,
 					   ) {continue}
 				destinations[matches] = i
@@ -838,9 +1183,11 @@ folder_modal :: proc(ui: ^Ui_State) {
 			}
 			scrollbar(nendo.id("FolderList"), 14)
 			// Keep Unfiled reachable even while searching or scrolling a long list.
-			folder_destination(ui, "", len(ui.prefs.folders), ui.folder_gid != "" && !has_current)
+			folder_destination(ui, "", len(ui.prefs.folders), following_rules)
 		} else {
-			folder_editor(ui, width)
+			actions_height := tap_size() ? tap_min() : 36
+			viewport := max(1, height - 2 * (inset + gap) - header_height - actions_height)
+			folder_settings_editor(ui, width - 2 * inset - 8, viewport)
 		}
 		if nendo.box(nendo.id("FolderActions"))({width = nendo.grow(), gap = 10}) {
 			if moving {
@@ -851,13 +1198,13 @@ folder_modal :: proc(ui: ^Ui_State) {
 			if !moving {
 				folder_action(
 					"FolderSave",
-					ui.folder_mode == .Edit ? tr("Save") : tr("Create folder"),
+					ui.folder_edit_page != .Form ? tr("Done") : (ui.folder_mode == .Edit ? tr("Save") : tr("Create folder")),
 					true,
 				)
 			}
 		}
 	}
-	scrollbar(nendo.id("FolderModal"), 14)
+	if moving {scrollbar(nendo.id("FolderModal"), 14)}
 }
 
 // Open the row menu at the pointer, clamped like the message one
@@ -960,25 +1307,235 @@ mark_chat_read :: proc(ui: ^Ui_State, client: ^marmot.Client, index: int) {
 
 @(private = "file")
 close_folder_modal :: proc(ui: ^Ui_State) {
-	// Keep the mode and field contents intact while the modal animates away.
+	if folder_editor_in_settings(ui) {folder_editor_reset_scroll(ui)}
+	folder_editor_reset_members(ui)
 	ui.folder_open = false
 	ui.focus = .Compose
+	ui.ed_target = nil
+	kb_focus = ""
+	touch_field = {}
+}
+
+@(private = "file")
+folder_editor_open_page :: proc(
+	ui: ^Ui_State,
+	page: Folder_Edit_Page,
+	focus: Focus,
+	anchor: string = "",
+) {
+	if ui.folder_edit_page == .Form && page != .Form {drop_empty_folder_keyword(ui)}
+	ui.folder_edit_page = page
+	ui.focus = focus
+	ui.ed_target = nil
+	kb_focus = ""
+	touch_field = {}
+	folder_editor_reset_scroll(ui, anchor)
+}
+
+@(private = "file")
+folder_editor_keys :: proc(ui: ^Ui_State) -> Control_Key {
+	if tab_step() == 0 {
+		return(
+			ui.focus == .Compose && kb_focus != "" && (rl.IsKeyPressed(.SPACE) || rl.IsKeyPressed(.ENTER)) ? .Pressed : .None \
+		)
+	}
+	order: [FOLDER_RULES_CAP + 16]string
+	order[0] = "FolderClose"
+	n := 1
+	inline_editor := folder_editor_in_settings(ui)
+	can_save := folder_settings_can_save(ui)
+	if inline_editor && can_save {
+		order[n] = "FolderSave"
+		n += 1
+	}
+	first_rule := n
+	rule_indices: [FOLDER_RULES_CAP]int
+	rule_count := 0
+	switch ui.folder_edit_page {
+	case .Form:
+		if ui.focus == .Folder {kb_focus = "FolderBox"}
+		if ui.focus == .FolderRule {
+			kb_focus = "FolderQuickKeyword"
+			drop_empty_folder_keyword(ui)
+		}
+		n += copy(order[n:], []string{"FolderBox", FOLDER_EDIT_LINKS[.Chats]})
+		n += folder_quick_keys(ui, order[n:])
+		order[n], order[n + 1] = FOLDER_EDIT_LINKS[.Rules], FOLDER_EDIT_LINKS[.Appearance]
+		n += 2
+	case .Chats:
+		order[n] = "FolderIncludeSearch"
+		n += 1
+		if ui.focus == .FolderIncludeSearch {kb_focus = "FolderIncludeSearch"}
+	case .Rules:
+		for draft, index in ui.folder_rules {
+			if !folder_rule_typed(draft.kind) {continue}
+			id := folder_rule_box_id(draft.field_id)
+			if ui.focus == .FolderRule && ui.folder_rule_focus == index {kb_focus = id}
+			order[n] = id
+			n += 1
+			rule_indices[rule_count] = index
+			rule_count += 1
+		}
+		if len(ui.folder_rules) < FOLDER_RULES_CAP {
+			order[n], order[n + 1] = "FolderRuleAdd", "FolderGroupAdd"
+			n += 2
+		}
+	case .Appearance:
+		order[n], order[n + 1] = "FolderDescriptionBox", "FolderColorBox"
+		n += 2
+		if ui.focus == .FolderDescription {kb_focus = "FolderDescriptionBox"}
+		if ui.focus == .FolderColor {kb_focus = "FolderColorBox"}
+	}
+	if !inline_editor {
+		order[n] = "FolderCancel"
+		n += 1
+		if can_save {
+			order[n] = "FolderSave"
+			n += 1
+		}
+	}
+	control_keys(order[:n])
+	ui.focus = .Compose
+	touch_field = {}
+	if kb_focus == "FolderQuickKeyword" {
+		if focus_folder_quick_keyword(ui) {
+			folder_editor_focus(ui, .FolderRule, "FolderQuickKeyword")
+			return .Moved
+		}
+		control_keys(order[:n])
+	}
+	switch kb_focus {
+	case "FolderBox":
+		folder_editor_focus(ui, .Folder, kb_focus)
+	case "FolderIncludeSearch":
+		folder_editor_focus(ui, .FolderIncludeSearch, kb_focus)
+	case "FolderDescriptionBox":
+		folder_editor_focus(ui, .FolderDescription, kb_focus)
+	case "FolderColorBox":
+		folder_editor_focus(ui, .FolderColor, kb_focus)
+	case "FolderClose", "FolderSave", "FolderCancel":
+	case:
+		for id, index in order[first_rule:first_rule + rule_count] {
+			if kb_focus != id {continue}
+			ui.folder_rule_focus = rule_indices[index]
+			folder_editor_focus(ui, .FolderRule, id)
+			kb_focus = ""
+			return .Moved
+		}
+		id := folder_quick_key_id(kb_focus)
+		if id.id == 0 {id = nendo.id(kb_focus)}
+		scroll_into_view(folder_editor_scroll_id(ui), id)
+	}
+	return .Moved
+}
+
+@(private = "file")
+folder_editor_action :: proc(id: string, key: Control_Key) -> bool {
+	return clicked(id) || (key == .Pressed && kb_focus == id)
+}
+
+@(private = "file")
+handle_folder_include_picker :: proc(ui: ^Ui_State) {
+	if ui.focus == .FolderIncludeSearch {edit_text(ui, &ui.folder_include_search)}
+	if field_mouse(ui, &ui.folder_include_search, "FolderIncludeSearch", 14) {
+		ui.focus = .FolderIncludeSearch
+		return
+	}
+	if !mouse_released() {return}
+	for source, part in ([2][]Chat_Row_Ui{ui.chats[:], ui.archived[:]}) {
+		for &chat in source {
+			if !folder_available_chat(&chat, part == 1) {continue}
+			selected := nendo.pointer_over(folder_include_row_id(chat.group_id, true))
+			if !selected &&
+			   !nendo.pointer_over(folder_include_row_id(chat.group_id, false)) {continue}
+			if edit, exists := &ui.folder_include_changes[chat.group_id]; exists {
+				edit^ = !selected
+			} else {
+				ui.folder_include_changes[strings.clone(chat.group_id)] = !selected
+			}
+			return
+		}
+	}
+}
+
+@(private = "file")
+handle_folder_appearance :: proc(ui: ^Ui_State) {
+	#partial switch ui.focus {
+	case .FolderDescription:
+		edit_text(ui, &ui.folder_description)
+	case .FolderColor:
+		edit_text(ui, &ui.folder_color_input)
+	}
+	if field_mouse(ui, &ui.folder_description, "FolderDescriptionBox", 14) {
+		ui.focus = .FolderDescription
+		return
+	}
+	if field_mouse(ui, &ui.folder_color_input, "FolderColorBox", 13) {
+		ui.focus = .FolderColor
+		return
+	}
+	if !mouse_released() {return}
+	if nendo.pointer_over(nendo.id("FolderColorDefault")) {
+		ed_set(ui, &ui.folder_color_input, "")
+		return
+	}
+	for mode in Folder_Sort {
+		if nendo.pointer_over(nendo.id("FolderSort", u32(mode))) {
+			ui.folder_sort = mode
+			return
+		}
+	}
+	for color, i in FOLDER_COLORS {
+		if nendo.pointer_over(nendo.id("FolderColor", u32(i))) {
+			ed_set(ui, &ui.folder_color_input, fmt.tprintf("#%06X", color))
+			return
+		}
+	}
+	for _, i in FOLDER_ICONS {
+		if nendo.pointer_over(nendo.id("FolderIcon", u32(i))) {
+			ui.folder_icon = i
+			return
+		}
+	}
 }
 
 // The outer modal dispatcher consumes every click, including dismissal.
 handle_folder_modal :: proc(ui: ^Ui_State, client: ^marmot.Client) {
-	if handle_folder_rule_menu(ui) {
+	if ui.folder_edit_page == .Rules && handle_folder_rule_menu(ui) {
 		return
 	}
-	if clicked("FolderClose") ||
-	   (mouse_released() && !nendo.pointer_over(nendo.id("FolderModal"))) {
+	if !folder_editor_in_settings(ui) &&
+	   mouse_released() &&
+	   !nendo.pointer_over(nendo.id("FolderModal")) {
 		close_folder_modal(ui)
 		return
 	}
-	if rl.IsKeyPressed(.ESCAPE) || clicked("FolderCancel") {
+	if mouse_pressed() ||
+	   (rl.TouchActive() && mouse_released()) ||
+	   rl.IsMouseButtonPressed(.MIDDLE) {
+		kb_focus = ""
+	}
+	key := ui.folder_mode == .Move ? Control_Key.None : folder_editor_keys(ui)
+	if key == .Moved {return}
+	back := folder_editor_action("FolderClose", key)
+	cancel := rl.IsKeyPressed(.ESCAPE) || folder_editor_action("FolderCancel", key)
+	save := folder_editor_action("FolderSave", key)
+	if ui.folder_edit_page != .Form && (back || cancel || save) {
+		link := FOLDER_EDIT_LINKS[ui.folder_edit_page]
+		folder_editor_open_page(ui, .Form, .Compose, link)
+		kb_focus = link
+		return
+	}
+	if back {
+		close_folder_modal(ui)
+		return
+	}
+	if cancel {
 		if ui.folder_mode == .Create && ui.folder_gid != "" {
+			folder_editor_reset_draft(ui)
+			folder_rules_load(ui, "")
 			ui.folder_mode = .Move
-			ui.focus = folder_searchable(ui) ? .Folder : .Compose
+			folder_editor_open_page(ui, .Form, folder_searchable(ui) ? .Folder : .Compose)
 		} else {
 			close_folder_modal(ui)
 		}
@@ -995,7 +1552,7 @@ handle_folder_modal :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		}
 		if clicked("FolderNew") {
 			ui.folder_mode = .Create
-			ui.focus = .Folder
+			folder_editor_open_page(ui, .Form, .Folder)
 			return
 		}
 		if mouse_released() {
@@ -1012,93 +1569,94 @@ handle_folder_modal :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		return
 	}
 
-	#partial switch ui.focus {
-	case .FolderColor:
-		edit_text(ui, &ui.folder_color_input)
-	case .FolderRule:
-		if ui.folder_rule_focus < len(ui.folder_rules) {
-			edit_text(ui, &ui.folder_rules[ui.folder_rule_focus].input)
-		}
-	case:
-		edit_text(ui, &ui.folder_input)
+	if ui.focus == .FolderRule && ui.folder_rule_focus < len(ui.folder_rules) {
+		edit_text(ui, &ui.folder_rules[ui.folder_rule_focus].input)
 	}
-	if field_mouse(ui, &ui.folder_color_input, "FolderColorBox") {
-		ui.focus = .FolderColor
+	switch ui.folder_edit_page {
+	case .Chats:
+		handle_folder_include_picker(ui)
 		return
+	case .Rules:
+		handle_folder_rules(ui, key)
+		return
+	case .Appearance:
+		handle_folder_appearance(ui)
+		return
+	case .Form:
+		if ui.focus == .Folder {edit_text(ui, &ui.folder_input)}
 	}
-	if field_mouse(ui, &ui.folder_input, "FolderBox", 14) {
+	if field_mouse(ui, &ui.folder_input, "FolderBox", 16) {
+		drop_empty_folder_keyword(ui)
 		ui.focus = .Folder
 		return
 	}
-	if handle_folder_rules(ui) {
+	if handle_folder_quick_rules(ui, key) {return}
+	for page in Folder_Edit_Page {
+		if page == .Form || !folder_editor_action(FOLDER_EDIT_LINKS[page], key) {continue}
+		focus := Focus.Compose
+		if page == .Chats {
+			ed_set(ui, &ui.folder_include_search, "")
+			focus = .FolderIncludeSearch
+		} else if page == .Appearance {
+			focus = .FolderDescription
+		}
+		folder_editor_open_page(ui, page, focus)
 		return
 	}
-	if rl.IsKeyPressed(.TAB) {
-		folder_editor_focus(ui, ui.focus == .FolderColor ? .Folder : .FolderColor)
-	}
-	if clicked("FolderColorDefault") {
-		ed_set(ui, &ui.folder_color_input, "")
-		return
-	}
-	if mouse_released() {
-		for mode in Folder_Sort {
-			if nendo.pointer_over(nendo.id("FolderSort", u32(mode))) {
-				ui.folder_sort = mode
-				return
-			}
-		}
-		for color, i in FOLDER_COLORS {
-			if nendo.pointer_over(nendo.id("FolderColor", u32(i))) {
-				ed_set(ui, &ui.folder_color_input, fmt.tprintf("#%06X", color))
-				return
-			}
-		}
-		for _, i in FOLDER_ICONS {
-			if nendo.pointer_over(nendo.id("FolderIcon", u32(i))) {
-				ui.folder_icon = i
-				return
-			}
-		}
-	}
-	if clicked("FolderSave") || rl.IsKeyPressed(.ENTER) {
+	if save || (ui.focus == .Folder && rl.IsKeyPressed(.ENTER)) {
 		name := strings.trim_space(string(ui.folder_input[:]))
 		if name == "" {
 			toast(ui, tr("Enter a folder name."))
-			folder_editor_focus(ui, .Folder)
+			folder_editor_focus(ui, .Folder, "FolderBox")
 			return
+		}
+		old := folder_editor_saved_name(ui)
+		if ui.folder_mode == .Edit {
+			if old == "" {return}
+			if name == folder_label(ui, old) {name = old}
 		}
 		for folder, i in ui.prefs.folders {
 			if folder == name && (ui.folder_mode != .Edit || i != ui.folder_rename) {
 				toast(ui, tr("Folder names must be unique. Choose a different name."))
+				folder_editor_focus(ui, .Folder, "FolderBox")
 				return
 			}
 		}
 		rgb, custom, valid := folder_color_draft(ui)
 		if !valid {
 			toast(ui, tr("Enter a color as #RRGGBB."))
-			folder_editor_focus(ui, .FolderColor)
+			folder_editor_open_page(ui, .Appearance, .FolderColor, "FolderColorBox")
 			return
 		}
 		rules, bad, why := folder_rules_parse(ui)
 		if bad >= 0 {
 			toast(ui, why)
 			ui.folder_rule_focus = bad
-			folder_editor_focus(ui, .FolderRule)
+			folder_editor_open_page(
+				ui,
+				.Rules,
+				.FolderRule,
+				folder_rule_box_id(ui.folder_rules[bad].field_id),
+			)
 			return
 		}
 		folder_index := ui.folder_rename
 		if ui.folder_mode == .Edit {
-			if ui.folder_rename < 0 || ui.folder_rename >= len(ui.prefs.folders) {
-				folder_rules_free(rules)
-				return
-			}
-			old := ui.prefs.folders[ui.folder_rename]
 			if old != name {
+				renamed := strings.clone(name)
+				if ui.chat_folder == old {ui.chat_folder = renamed}
 				for gid, folder in ui.prefs.folder_of {
 					if folder == old {
-						ui.prefs.folder_of[gid] = strings.clone(name)
+						folder_place(ui, gid, name)
 					}
 				}
+				if kind, is_default := folder_default_kind(ui.prefs, old); is_default {
+					delete(ui.prefs.folder_defaults[kind])
+					ui.prefs.folder_defaults[kind] = strings.clone(name)
+				}
+				folder_rename_chat_sets(&ui.prefs.folder_includes, old, name)
+				folder_rename_chat_sets(&ui.prefs.folder_excludes, old, name)
+				folder_store_description(&ui.prefs, old, "")
 				if collapsed, ok := ui.prefs.collapsed_folders[old]; ok {
 					ui.prefs.collapsed_folders[strings.clone(name)] = collapsed
 				}
@@ -1107,8 +1665,7 @@ handle_folder_modal :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				delete_key(&ui.prefs.folder_colors, old)
 				delete_key(&ui.prefs.folder_sorts, old)
 				folder_rules_drop(ui, old)
-				ui.prefs.folders[ui.folder_rename] = strings.clone(name)
-				if ui.chat_folder == old {ui.chat_folder = ui.prefs.folders[ui.folder_rename]}
+				ui.prefs.folders[ui.folder_rename] = renamed
 			}
 		} else {
 			folder_index = len(ui.prefs.folders)
@@ -1130,6 +1687,15 @@ handle_folder_modal :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			delete_key(&ui.prefs.folder_colors, name)
 		}
 		folder_rules_store(ui, name, rules)
+		folder_store_description(
+			&ui.prefs,
+			name,
+			strings.trim_space(string(ui.folder_description[:])),
+		)
+		for gid, included in ui.folder_include_changes {
+			folder_set_member(&ui.prefs.folder_includes, name, gid, included)
+			folder_set_member(&ui.prefs.folder_excludes, name, gid, !included)
+		}
 		if ui.folder_mode == .Create && ui.folder_gid != "" {
 			assign_folder(ui, name)
 			return
@@ -1137,6 +1703,59 @@ handle_folder_modal :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		save_settings(ui)
 		close_folder_modal(ui)
 	}
+}
+
+@(private = "file")
+folder_store_description :: proc(prefs: ^Prefs, name, value: string) {
+	if current, found := &prefs.folder_descriptions[name]; found {
+		if current^ == value {return}
+		if value == "" {
+			key, previous := delete_key(&prefs.folder_descriptions, name)
+			delete(previous)
+			delete(key)
+		} else {
+			delete(current^)
+			current^ = strings.clone(value)
+		}
+	} else if value != "" {
+		prefs.folder_descriptions[strings.clone(name)] = strings.clone(value)
+	}
+}
+
+@(private = "file")
+folder_set_member :: proc(sets: ^map[string]map[string]bool, name, gid: string, enabled: bool) {
+	if name not_in sets^ {
+		if !enabled {return}
+		sets[strings.clone(name)] = nil
+	}
+	flags, _ := &sets[name]
+	if enabled {
+		if value, found := &flags[gid]; found {
+			value^ = true
+		} else {
+			flags[strings.clone(gid)] = true
+		}
+	} else {
+		key, _ := delete_key(flags, gid)
+		delete(key)
+		if len(flags^) == 0 {folder_drop_chat_set(sets, name)}
+	}
+}
+
+@(private = "file")
+folder_rename_chat_sets :: proc(sets: ^map[string]map[string]bool, old, name: string) {
+	if old not_in sets^ {return}
+	key, flags := delete_key(sets, old)
+	delete(key)
+	sets[strings.clone(name)] = flags
+}
+
+@(private = "file")
+folder_drop_chat_set :: proc(sets: ^map[string]map[string]bool, name: string) {
+	key, flags := delete_key(sets, name)
+	for gid in flags {delete(gid)}
+	delete(flags)
+	delete(key)
 }
 
 // Remove only organization metadata; the chats themselves are untouched.
@@ -1151,8 +1770,15 @@ delete_folder :: proc(ui: ^Ui_State, index: int) {
 		}
 	}
 	for gid in orphans {
-		delete_key(&ui.prefs.folder_of, gid)
+		folder_unplace(ui, gid)
 	}
+	if kind, is_default := folder_default_kind(ui.prefs, name); is_default {
+		delete(ui.prefs.folder_defaults[kind])
+		ui.prefs.folder_defaults[kind] = ""
+	}
+	folder_store_description(&ui.prefs, name, "")
+	folder_drop_chat_set(&ui.prefs.folder_includes, name)
+	folder_drop_chat_set(&ui.prefs.folder_excludes, name)
 	delete_key(&ui.prefs.collapsed_folders, name)
 	delete_key(&ui.prefs.folder_icons, name)
 	delete_key(&ui.prefs.folder_colors, name)
@@ -1162,6 +1788,7 @@ delete_folder :: proc(ui: ^Ui_State, index: int) {
 	if ui.folder_rename == index {
 		ui.folder_rename = -1
 		clear(&ui.folder_input)
+		clear(&ui.folder_description)
 		clear(&ui.folder_color_input)
 	} else if ui.folder_rename > index {
 		ui.folder_rename -= 1
@@ -1173,10 +1800,16 @@ delete_folder :: proc(ui: ^Ui_State, index: int) {
 @(private = "file")
 assign_folder :: proc(ui: ^Ui_State, name: string) {
 	if ui.folder_gid == "" {return}
-	if len(name) == 0 {
-		folder_unplace(ui, ui.folder_gid)
+	gid := ui.folder_gid
+	if name == "" {
+		folder_unplace(ui, gid)
+		for folder in ui.prefs.folders {
+			folder_set_member(&ui.prefs.folder_includes, folder, gid, false)
+			folder_set_member(&ui.prefs.folder_excludes, folder, gid, false)
+		}
 	} else {
-		folder_place(ui, ui.folder_gid, name)
+		folder_set_member(&ui.prefs.folder_excludes, name, gid, false)
+		folder_place(ui, gid, name)
 	}
 	save_settings(ui)
 	close_folder_modal(ui)

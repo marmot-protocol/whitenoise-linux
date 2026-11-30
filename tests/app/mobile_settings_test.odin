@@ -51,7 +51,7 @@ mobile_settings_viewport :: proc(t: ^testing.T) {
 		for target in ([]struct {
 				section: Settings_Section,
 				id:      string,
-			}{{.Advanced, "TgRestore"}, {.Language, "DateFmtCol"}, {.Chats, "QuickReset"}, {.Chats, "SettingsFolderNew"}, {.Language, "SttModel"}, {.Language, "TtsPreview0"}, {.Connection, "AddInboxBtn"}, {.Connection, "GitClientChoices"}, {.Account, "SettingsCopyNpub"}, {.Account, "KpRefresh"}, {.Account, "VaultPwBtn"}, {.Appearance, "ThemeEditBtn"}, {.Notifications, "NotifyTest"}, {.Privacy, "ImportBtn"}, {.Connection, "MapBrowserChoices"}, {.Advanced, "AuditRefresh"}, {.Advanced, "TgDevMode"}, {.Help, "AboutCredits"}, {.Help, "SupportChat"}, {.Agents, "AgentDocs"}, {.Debug, "DebugSnapshotGroup"}, {.KP, "KpMineRefresh"}}) {
+			}{{.Advanced, "TgRestore"}, {.Language, "DateFmtCol"}, {.Chats, "QuickReset"}, {.Folders, "SettingsFolderNew"}, {.Language, "SttModel"}, {.Language, "TtsPreview0"}, {.Connection, "AddInboxBtn"}, {.Connection, "GitClientChoices"}, {.Account, "SettingsCopyNpub"}, {.Account, "KpRefresh"}, {.Account, "VaultPwBtn"}, {.Appearance, "ThemeEditBtn"}, {.Notifications, "NotifyTest"}, {.Privacy, "ImportBtn"}, {.Connection, "MapBrowserChoices"}, {.Advanced, "AuditRefresh"}, {.Advanced, "TgDevMode"}, {.Help, "AboutCredits"}, {.Help, "SupportChat"}, {.Agents, "AgentDocs"}, {.Debug, "DebugSnapshotGroup"}, {.KP, "KpMineRefresh"}}) {
 			ui.prefs.dev_mode = target.section == .Debug || target.section == .KP
 			settings_open(&ui, nil, target.section)
 			for _ in 0 ..< 3 {settings_test_frame(&ui)}
@@ -71,7 +71,11 @@ mobile_settings_viewport :: proc(t: ^testing.T) {
 					target.id,
 				)
 			}
-			mobile_settings_reveal(t, &ui, "SettingsPage", id)
+			if target.section == .Folders {
+				mobile_settings_inside(t, id, viewport)
+			} else {
+				mobile_settings_reveal(t, &ui, "SettingsPage", id)
+			}
 		}
 
 		ui.prefs.dev_mode = false

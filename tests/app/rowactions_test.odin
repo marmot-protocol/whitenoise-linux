@@ -252,8 +252,8 @@ folder_delete_confirmation :: proc(t: ^testing.T) {
 	ui: Ui_State
 	append(&ui.prefs.folders, "Work", "Family")
 	append(&ui.chats, Chat_Row_Ui{group_id = "work-chat"}, Chat_Row_Ui{group_id = "family-chat"})
-	ui.prefs.folder_of["work-chat"] = "Work"
-	ui.prefs.folder_of["family-chat"] = "Family"
+	folder_place(&ui, "work-chat", "Work")
+	folder_place(&ui, "family-chat", "Family")
 	ui.prefs.collapsed_folders["Work"] = true
 	ui.prefs.folder_icons["Work"] = 2
 	ui.prefs.folder_colors["Work"] = 0x123456
@@ -261,6 +261,8 @@ folder_delete_confirmation :: proc(t: ^testing.T) {
 	defer {
 		delete(ui.prefs.folders)
 		delete(ui.chats)
+		folder_unplace(&ui, "work-chat")
+		folder_unplace(&ui, "family-chat")
 		delete(ui.prefs.folder_of)
 		delete(ui.prefs.collapsed_folders)
 		delete(ui.prefs.folder_icons)
