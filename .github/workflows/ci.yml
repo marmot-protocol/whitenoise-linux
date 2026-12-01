@@ -119,7 +119,11 @@ jobs:
         timeout-minutes: 60
         env:
           CARGO_BUILD_JOBS: ${{ github.event_name == 'pull_request' && '6' || '2' }}
-        run: scripts/build.sh test
+        run: |
+          if [[ $WN_STAGING == 1 ]]; then
+            export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8
+          fi
+          scripts/build.sh test
 
       - name: Name AppImage
         shell: bash
