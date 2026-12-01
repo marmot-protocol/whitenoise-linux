@@ -91,14 +91,16 @@ prepare_odin() {
   local root="$OUT/odin-root" entry name
   rm -rf "$root"
   mkdir -p "$root/vendor"
-  cp -a "$ODIN_REAL/core" "$root/core"
+  cp -a --no-preserve=ownership "$ODIN_REAL/core" "$root/core"
+  chmod -R u+w "$root/core"
   ln -s "$ODIN_REAL/base" "$root/base"
   ln -s "$ODIN_REAL/shared" "$root/shared"
   for entry in "$ODIN_REAL/vendor/"*; do
     name="${entry##*/}"
     case "$name" in
     stb | cgltf)
-      cp -a "$entry" "$root/vendor/$name"
+      cp -a --no-preserve=ownership "$entry" "$root/vendor/$name"
+      chmod -R u+w "$root/vendor/$name"
       rm -rf "$root/vendor/$name/lib"
       mkdir -p "$root/vendor/$name/lib"
       ;;
