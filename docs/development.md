@@ -88,7 +88,7 @@ To build against a different Marmot revision, edit `mdk-commit` in `DEPS_PIN`; t
 
 The build applies the patches listed in `scripts/build.sh`.
 
-- **Welcome joins.** The [MDK backport](https://github.com/marmot-protocol/mdk/pull/3896) lets invitees join even when a current member's original KeyPackage has expired. Remove `mdk-welcome-leaf-lifetime.patch` when the pin includes the fix.
+- **Device groups.** MDK turns on linked devices automatically in eligible chats and names blocking accounts only to active admins. Linux keeps local epoch events so open chat settings refresh after activation. MDK's [Welcome fix](https://github.com/marmot-protocol/mdk/pull/3896) lets invitees join even when a current member's original KeyPackage has expired.
 - **Upstream now carries the old patches.** NIP-46 C sessions, Windows portability, OpenBSD sandbox support, SOCKS5 routing, and Markdown timestamps come from upstream MDK.
 - **Deployments are explicit.** The app supplies White Noise's deployment services when creating the Marmot client; every C constructor requires a deployment.
 - **History uses MDK's replay.** History catch-up uses MDK's ordered replay and account-owned recovery. Partial epoch advances reassess retained unreadable messages after local replay settles, carrying recovery forward without reopening the account. The `retry-convergence` dev command retries convergence for the selected group.

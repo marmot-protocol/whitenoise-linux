@@ -236,13 +236,12 @@ MDK_PATCHES=(
   "$HERE/patches/mdk-message-authority.patch"
   "$HERE/patches/mdk-thread-media-retention.patch"
   "$HERE/patches/mdk-solo-group-reset.patch"
-  "$HERE/patches/mdk-activation-blockers.patch"
   "$HERE/patches/mdk-timeline-quotes.patch"
   "$HERE/patches/mdk-thread-send-context.patch"
   "$HERE/patches/mdk-legacy-thread-polls.patch"
   "$HERE/patches/mdk-default-indexer.patch"
   "$HERE/patches/mdk-folder-chat-facts.patch"
-  "$HERE/patches/mdk-welcome-leaf-lifetime.patch"
+  "$HERE/patches/mdk-native-epoch-events.patch"
 )
 
 if [ ! -d "$MDK" ]; then

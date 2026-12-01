@@ -933,17 +933,7 @@ devices_chat_activation :: proc(t: ^testing.T) {
 		strings.contains(device_test_frame(&ui), "This chat doesn't support linked devices."),
 	)
 	testing.expect(t, !nendo.element(nendo.id("EnableAccountDevices")).found)
-	components := [?]u16{0x8001, 0x800d}
-	mls := marmot.Group_Mls_State_Head {
-		required_app_components     = raw_data(components[:]),
-		required_app_components_len = 2,
-	}
-	read.eligibility = activation_component_required(mls) ? .ALREADY_ENABLED : .NOT_ADMIN
-	if !testing.expect_value(
-		t,
-		read.eligibility,
-		marmot.Account_Devices_Activation.ALREADY_ENABLED,
-	) {return}
+	read.eligibility = .ALREADY_ENABLED
 	a.reread_refusal = true
 	activation_apply_read(&ui, &read)
 	testing.expect(
@@ -951,8 +941,6 @@ devices_chat_activation :: proc(t: ^testing.T) {
 		strings.contains(device_test_frame(&ui), "Linked devices are turned on for this chat."),
 	)
 	testing.expect(t, !nendo.element(nendo.id("EnableAccountDevices")).found)
-	mls.required_app_components_len = 1
-	testing.expect(t, !activation_component_required(mls))
 	read.eligibility = .ELIGIBLE
 	activation_apply_read(&ui, &read)
 	testing.expect_value(t, a.notice, "")
@@ -1084,17 +1072,17 @@ devices_chat_activation :: proc(t: ^testing.T) {
 	ui.nicknames["be821f72"] = "Morgan"
 	defer delete(ui.nicknames)
 	blockers := [?]marmot.Account_Devices_Blocker {
-		{"9842bc97", .MEMBERS_NEED_UPDATE},
-		{"be821f72", .DEVICES_NEED_REPLACEMENT},
+		{"9842bc97", .NEEDS_UPDATE},
+		{"be821f72", .NEEDS_REPLACEMENT},
 		{"account-a", .DEVICE_LIMIT_EXCEEDED},
 	}
-	report := marmot.Account_Devices_Report {
-		eligibility  = .MEMBERS_NEED_UPDATE,
-		blockers     = raw_data(blockers[:]),
-		blockers_len = len(blockers),
+	report := marmot.Account_Devices_Readiness {
+		activation            = .MEMBERS_NEED_UPDATE,
+		blocking_accounts     = raw_data(blockers[:]),
+		blocking_accounts_len = len(blockers),
 	}
 	a.dirty = false
-	read.eligibility, read.report = report.eligibility, &report
+	read.eligibility, read.report = report.activation, &report
 	activation_apply_read(&ui, &read)
 	defer a.report = nil // The test report lives on the stack, not in marmot-c.
 	text = device_test_frame(&ui)

@@ -1566,6 +1566,11 @@ Linked_Device_List :: struct {
 	len:   uint,
 }
 
+Closed_Chat_List :: struct {
+	items: rawptr, // Only the count is used.
+	len:   uint,
+}
+
 Chat_History_Import_State :: struct {
 	tag:  enum i32 {
 		RECEIVING,
@@ -1750,19 +1755,29 @@ Account_Devices_Activation :: enum i32 {
 	DEVICE_LIMIT_EXCEEDED,
 }
 
-Account_Devices_Blocker :: struct {
-	member_id_hex: cstring,
-	reason:        Account_Devices_Activation,
+Account_Devices_Block :: enum i32 {
+	NEEDS_UPDATE,
+	NEEDS_REPLACEMENT,
+	DEVICE_LIMIT_EXCEEDED,
 }
 
-Account_Devices_Report :: struct {
-	eligibility:  Account_Devices_Activation,
-	blockers:     [^]Account_Devices_Blocker,
-	blockers_len: uint,
+Account_Devices_Blocker :: struct {
+	account_id_hex: cstring,
+	block:          Account_Devices_Block,
+}
+
+Account_Devices_Readiness :: struct {
+	activation:            Account_Devices_Activation,
+	has_own_account:       bool,
+	own_account:           Account_Devices_Block,
+	blocking_accounts:     [^]Account_Devices_Blocker,
+	blocking_accounts_len: uint,
 }
 
 #assert(size_of(Account_Devices_Blocker) == 16)
-#assert(size_of(Account_Devices_Report) == 24)
+#assert(offset_of(Account_Devices_Readiness, blocking_accounts) == 16)
+#assert(size_of(Account_Devices_Readiness) == 32)
+#assert(offset_of(Closed_Chat_List, len) == 8)
 
 Group_Change_Not_Delivered :: struct {
 	group_id_hex, commit_id_hex, queued_intent_id_hex, intent_kind, reason: cstring,
@@ -1919,7 +1934,8 @@ foreign lib {
 	update_linked_device_settings :: proc(client: ^Client, account_ref, slot_id_hex: cstring, has_add_to_all_chats, add_to_all_chats, has_bring_history, bring_history, has_keep_while_inactive, keep_while_inactive: u8) -> Status ---
 	remove_linked_device :: proc(client: ^Client, account_ref, slot_id_hex: cstring) -> Status ---
 	removed_device_leftover_chats :: proc(client: ^Client, account_ref: cstring, out: ^u32) -> Status ---
-	chats_closed_to_linked_devices :: proc(client: ^Client, account_ref: cstring, out: ^u32) -> Status ---
+	chats_closed_to_linked_devices :: proc(client: ^Client, account_ref: cstring, out: ^^Closed_Chat_List) -> Status ---
+	chat_closed_to_linked_devices_list_free :: proc(list: ^Closed_Chat_List) ---
 	rotate_key_package :: proc(client: ^Client, account_ref: cstring, out: ^u64) -> Status ---
 	key_package_refresh_overdue :: proc(client: ^Client, account_ref: cstring, out: ^bool) -> Status ---
 	unrecognized_sign_ins :: proc(client: ^Client, account_ref: cstring, out: ^^Unrecognized_Sign_In_List) -> Status ---
@@ -1934,9 +1950,8 @@ foreign lib {
 	chat_history_imports :: proc(client: ^Client, account_ref: cstring, out: ^^Chat_History_Import_List) -> Status ---
 	chat_history_import_list_free :: proc(list: ^Chat_History_Import_List) ---
 
-	account_devices_activation :: proc(client: ^Client, account_ref, group_id_hex: cstring, out: ^Account_Devices_Activation) -> Status ---
-	account_devices_report :: proc(client: ^Client, account_ref, group_id_hex: cstring, out: ^^Account_Devices_Report) -> Status ---
-	account_devices_report_free :: proc(ptr: ^Account_Devices_Report) ---
+	account_devices_activation :: proc(client: ^Client, account_ref, group_id_hex: cstring, out: ^^Account_Devices_Readiness) -> Status ---
+	account_devices_readiness_free :: proc(ptr: ^Account_Devices_Readiness) ---
 	enable_account_devices :: proc(client: ^Client, account_ref, group_id_hex: cstring, out: ^^Group_Mutation_Result) -> Status ---
 	group_mutation_result_free :: proc(ptr: ^Group_Mutation_Result) ---
 	acknowledge_group_commit_undelivered :: proc(client: ^Client, account_ref, group_id_hex: cstring, out: ^bool) -> Status ---
