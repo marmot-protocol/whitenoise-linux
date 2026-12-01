@@ -321,7 +321,7 @@ The script uses the native or Flatpak KeePassXC CLI and prompts for the database
 
 The [nightly CI run](https://github.com/marmot-protocol/whitenoise-linux/actions/workflows/ci.yml)
 is scheduled for 03:17 UTC and builds the mirrored `develop` commit. It can also run
-on manual dispatch from the default branch. Download
+on manual dispatch from `develop`. Download
 `whitenoise-staging-<full-sha>` from a successful run's artifacts. It contains
 the x86-64 AppImage, x86-64 Flatpak, signed ARM64 Android APK, and
 `provenance.json` with the exact MDK RC version and commit. Linux uses the
@@ -329,15 +329,15 @@ staging desktop ID `dev.ipf.whitenoise.staging`. The Android staging app ID is
 `dev.ipf.whitenoise.linux.staging`. These builds keep their data separate
 from production. Nightly artifacts do not go to GitHub Releases or the stores.
 
-Keep `master` as the default branch on both forges. Before enabling
-nightlies, create `develop` from canonical `master`, merge a reviewed pin to
-a published MDK RC into `develop`, and mirror it to GitHub. The current
-snapshot pin is not an RC. The nightly refuses pins that do not match an
-immutable `marmotc` RC and its upstream RC record. MDK expires superseded RCs
-after 30 days. Merge a new RC pin before the old release expires.
+Keep `master` as the ngit default and `develop` as the GitHub default.
+GitHub schedules nightlies from `develop`, but production builds and
+publication still require `master`. Protect both branches explicitly so
+changing the default cannot move the protection. The nightly requires an
+immutable `marmotc` RC and its upstream RC record. MDK expires superseded
+RCs after 30 days. Merge a new RC pin before the old release expires.
 
-Configure `wn-staging-signing` for `master`. Do not require reviewer
-approval for this environment, so scheduled runs can sign the APK.
+Allow `develop` in `wn-boat-build`. Restrict `wn-staging-signing` to
+`develop` without reviewer approval so scheduled runs can sign the APK.
 Set `WN_STAGING_ANDROID_KEYSTORE_BASE64` to a base64-encoded staging-only
 PKCS#12 keystore with the alias `whitenoise-staging`. Set
 `WN_STAGING_ANDROID_STOREPASS` to the password shared by the keystore and
