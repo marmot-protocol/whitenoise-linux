@@ -215,6 +215,8 @@ jobs:
           bash scripts/staging-flatpak.sh "$WN_FLATPAK_BUNDLE" "$WN_SOURCE_SHA"
       - name: Build unsigned Android APK
         if: matrix.target == 'android'
+        env:
+          CARGO_BUILD_JOBS: '2'
         run: |
           export ANDROID_HOME="$RUNNER_TEMP/android-sdk"
           export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 WN_ANDROID_BUILD_SCOPED=1
