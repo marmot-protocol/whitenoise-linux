@@ -222,6 +222,7 @@ jobs:
         run: |
           export ANDROID_HOME="$RUNNER_TEMP/android-sdk"
           export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 WN_ANDROID_BUILD_SCOPED=1
+          export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8
           bash scripts/android-sdk.sh
           bash scripts/android-build.sh android-arm64
           mkdir -p nightly-output

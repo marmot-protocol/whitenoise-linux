@@ -71,9 +71,16 @@ case "${1:-}" in
     ) &
     guard=$!
     trap 'kill "$guard" 2>/dev/null || true; wait "$guard" 2>/dev/null || true' EXIT
+    result=0
     podman exec "${args[@]}" --env CI=true --env GITHUB_WORKSPACE=/work \
       "$name" bash -c 'export PATH="/opt/odin:$PATH"; exec bash --noprofile --norc -eo pipefail "$1"' \
-      -- "${2:?Expected the workflow script path}"
+      -- "${2:?Expected the workflow script path}" || result=$?
+    if ((result != 0)); then
+      podman exec "$name" bash -c 'cd /sys/fs/cgroup; for f in memory.max memory.peak memory.events; do
+        if [[ -r $f ]]; then printf "%s:\n" "$f"; cat "$f"; fi
+      done' >&2 || true
+    fi
+    exit "$result"
     ;;
   stop)
     podman rm --force --ignore "$name"
