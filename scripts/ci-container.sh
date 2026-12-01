@@ -3,8 +3,6 @@
 set -euo pipefail
 
 name="wn-ci-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}-${GITHUB_JOB:?}"
-reserve=$((8 * 1024 * 1024))
-available_kib() { awk '/^MemAvailable:/ {print $2}' /proc/meminfo; }
 case "${1:-}" in
   start)
     kind="${2:?Expected native, cross, or flatpak}"
@@ -15,13 +13,7 @@ case "${1:-}" in
     fi
     quota=$(($(getconf _NPROCESSORS_ONLN) * 80000))
     if ((quota > 640000)); then quota=640000; fi
-    memory=$((($(available_kib) - reserve - 512 * 1024) * 1024))
-    if ((memory <= 0)); then
-      echo 'Cannot keep an 8 GiB RAM reserve on this runner.' >&2
-      exit 1
-    fi
-    swap=$(awk '/^SwapFree:/ {printf "%.0f\n", $2 * 1024}' /proc/meminfo)
-    limits=(--cpu-period 100000 --cpu-quota "$quota" --memory "${memory}b" --memory-swap "$((memory + swap))b")
+    limits=(--cpu-period 100000 --cpu-quota "$quota")
     case "$kind" in
       native | cross)
         definition="packaging/ci/Containerfile"
@@ -60,17 +52,6 @@ case "${1:-}" in
     for var in "${ci_job_vars[@]}"; do
       if [[ -v $var ]]; then args+=(--env "$var"); fi
     done
-    if (($(available_kib) < reserve)); then
-      echo 'Cannot keep an 8 GiB RAM reserve on this runner.' >&2
-      exit 1
-    fi
-    (
-      while (($(available_kib) >= reserve)); do sleep 1; done
-      echo 'Stopping the build to preserve 8 GiB of available RAM.' >&2
-      podman kill "$name"
-    ) &
-    guard=$!
-    trap 'kill "$guard" 2>/dev/null || true; wait "$guard" 2>/dev/null || true' EXIT
     result=0
     podman exec "${args[@]}" --env CI=true --env GITHUB_WORKSPACE=/work \
       "$name" bash -c 'export PATH="/opt/odin:$PATH"; exec bash --noprofile --norc -eo pipefail "$1"' \
