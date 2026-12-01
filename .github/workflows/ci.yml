@@ -112,18 +112,12 @@ jobs:
       - name: Start Ubuntu build environment
         id: start
         shell: bash
-        run: bash scripts/ci-boat.sh start native
+        run: bash scripts/ci-boat.sh start native xlarge
 
       # Fail a hung test before the job deadline.
       - name: Build and test
         timeout-minutes: 60
-        env:
-          CARGO_BUILD_JOBS: ${{ github.event_name == 'pull_request' && '6' || '2' }}
-        run: |
-          if [[ $WN_STAGING == 1 ]]; then
-            export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8
-          fi
-          scripts/build.sh test
+        run: scripts/build.sh test
 
       - name: Name AppImage
         shell: bash
@@ -213,7 +207,7 @@ jobs:
       - name: Start build environment
         id: start
         shell: bash
-        run: bash scripts/ci-boat.sh start '${{ matrix.target == 'android' && 'native' || 'flatpak' }}'
+        run: bash scripts/ci-boat.sh start '${{ matrix.target == 'android' && 'native' || 'flatpak' }}' xlarge
       - name: Build and smoke Flatpak
         if: matrix.target == 'flatpak'
         run: |
@@ -221,12 +215,9 @@ jobs:
           bash scripts/staging-flatpak.sh "$WN_FLATPAK_BUNDLE" "$WN_SOURCE_SHA"
       - name: Build unsigned Android APK
         if: matrix.target == 'android'
-        env:
-          CARGO_BUILD_JOBS: '2'
         run: |
           export ANDROID_HOME="$RUNNER_TEMP/android-sdk"
           export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 WN_ANDROID_BUILD_SCOPED=1
-          export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8
           bash scripts/android-sdk.sh
           bash scripts/android-build.sh android-arm64
           mkdir -p nightly-output
