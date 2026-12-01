@@ -11,9 +11,6 @@ case "${1:-}" in
       sudo apt-get update
       sudo apt-get install -y --no-install-recommends podman catatonit uidmap slirp4netns fuse-overlayfs
     fi
-    quota=$(($(getconf _NPROCESSORS_ONLN) * 80000))
-    if ((quota > 640000)); then quota=640000; fi
-    limits=(--cpu-period 100000 --cpu-quota "$quota")
     case "$kind" in
       native | cross)
         definition="packaging/ci/Containerfile"
@@ -22,7 +19,7 @@ case "${1:-}" in
         image="localhost/wn-ci-$kind:$key"
         if [ "$kind" = cross ]; then image="localhost/whitenoise-cross:$key"; fi
         if ! podman image exists "$image"; then
-          podman build --layers "${limits[@]}" -f "$definition" -t "$image" "$(dirname "$definition")"
+          podman build --layers -f "$definition" -t "$image" "$(dirname "$definition")"
         fi
         if [ "$kind" = native ]; then
           args+=(--cap-drop=DAC_OVERRIDE --cap-drop=DAC_READ_SEARCH)
@@ -38,7 +35,7 @@ case "${1:-}" in
         ;;
     esac
 
-    podman run --detach --name "$name" --init "${limits[@]}" \
+    podman run --detach --name "$name" --init \
       -v "$GITHUB_WORKSPACE:/work" -v "$RUNNER_TEMP:$RUNNER_TEMP" \
       --workdir /work --entrypoint sleep "${args[@]}" "$image" infinity
     ;;
