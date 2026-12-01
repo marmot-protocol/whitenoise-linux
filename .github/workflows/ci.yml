@@ -117,6 +117,8 @@ jobs:
       # Fail a hung test before the job deadline.
       - name: Build and test
         timeout-minutes: 60
+        env:
+          CARGO_BUILD_JOBS: ${{ github.event_name == 'pull_request' && '6' || '2' }}
         run: scripts/build.sh test
 
       - name: Name AppImage
