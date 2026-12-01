@@ -315,7 +315,9 @@ handle_login :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		hrp, key, ok := bech32_decode(string(ui.login_input[:]))
 		if !ok || hrp != "nsec" || len(key) != 32 {
 			ui.login_error = strings.clone(
-				tr("That key isn't an nsec. Double-check it and try again."),
+				tr(
+					ok && hrp == "ncryptsec" ? N_("That key is encrypted (ncryptsec), but this form accepts an nsec. Use the encrypted export with its password and a tool that supports NIP-49.") : N_("That key isn't an nsec. Double-check it and try again."),
+				),
 			)
 			return
 		}

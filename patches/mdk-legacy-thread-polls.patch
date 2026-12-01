@@ -1,49 +1,8 @@
---- a/crates/storage-sqlite/src/app/timeline/threads.rs
-+++ b/crates/storage-sqlite/src/app/timeline/threads.rs
-@@ -5,10 +5,10 @@
- //! by walking its stored parents, and the answer improves as late parents
- //! arrive without any reprojection.
- 
--use super::TimelineThreadRef;
-+use super::{TimelineThreadRef, tag_value};
- use crate::SqliteResultExt;
- use crate::base::connection::CachedSql;
--use cgka_traits::app_event::MARMOT_APP_EVENT_KIND_CHAT;
-+use cgka_traits::app_event::{EVENT_REF_TAG, MARMOT_APP_EVENT_KIND_CHAT};
- use cgka_traits::storage::StorageResult;
- use cgka_traits::{
-     MARMOT_APP_EVENT_KIND_AGENT_ITEM, MARMOT_APP_EVENT_KIND_POLL, NIP22_COMMENT_KIND,
-@@ -82,9 +82,9 @@
-     parent: &'a str,
- }
- 
--/// What a row's own fields say about its thread: a thread message always has
--/// a parent; a chat, sticker or poll joins a thread only by naming its root
--/// with `E`, and answers its reply target or else that root. An agent item
-+/// A thread message always has a parent. A chat or sticker joins a thread
-+/// only by naming its root with `E`. Polls can inherit the root from their
-+/// `e` parent, like older White Noise Linux polls without `E`. An agent item
- /// joins with `E` too, and answers the parent its `e` names or else the root
- /// (marmot-agents D-121); its reply target is a turn's starting message.
- fn own_thread<'a>(
-@@ -98,7 +98,13 @@
-             named_root,
-             parent: thread_message_parent(kind, tags)?,
-         }),
--        MARMOT_APP_EVENT_KIND_CHAT | MARMOT_APP_EVENT_KIND_POLL => {
-+        MARMOT_APP_EVENT_KIND_POLL => Some(OwnThread {
-+            named_root,
-+            parent: tag_value(tags, EVENT_REF_TAG)
-+                .filter(|parent| !parent.is_empty())
-+                .or(named_root)?,
-+        }),
-+        MARMOT_APP_EVENT_KIND_CHAT => {
-             let root = named_root?;
-             Some(OwnThread {
-                 named_root,
+diff --git a/crates/storage-sqlite/src/app/timeline/tests.rs b/crates/storage-sqlite/src/app/timeline/tests.rs
+index bbba209c..db1fcc45 100644
 --- a/crates/storage-sqlite/src/app/timeline/tests.rs
 +++ b/crates/storage-sqlite/src/app/timeline/tests.rs
-@@ -199,6 +199,44 @@
+@@ -199,6 +199,44 @@ fn poll(id: &str, sender: &str, at: u64) -> StoredAppEvent {
      }
  }
  
@@ -88,3 +47,48 @@
  fn poll_response(
      id: &str,
      sender: &str,
+diff --git a/crates/storage-sqlite/src/app/timeline/threads.rs b/crates/storage-sqlite/src/app/timeline/threads.rs
+index c925a176..4c67a270 100644
+--- a/crates/storage-sqlite/src/app/timeline/threads.rs
++++ b/crates/storage-sqlite/src/app/timeline/threads.rs
+@@ -5,10 +5,10 @@
+ //! by walking its stored parents, and the answer improves as late parents
+ //! arrive without any reprojection.
+ 
+-use super::TimelineThreadRef;
++use super::{TimelineThreadRef, tag_value};
+ use crate::SqliteResultExt;
+ use crate::base::connection::{CachedSql, canonical_group_id_hex};
+-use cgka_traits::app_event::MARMOT_APP_EVENT_KIND_CHAT;
++use cgka_traits::app_event::{EVENT_REF_TAG, MARMOT_APP_EVENT_KIND_CHAT};
+ use cgka_traits::storage::StorageResult;
+ use cgka_traits::{
+     MARMOT_APP_EVENT_KIND_AGENT_ITEM, MARMOT_APP_EVENT_KIND_POLL, NIP22_COMMENT_KIND,
+@@ -82,9 +82,9 @@ struct OwnThread<'a> {
+     parent: &'a str,
+ }
+ 
+-/// What a row's own fields say about its thread: a thread message always has
+-/// a parent; a chat, sticker or poll joins a thread only by naming its root
+-/// with `E`, and answers its reply target or else that root. An agent item
++/// A thread message always has a parent. A chat or sticker joins a thread
++/// only by naming its root with `E`. Polls can inherit the root from their
++/// `e` parent, like older White Noise Linux polls without `E`. An agent item
+ /// joins with `E` too, and answers the parent its `e` names or else the root
+ /// (marmot-agents D-121); its reply target is a turn's starting message.
+ fn own_thread<'a>(
+@@ -98,7 +98,13 @@ fn own_thread<'a>(
+             named_root,
+             parent: thread_message_parent(kind, tags)?,
+         }),
+-        MARMOT_APP_EVENT_KIND_CHAT | MARMOT_APP_EVENT_KIND_POLL => {
++        MARMOT_APP_EVENT_KIND_POLL => Some(OwnThread {
++            named_root,
++            parent: tag_value(tags, EVENT_REF_TAG)
++                .filter(|parent| !parent.is_empty())
++                .or(named_root)?,
++        }),
++        MARMOT_APP_EVENT_KIND_CHAT => {
+             let root = named_root?;
+             Some(OwnThread {
+                 named_root,

@@ -83,7 +83,12 @@ device_worker :: proc(t: ^thread.Thread) {
 		case .Started_Fresh:
 			status = marmot.started_fresh(client, account, &view.started_fresh)
 		case .Closed_Chats:
-			status = marmot.chats_closed_to_linked_devices(client, account, &view.closed_chats)
+			closed: ^marmot.Closed_Chat_List
+			status = marmot.chats_closed_to_linked_devices(client, account, &closed)
+			if closed != nil {
+				view.closed_chats = u32(closed.len)
+				marmot.chat_closed_to_linked_devices_list_free(closed)
+			}
 		case .Leftover_Chats:
 			status = marmot.removed_device_leftover_chats(client, account, &view.leftover_chats)
 		case .Sign_Ins:

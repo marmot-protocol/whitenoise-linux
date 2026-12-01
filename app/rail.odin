@@ -230,6 +230,7 @@ rail_content :: proc(ui: ^Ui_State, page: Page) {
 			}
 		}
 
+		compact_empty_contacts := page == .Contacts && single_pane() && len(ui.contacts) == 0
 		if page == .Contacts && logged_in && !rail_narrow(ui) {
 			empty := contacts_empty(len(ui.contacts), len(contact_rows), len(ui.sidebar_filter))
 			if empty != .None {
@@ -243,7 +244,7 @@ rail_content :: proc(ui: ^Ui_State, page: Page) {
 					micro_button("ContactsClearSearch", tr("Clear search"))
 				}
 			}
-			if empty == .No_Contacts {
+			if empty == .No_Contacts && !compact_empty_contacts {
 				nendo.text(
 					tr(
 						"Add someone from their profile or paste their npub above. You can also import a contacts CSV or JSON export.",
@@ -255,17 +256,19 @@ rail_content :: proc(ui: ^Ui_State, page: Page) {
 			if contact_query_hex(ui) != "" {
 				login_big_button("ContactsAddNpub", tr("Add contact"), true, .Enabled)
 			}
-			if nendo.box(nendo.id("ContactList"))(
-			{
-				width = nendo.grow(),
-				height = nendo.grow(min = single_pane() ? CONTACT_ROW_H : 0),
-				direction = .Column,
-				clip = {y = true, scroll = true},
-			},
-			) {
-				contact_rail_rows(ui, contact_rows)
+			if !compact_empty_contacts {
+				if nendo.box(nendo.id("ContactList"))(
+				{
+					width = nendo.grow(),
+					height = nendo.grow(min = single_pane() ? CONTACT_ROW_H : 0),
+					direction = .Column,
+					clip = {y = true, scroll = true},
+				},
+				) {
+					contact_rail_rows(ui, contact_rows)
+				}
+				scrollbar(nendo.id("ContactList"))
 			}
-			scrollbar(nendo.id("ContactList"))
 			if len(ui.contacts) > 0 {
 				micro_button("ContactsManage", tr("Manage contacts"))
 				if ui.contact_tools_open {
@@ -279,6 +282,8 @@ rail_content :: proc(ui: ^Ui_State, page: Page) {
 				}
 			}
 		}
+
+		if compact_empty_contacts {contact_action_note(empty = true)}
 
 		if page == .Chats && logged_in && !rail_narrow(ui) {
 			if !ui.add_account_open {devices_banner(ui)}

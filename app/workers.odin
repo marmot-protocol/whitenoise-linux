@@ -147,7 +147,11 @@ queue_live_event :: proc(live: ^Live, event: ^marmot.Runtime_Event) -> bool {
 		parts = {.Unlinked}
 	case .Chat_History_Imports_Changed:
 		parts = {.History}
-	case .Account_Error, .History_Notices_Changed, .Recovery_Status_Changed:
+	case .Account_Error,
+	     .History_Notices_Changed,
+	     .Recovery_Status_Changed,
+	     .Invite_Delivery_Changed,
+	     .Relay_Health_Changed:
 		return false
 	}
 	if parts != {} {

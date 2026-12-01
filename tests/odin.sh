@@ -52,6 +52,19 @@ OpenBSD)
   ;;
 Linux)
   LINK_ARGS=('-extra-linker-flags:-Wl,--exclude-libs=libmarmot_c.a')
+  # LLD links the test executable in about 1.2 s where GNU ld takes 11.0 s.
+  # Odin splits ODIN_CLANG_PATH into a command and its arguments, so ask that
+  # Clang unquoted. A caller's -linker flag, or a value with quotes that the
+  # probe cannot split, keeps the default linker. Globbing is off, so a
+  # wildcard in the value is passed to Clang exactly as Odin passes it.
+  clang=${ODIN_CLANG_PATH:-clang}
+  case " $* " in *-linker[:=]*) clang='' ;; esac
+  # A quote or a carriage return is not split here the way Odin splits it.
+  case $clang in *'"'* | *$'\r'*) clang='' ;; esac
+  lld=''
+  # shellcheck disable=SC2086
+  [ -n "$clang" ] && lld="$(set -f; $clang -print-prog-name=ld.lld 2>/dev/null || true)"
+  if [ -x "$lld" ]; then LINK_ARGS=(-linker:lld "${LINK_ARGS[@]}"); fi
   if [ "${CI:-}" = true ]; then
     # A crashed Odin test can leave a mutex locked in the test runner.
     TEST_COMMAND=(timeout --verbose --kill-after=5s 2m)
@@ -59,15 +72,78 @@ Linux)
   ;;
 esac
 
+# Every isolated test gets a fresh process; WN_BUILD_JOBS of them run at once.
+# Background jobs ignore SIGINT, so an interrupt must reach their tests. A
+# live job's test gets TERM, then KILL after a grace period, and every job is
+# reaped before the logs go. Only PIDs the shell still lists as running are
+# signalled, so a finished job's reused PID is never hit.
+halt() {
+  local pid deadline=$((SECONDS + 10))
+  trap '' INT TERM HUP
+  while [ -n "$(jobs -rp)" ] && [ "$SECONDS" -lt "$deadline" ]; do
+    for pid in $(jobs -rp); do pkill -TERM -P "$pid" 2>/dev/null || true; done
+    sleep 0.2
+  done
+  for pid in $(jobs -rp); do
+    pkill -KILL -P "$pid" 2>/dev/null || true
+    kill -KILL "$pid" 2>/dev/null || true
+  done
+  wait
+  exit $((128 + $(kill -l "$1")))
+}
+
+# Every isolated test gets a fresh process; WN_BUILD_JOBS of them run at once.
+# Each writes its own log, so the summary keeps the declared order and a
+# failed test prints its output after the passes.
+run_isolated() {
+  local check="$1"
+  # An outer timeout can signal the whole group. This worker ignores that so
+  # it stays alive to cancel and reap its test, which gets the default back.
+  trap '' TERM HUP
+  if (trap - TERM HUP; export SDL_VIDEODRIVER=dummy; exec "${TEST_COMMAND[@]}" "$fixture/test" "-tests:$check") >"$log_dir/$check.log" 2>&1; then
+    : >"$log_dir/$check.passed"
+  fi
+}
+
 run_tests() {
   "${TEST_COMMAND[@]}" "$fixture/test" "${runner_args[@]}"
-  local check
+  [ "${#isolated[@]}" -gt 0 ] || return 0
+  local jobs="${WN_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN)}" check duration failed=()
+  [ "$jobs" -ge 1 ] 2>/dev/null || jobs=1
+  # Two tests capture to the one path WN_FOLDER_CAPTURE names; keep their order.
+  [ -z "${WN_FOLDER_CAPTURE:-}" ] || jobs=1
+  log_dir="$(mktemp -d "$HERE/build/odin-test.XXXXXX")"
+  scratch+=("$log_dir")
+  trap 'halt INT' INT
+  trap 'halt TERM' TERM
+  trap 'halt HUP' HUP
   for check in "${isolated[@]}"; do
-    SDL_VIDEODRIVER=dummy "${TEST_COMMAND[@]}" "$fixture/test" "-tests:$check"
+    while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n || true; done
+    run_isolated "$check" &
   done
+  wait
+  trap - INT TERM HUP
+  for check in "${isolated[@]}"; do
+    if [ -e "$log_dir/$check.passed" ]; then
+      duration="$(sed -nE 's/.*Finished 1 test in ([0-9][0-9a-zµ.]*)\. .*/\1/p' "$log_dir/$check.log" | tail -n 1)"
+      if [ -n "$duration" ]; then printf '==> %s ok (%s)\n' "$check" "$duration"; else printf '==> %s ok\n' "$check"; fi
+    else failed+=("$check"); fi
+  done
+  for check in "${failed[@]}"; do
+    printf '==> %s failed\n' "$check"
+    cat "$log_dir/$check.log"
+  done
+  [ "${#failed[@]}" -eq 0 ]
 }
 
 mkdir -p "$HERE/build"
+# The uncached fixture and the isolated-test logs are removed on exit.
+scratch=()
+cleanup() {
+  local dir
+  for dir in "${scratch[@]}"; do rm -rf "$dir"; done
+}
+trap cleanup EXIT
 if [ -n "${WN_ODIN_TEST_BUILD_KEY:-}" ]; then
   source "$HERE/scripts/build-cache.sh"
   printf -v flags '%q ' "$package" "${LINK_ARGS[@]}" "$@"
@@ -83,7 +159,7 @@ if [ -n "${WN_ODIN_TEST_BUILD_KEY:-}" ]; then
   mkdir -p "$fixture"
 else
   fixture="$(mktemp -d "$HERE/build/odin-test.XXXXXX")"
-  trap 'rm -rf "$fixture"' EXIT
+  scratch+=("$fixture")
 fi
 cp -a "$HERE/app" "$fixture/app"
 cp -a "$HERE/tests/app/." "$fixture/app/"

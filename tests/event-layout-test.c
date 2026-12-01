@@ -10,9 +10,10 @@ _Static_assert(MARMOT_EVENT_PROJECTION_UPDATED == 3, "projection tag");
 _Static_assert(MARMOT_EVENT_GROUP_EVENT == 4, "group event tag");
 _Static_assert(MARMOT_EVENT_ACCOUNT_ERROR == 5, "account error tag");
 _Static_assert(MARMOT_EVENT_WELCOME_DELIVERY_PENDING == 6, "welcome tag");
-_Static_assert(MARMOT_EVENT_EPOCH_STALL_ESCALATED == 7, "stall tag");
-_Static_assert(MARMOT_EVENT_GROUP_CHANGE_SUPERSEDED == 8, "superseded tag");
-_Static_assert(MARMOT_EVENT_HISTORY_NOTICES_CHANGED == 9, "history notices tag");
+_Static_assert(MARMOT_EVENT_INVITE_DELIVERY_CHANGED == 7, "invite delivery tag");
+_Static_assert(MARMOT_EVENT_EPOCH_STALL_ESCALATED == 8, "stall tag");
+_Static_assert(MARMOT_EVENT_GROUP_CHANGE_SUPERSEDED == 9, "superseded tag");
+_Static_assert(MARMOT_EVENT_HISTORY_NOTICES_CHANGED == 10, "history notices tag");
 _Static_assert(offsetof(MarmotEvent, GROUP_JOINED.account_id_hex) == 8, "body alignment");
 _Static_assert(offsetof(MarmotEvent, GROUP_JOINED.group_id_hex) == 24, "group prefix");
 _Static_assert(offsetof(MarmotEvent, GROUP_STATE_UPDATED.group_id_hex) == 24, "state prefix");
@@ -48,13 +49,15 @@ _Static_assert(offsetof(MarmotMediaAttachmentOutcome, REJECTED.rejection.kind) =
                "rejection kind");
 _Static_assert(offsetof(MarmotMediaAttachmentOutcome, REJECTED.rejection.detail) == 24,
                "rejection detail");
-_Static_assert(sizeof(MarmotTimelineMessageRecord) == 368, "timeline stride");
+_Static_assert(sizeof(MarmotTimelineMessageRecord) == 376, "timeline stride");
 _Static_assert(offsetof(MarmotTimelineMessageRecord, media) == 224, "timeline media");
 _Static_assert(offsetof(MarmotTimelineMessageRecord, poll) == 16, "timeline poll");
 _Static_assert(offsetof(MarmotTimelineMessageRecord, group_system) == 240, "timeline system row");
 _Static_assert(offsetof(MarmotTimelineMessageRecord, agent_item) == 248, "timeline agent item");
-_Static_assert(offsetof(MarmotTimelineMessageRecord, thread) == 352, "timeline thread reference");
-_Static_assert(offsetof(MarmotTimelineMessageRecord, body_quote_preview) == 360,
+_Static_assert(offsetof(MarmotTimelineMessageRecord, agent_item_first_event_missing) == 256,
+               "timeline missing agent event flag");
+_Static_assert(offsetof(MarmotTimelineMessageRecord, thread) == 360, "timeline thread reference");
+_Static_assert(offsetof(MarmotTimelineMessageRecord, body_quote_preview) == 368,
                "timeline body quote preview");
 _Static_assert(sizeof(MarmotThreadReplyContext) == 40, "thread reply context");
 _Static_assert(offsetof(MarmotThreadReplyContext, root_kind) == 24, "thread reply root kind");
@@ -71,9 +74,11 @@ _Static_assert(offsetof(MarmotPollProjection, participants) == 32, "poll partici
 _Static_assert(offsetof(MarmotPollProjection, local_selection) == 40, "poll selection");
 _Static_assert(offsetof(MarmotPollProjection, ends_at) == 72, "poll deadline");
 _Static_assert(offsetof(MarmotPollProjection, open) == 80, "poll voting state");
-_Static_assert(sizeof(MarmotTimelineReplyPreview) == 136, "reply preview stride");
+_Static_assert(sizeof(MarmotTimelineReplyPreview) == 168, "reply preview stride");
 _Static_assert(offsetof(MarmotTimelineReplyPreview, media) == 88, "reply preview media");
 _Static_assert(offsetof(MarmotTimelineReplyPreview, thread) == 120, "reply preview thread");
+_Static_assert(offsetof(MarmotTimelineReplyPreview, retention_expires_at) == 160,
+               "reply preview expiry");
 
 _Static_assert(sizeof(MarmotChatListMessagePreview) == 160, "chat preview stride");
 _Static_assert(offsetof(MarmotPresentedChatRow, draft_version) == 0, "borrowed draft version");
@@ -81,7 +86,9 @@ _Static_assert(offsetof(MarmotPresentedChatRow, preview) == 8, "presented previe
 _Static_assert(sizeof(MarmotPresentedChatRow) == 392, "presented row stride");
 _Static_assert(sizeof(MarmotAuditLogSettings) == 1, "audit enable flag only");
 _Static_assert(offsetof(MarmotClientOptions, store) == 16, "host secret store");
-_Static_assert(sizeof(MarmotClientOptions) == 40, "client options stride");
+_Static_assert(offsetof(MarmotClientOptions, disable_public_avatar_acquisition) == 40,
+               "avatar acquisition flag");
+_Static_assert(sizeof(MarmotClientOptions) == 48, "client options stride");
 _Static_assert(sizeof(MarmotGroupSystemEvent) == 104, "system event stride");
 _Static_assert(sizeof(MarmotAppMessageRecord) == 184, "raw message stride");
 _Static_assert(offsetof(MarmotAppMessageRecord, has_moderation_grant) == 176, "source authority");
@@ -105,14 +112,15 @@ _Static_assert(offsetof(MarmotAuditOtlpConfigV5, allow_loopback_dev) == 32, "aud
     ABI_OFFSET(Event, body.account_id_hex, 8);                                                     \
     ABI_OFFSET(Event, body.account_label, 16)
 
-ACCOUNT_EVENT(LINKED_DEVICES_CHANGED, LINKED_DEVICES_CHANGED, 10);
-ACCOUNT_EVENT(KEY_PACKAGE_REFRESH_OVERDUE_CHANGED, KEY_PACKAGE_REFRESH_OVERDUE_CHANGED, 11);
-ACCOUNT_EVENT(UNRECOGNIZED_SIGN_INS_CHANGED, UNRECOGNIZED_SIGN_INS_CHANGED, 12);
-ACCOUNT_EVENT(COMPROMISE_WARNING_CHANGED, COMPROMISE_WARNING_CHANGED, 13);
-ACCOUNT_EVENT(DEVICE_LINK_CHANGED, DEVICE_LINK_CHANGED, 14);
-ACCOUNT_EVENT(RECOVERY_STATUS_CHANGED, RECOVERY_STATUS_CHANGED, 15);
-ACCOUNT_EVENT(DEVICE_UNLINKED, DEVICE_UNLINKED, 16);
-ACCOUNT_EVENT(CHAT_HISTORY_IMPORTS_CHANGED, CHAT_HISTORY_IMPORTS_CHANGED, 17);
+ACCOUNT_EVENT(LINKED_DEVICES_CHANGED, LINKED_DEVICES_CHANGED, 11);
+ACCOUNT_EVENT(KEY_PACKAGE_REFRESH_OVERDUE_CHANGED, KEY_PACKAGE_REFRESH_OVERDUE_CHANGED, 12);
+ACCOUNT_EVENT(UNRECOGNIZED_SIGN_INS_CHANGED, UNRECOGNIZED_SIGN_INS_CHANGED, 13);
+ACCOUNT_EVENT(COMPROMISE_WARNING_CHANGED, COMPROMISE_WARNING_CHANGED, 14);
+ACCOUNT_EVENT(DEVICE_LINK_CHANGED, DEVICE_LINK_CHANGED, 15);
+ACCOUNT_EVENT(RECOVERY_STATUS_CHANGED, RECOVERY_STATUS_CHANGED, 16);
+ACCOUNT_EVENT(DEVICE_UNLINKED, DEVICE_UNLINKED, 17);
+ACCOUNT_EVENT(CHAT_HISTORY_IMPORTS_CHANGED, CHAT_HISTORY_IMPORTS_CHANGED, 18);
+_Static_assert(MARMOT_EVENT_RELAY_HEALTH_CHANGED == 19, "relay health tag");
 
 ABI_SIZE(AccountSummary, 24);
 ABI_OFFSET(AccountSummary, signed_out, 18);
@@ -140,6 +148,14 @@ ABI_OFFSET(DeviceLinkSnapshot, moves_len, 32);
 ABI_OFFSET(DeviceLinkSnapshot, device_group_stalled, 40);
 ABI_SIZE(UnrecognizedSignIn, 56);
 ABI_SIZE(CompromiseWarningItem, 32);
+ABI_SIZE(AccountDevicesBlocker, 16);
+ABI_SIZE(AccountDevicesReadiness, 32);
+ABI_OFFSET(AccountDevicesReadiness, blocking_accounts, 16);
+ABI_OFFSET(AccountDevicesReadiness, blocking_accounts_len, 24);
+ABI_OFFSET(ChatClosedToLinkedDevicesList, len, 8);
+_Static_assert(MARMOT_ACCOUNT_DEVICES_BLOCK_NEEDS_UPDATE == 0, "needs update tag");
+_Static_assert(MARMOT_ACCOUNT_DEVICES_BLOCK_NEEDS_REPLACEMENT == 1, "replacement tag");
+_Static_assert(MARMOT_ACCOUNT_DEVICES_BLOCK_DEVICE_LIMIT_EXCEEDED == 2, "device limit tag");
 ABI_SIZE(ChatHistoryImportState, 32);
 ABI_OFFSET(ChatHistoryImportState, RECEIVING, 8);
 ABI_OFFSET(ChatHistoryImportState, IMPORTED, 8);
@@ -149,8 +165,8 @@ ABI_SIZE(BackupHistorySource, 32);
 ABI_SIZE(HistoryImportProvenance, 40);
 ABI_OFFSET(HistoryImportProvenance, DEVICE, 8);
 ABI_OFFSET(HistoryImportProvenance, BACKUP, 8);
-ABI_OFFSET(TimelineMessageRecord, imported_from, 336);
-ABI_OFFSET(TimelineMessageRecord, history_import_provenance, 344);
+ABI_OFFSET(TimelineMessageRecord, imported_from, 344);
+ABI_OFFSET(TimelineMessageRecord, history_import_provenance, 352);
 ABI_OFFSET(Event, GROUP_EVENT.group_id_hex, 24);
 ABI_SIZE(GroupChangeNotDelivered, 48);
 ABI_SIZE(SendSummary, 32);

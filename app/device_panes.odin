@@ -724,7 +724,7 @@ device_chat_review_draw :: proc(ui: ^Ui_State, profile: ^Device_Profile) {
 		if len(review.rows) > 0 {
 			device_copy(
 				tr(
-					"Choose a chat to open its settings. Nothing changes until you confirm it there.",
+					"Linked devices turn on automatically in eligible chats. Choose a chat to review its settings.",
 				),
 			)
 		}

@@ -38,7 +38,7 @@ Activation_Read :: struct {
 	revision:       u64,
 	status:         marmot.Status,
 	eligibility:    marmot.Account_Devices_Activation,
-	report:         ^marmot.Account_Devices_Report,
+	report:         ^marmot.Account_Devices_Readiness,
 	ticket:         int,
 	failures:       map[string]bool,
 }
@@ -49,7 +49,7 @@ Chat_Activation :: struct {
 	revision:                     u64,
 	known, dirty, reread_refusal: bool,
 	eligibility:                  marmot.Account_Devices_Activation,
-	report:                       ^marmot.Account_Devices_Report,
+	report:                       ^marmot.Account_Devices_Readiness,
 	notice:                       string, // gettext msgid
 	advisory:                     Activation_Advisory,
 	acknowledged:                 bit_set[Activation_Advisory],
@@ -74,7 +74,7 @@ activation_reset :: proc(ui: ^Ui_State) {
 	a := &ui.activation
 	activation_key_free(a.key)
 	a.key = {}
-	if a.report != nil {marmot.account_devices_report_free(a.report); a.report = nil}
+	if a.report != nil {marmot.account_devices_readiness_free(a.report); a.report = nil}
 	sync.atomic_add(&activation_epoch, 1)
 	a.revision = sync.atomic_load(&activation_epoch)
 	a.known, a.dirty, a.reread_refusal = false, false, false
@@ -263,7 +263,7 @@ activation_apply_read :: proc(ui: ^Ui_State, work: ^Activation_Read) {
 	a := &ui.activation
 	key := Activation_Key{string(work.account), string(work.group)}
 	if a.revision != work.revision || a.key != key || activation_key(ui) != key {return}
-	if a.report != nil {marmot.account_devices_report_free(a.report); a.report = nil}
+	if a.report != nil {marmot.account_devices_readiness_free(a.report); a.report = nil}
 	a.known = work.status == .OK
 	if !a.known {
 		a.reread_refusal = false
@@ -299,30 +299,12 @@ activation_apply_read :: proc(ui: ^Ui_State, work: ^Activation_Read) {
 	}
 }
 
-@(private)
-activation_component_required :: proc(state: marmot.Group_Mls_State_Head) -> bool {
-	ACCOUNT_DEVICES_COMPONENT :: 0x800d
-	for component in state.required_app_components[:state.required_app_components_len] {
-		if component == ACCOUNT_DEVICES_COMPONENT {return true}
-	}
-	return false
-}
-
 @(private = "file")
 activation_read_worker :: proc(t: ^thread.Thread) {
 	context.allocator = reload_allocator()
 	defer frame_wake()
 	work := (^Activation_Read)(t.data)
-	state: ^marmot.Group_Mls_State_Head
-	work.status = marmot.group_mls_state(work.client, work.account, work.group, &state)
-	defer if state != nil {marmot.app_group_mls_state_free(state)}
-	if work.status != .OK {return}
-	if state == nil {work.status = .RUNTIME; return}
-	if activation_component_required(state^) {
-		work.eligibility = .ALREADY_ENABLED
-		return
-	}
-	work.status = marmot.account_devices_report(
+	work.status = marmot.account_devices_activation(
 		work.client,
 		work.account,
 		work.group,
@@ -330,7 +312,7 @@ activation_read_worker :: proc(t: ^thread.Thread) {
 	)
 	if work.status != .OK {return}
 	if work.report == nil {work.status = .RUNTIME; return}
-	work.eligibility = work.report.eligibility
+	work.eligibility = work.report.activation
 	if work.eligibility != .ALREADY_ENABLED && work.ticket != 0 {
 		work.status = activation_failures(work.client, work.account, work.group, &work.failures)
 	}
@@ -342,7 +324,7 @@ activation_read_free :: proc(work: ^Activation_Read) {
 	thread.destroy(work.worker)
 	delete(work.account)
 	delete(work.group)
-	if work.report != nil {marmot.account_devices_report_free(work.report)}
+	if work.report != nil {marmot.account_devices_readiness_free(work.report)}
 	activation_free_failures(work.failures)
 	free(work)
 }
@@ -387,21 +369,19 @@ activation_stop :: proc(ui: ^Ui_State) {
 }
 
 @(private = "file")
-activation_members :: proc(ui: ^Ui_State, report: ^marmot.Account_Devices_Report) {
-	if report == nil || report.blockers_len == 0 {return}
+activation_members :: proc(ui: ^Ui_State, report: ^marmot.Account_Devices_Readiness) {
+	if report == nil || report.blocking_accounts_len == 0 {return}
 	nendo.text(tr("Members to check"), {font = FONT_TITLE, size = 13, color = TEXT})
-	for blocker in report.blockers[:report.blockers_len] {
-		id := string(blocker.member_id_hex)
+	for blocker in report.blocking_accounts[:report.blocking_accounts_len] {
+		id := string(blocker.account_id_hex)
 		reason: string
-		#partial switch blocker.reason {
-		case .MEMBERS_NEED_UPDATE:
+		switch blocker.block {
+		case .NEEDS_UPDATE:
 			reason = tr("A device hasn't reported support.")
-		case .DEVICES_NEED_REPLACEMENT:
+		case .NEEDS_REPLACEMENT:
 			reason = tr("A device needs to be replaced.")
 		case .DEVICE_LIMIT_EXCEEDED:
 			reason = tr("This member has too many devices in this chat.")
-		case:
-			continue
 		}
 		if nendo.box(nendo.id_local(id))(
 		{width = nendo.grow(), gap = 8, padding = nendo.pad(8), color = ROW_BG, radius = rr(8)},

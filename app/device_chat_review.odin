@@ -81,9 +81,11 @@ device_chat_blocker :: proc(
 		}
 		return {}, false, true
 	}
-	activation: marmot.Account_Devices_Activation
-	if marmot.account_devices_activation(client, account, group, &activation) != .OK {return}
-	switch activation {
+	readiness: ^marmot.Account_Devices_Readiness
+	if marmot.account_devices_activation(client, account, group, &readiness) != .OK ||
+	   readiness == nil {return}
+	defer marmot.account_devices_readiness_free(readiness)
+	switch readiness.activation {
 	case .ELIGIBLE:
 		return .Ready, true, true
 	case .NOT_ADMIN:

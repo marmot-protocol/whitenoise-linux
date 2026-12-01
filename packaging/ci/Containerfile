@@ -15,6 +15,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libcairo2-dev libcurl4-openssl-dev libssl-dev libglib2.0-dev libfreetype-dev \
     libavformat-dev libavcodec-dev libavutil-dev libswresample-dev libxtst-dev \
     file desktop-file-utils wget unzip zip zstd gettext util-linux dbus-daemon \
+    autopoint bison flex libtool-bin m4 meson nasm openjdk-21-jdk-headless patch perl python3 \
     && rm -rf /var/lib/apt/lists/*
 RUN git clone --depth 1 -b "release-$SDL_VERSION" https://github.com/libsdl-org/SDL.git /tmp/SDL \
     && cmake -S /tmp/SDL -B /tmp/SDL/build -G Ninja \

@@ -5,9 +5,8 @@
 # Every third-party revision this build pins lives in DEPS_PIN, one
 # `<name>-commit = <sha>` line per git checkout and one
 # `<name>-file = <sha256> <url>` line per download (scripts/fetch.sh).
-# vendor/mdk is cloned at mdk-commit and its C bundle staged by upstream's
-# own c-bindings.sh. Cargo reuses unchanged crates in build/cargo/native;
-# then the Odin packages build against the staticlib.
+# vendor/mdk is cloned at mdk-commit. Cargo reuses unchanged crates in
+# build/cargo/native; the Odin packages link the resulting static library.
 #
 # Offline builds: run `scripts/build.sh fetch` (below) with network, or
 # place each `-commit` checkout at vendor/<name> and each `-file` download
@@ -236,17 +235,13 @@ BUNDLE="$MDK/crates/marmot-c/output"
 MDK_PATCHES=(
   "$HERE/patches/mdk-message-authority.patch"
   "$HERE/patches/mdk-thread-media-retention.patch"
-  "$HERE/patches/mdk-odin-host-symbols.patch"
-  "$HERE/patches/mdk-odin-windows-cross.patch"
-  "$HERE/patches/mdk-odin-mingw-fltused.patch"
   "$HERE/patches/mdk-solo-group-reset.patch"
-  "$HERE/patches/mdk-activation-blockers.patch"
   "$HERE/patches/mdk-timeline-quotes.patch"
   "$HERE/patches/mdk-thread-send-context.patch"
   "$HERE/patches/mdk-legacy-thread-polls.patch"
+  "$HERE/patches/mdk-default-indexer.patch"
   "$HERE/patches/mdk-folder-chat-facts.patch"
-  "$HERE/patches/mdk-leaf-refresh.patch"
-  "$HERE/patches/mdk-leaf-refresh-now.patch"
+  "$HERE/patches/mdk-native-epoch-events.patch"
 )
 
 if [ ! -d "$MDK" ]; then
@@ -269,13 +264,21 @@ bash "$HERE/scripts/apply-mdk-patches.sh" "$MDK" "${MDK_PATCHES[@]}"
 PATCHES_HASH="$(sha256sum "${MDK_PATCHES[@]}")"
 if [ "${1:-}" != sources ]; then
   RUST_ENV=()
+  MDK_FEATURES=(otlp-export)
+  case "${PRODUCT_ANALYTICS_EXPORT:-0}" in
+  1 | true) MDK_FEATURES+=(product-analytics-export) ;;
+  esac
   if [ "$(uname -s)" = OpenBSD ]; then
     # ponytail: OpenBSD has no rustup, and its rust package (1.94) predates
     # MDK's pinned toolchain. libsqlite3-sys's build script uses cfg_select!
     # and marmot-observability uses AtomicU64::try_update, both still
     # unstable there. Unlock those features on the stable compiler.
     # Drop this once the package reaches vendor/mdk/rust-toolchain.toml.
-    RUST_ENV=(RUSTC_BOOTSTRAP=1 RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Zcrate-attr=feature(cfg_select) -Zcrate-attr=feature(atomic_try_update)")
+    RUST_ENV=(RUSTC_BOOTSTRAP=1 RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Zcrate-attr=feature(cfg_select) -Zcrate-attr=feature(atomic_try_update)"
+      LIBSQLITE3_FLAGS="${LIBSQLITE3_FLAGS:+$LIBSQLITE3_FLAGS }-DOMIT_MEMLOCK -Dmalloc=malloc_conceal -Dcalloc=calloc_conceal")
+  elif [ "$(uname -s)" = Darwin ]; then
+    # Keep Apple's LINKEDIT pool aligned (rust-lang/rust#157750).
+    RUST_ENV=(CARGO_PROFILE_RELEASE_STRIP=none)
   fi
   # Keep artifacts outside vendor/mdk: changing its pin cleans that checkout.
   # cc-rs does not fingerprint compiler upgrades at the same path, so isolate
@@ -306,9 +309,35 @@ if [ "${1:-}" != sources ]; then
   /*) ;;
   *) MDK_CARGO_TARGET="$PWD/$MDK_CARGO_TARGET" ;;
   esac
-  # GCC folds SQLCipher's TLS seed into overflowing relocations (sqlcipher#600).
-  env "${RUST_ENV[@]}" CC="${CC:-clang}" OTLP_EXPORT=1 CARGO_TARGET_DIR="$MDK_CARGO_TARGET" \
-    "$MDK/crates/marmot-c/c-bindings.sh"
+  (
+    cd "$MDK"
+    export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR="$MDK_CARGO_TARGET"
+    # GCC folds SQLCipher's TLS seed into overflowing relocations (sqlcipher#600).
+    export CC="${CC:-clang}"
+    env "${RUST_ENV[@]}" cargo build --release --locked -p marmot-c --features "${MDK_FEATURES[*]}"
+    mkdir -p "$BUNDLE/lib"
+    archive="$MDK_CARGO_TARGET/release/libmarmot_c.a"
+    if ! cmp -s "$archive" "$BUNDLE/lib/libmarmot_c.a"; then cp "$archive" "$BUNDLE/lib/libmarmot_c.a"; fi
+
+    # The app does not ship MDK's SDK. Test its patched ABI against a header
+    # generated from this source, not the upstream release inventory.
+    if [ "${1:-}" = test ]; then
+      version=$(bash crates/marmot-c/c-header.sh --print-version)
+      if [ "$(cbindgen --version 2>/dev/null || :)" = "cbindgen $version" ]; then
+        cbindgen=$(command -v cbindgen)
+      else
+        tools="$HERE/build/tools/cbindgen-$version"
+        cbindgen="$tools/bin/cbindgen"
+        if [ ! -x "$cbindgen" ]; then
+          cargo install --locked --version "=$version" --root "$tools" cbindgen
+        fi
+      fi
+      mkdir -p "$BUNDLE/include"
+      env "${RUST_ENV[@]}" RUSTC_BOOTSTRAP=1 "$cbindgen" \
+        --config crates/marmot-c/cbindgen.toml --crate marmot-c \
+        --output "$BUNDLE/include/marmot.h" crates/marmot-c
+    fi
+  )
   printf '%s\n' "$PATCHES_HASH" >"$BUNDLE/.mdk-patches"
   native_env
 fi
@@ -854,7 +883,7 @@ if [ "${1:-}" = test ]; then
   cc -O2 -Wall -Wextra "$HERE/tests/math-helper-test.c" "$HERE/build/libwndecoder.a" \
     -o "$HERE/build/math-helper-test"
   "$HERE/build/math-helper-test" "$HERE/build/wn-math"
-  cc -std=c11 -I"$HERE/vendor/mdk/crates/marmot-c/include" "$HERE/tests/event-layout-test.c" -o "$HERE/build/event-layout-test"
+  cc -std=c11 -I"$BUNDLE/include" "$HERE/tests/event-layout-test.c" -o "$HERE/build/event-layout-test"
   "$HERE/build/event-layout-test"
   # Needs the Linux-only speech runtime (see the speech helpers above).
   if [ "$(uname -s)" = Linux ]; then

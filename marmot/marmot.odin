@@ -1,6 +1,6 @@
 // Odin bindings for the marmot-c ABI (mdk PR #1929).
 //
-// Hand-written subset of vendor/mdk/crates/marmot-c/include/marmot.h,
+// Hand-written subset of vendor/mdk/crates/marmot-c/output/include/marmot.h,
 // grown as the UI needs more surface. Ownership rules (see the header):
 // every fallible call returns Status; root-returned pointers are freed
 // only with their matching *_free; input strings/arrays are borrowed.
@@ -223,16 +223,18 @@ Secret_Store :: struct {
 
 // Borrowed during construction; zero fields preserve MDK's native defaults.
 Client_Options :: struct {
-	relay_policy:                u32,
-	cursor_persistence:          u32,
-	client_name:                 cstring,
-	store:                       ^Secret_Store,
-	attachment_acquisition_mode: u32,
-	device_platform:             cstring,
+	relay_policy:                      u32,
+	cursor_persistence:                u32,
+	client_name:                       cstring,
+	store:                             ^Secret_Store,
+	attachment_acquisition_mode:       u32,
+	device_platform:                   cstring,
+	disable_public_avatar_acquisition: u8,
 }
 
 #assert(offset_of(Client_Options, store) == 16)
-#assert(size_of(Client_Options) == 40)
+#assert(offset_of(Client_Options, disable_public_avatar_acquisition) == 40)
+#assert(size_of(Client_Options) == 48)
 
 // Opaque subscription handle; free before the client that created it.
 Chat_List_Subscription :: struct {}
@@ -249,10 +251,11 @@ Runtime_Event_Tag :: enum i32 {
 	Group_Event,
 	Account_Error,
 	Welcome_Delivery_Pending,
+	Invite_Delivery_Changed,
 	Epoch_Stall_Escalated,
 	Group_Change_Superseded,
 	History_Notices_Changed,
-	Linked_Devices_Changed = 10,
+	Linked_Devices_Changed,
 	Key_Package_Refresh_Overdue_Changed,
 	Unrecognized_Sign_Ins_Changed,
 	Compromise_Warning_Changed,
@@ -260,6 +263,7 @@ Runtime_Event_Tag :: enum i32 {
 	Recovery_Status_Changed,
 	Device_Unlinked,
 	Chat_History_Imports_Changed,
+	Relay_Health_Changed,
 }
 
 @(private = "file")
@@ -1009,25 +1013,30 @@ Thread_Reply_Context :: struct {
 #assert(offset_of(Thread_Reply_Context, parent_kind) == 32)
 
 Timeline_Reply_Preview :: struct {
-	message_id_hex:          cstring,
-	sender:                  cstring,
-	plaintext:               cstring,
-	content_tokens:          Markdown_Document,
-	kind:                    u64,
-	sticker:                 ^Sticker_Ref,
-	media_json:              cstring,
-	media:                   [^]Media_Attachment_Outcome,
-	media_len:               uint,
-	deleted:                 bool,
-	deletion_source:         i32,
-	invalidation_status:     cstring,
-	thread:                  ^Timeline_Thread_Ref,
-	reply_to_message_id_hex: cstring,
+	message_id_hex:           cstring,
+	sender:                   cstring,
+	plaintext:                cstring,
+	content_tokens:           Markdown_Document,
+	kind:                     u64,
+	sticker:                  ^Sticker_Ref,
+	media_json:               cstring,
+	media:                    [^]Media_Attachment_Outcome,
+	media_len:                uint,
+	deleted:                  bool,
+	deletion_source:          i32,
+	invalidation_status:      cstring,
+	thread:                   ^Timeline_Thread_Ref,
+	reply_to_message_id_hex:  cstring,
+	has_retention_seconds:    bool,
+	retention_seconds:        u64,
+	has_retention_expires_at: bool,
+	retention_expires_at:     u64,
 }
 
-#assert(size_of(Timeline_Reply_Preview) == 136)
+#assert(size_of(Timeline_Reply_Preview) == 168)
 #assert(offset_of(Timeline_Reply_Preview, media) == 88)
 #assert(offset_of(Timeline_Reply_Preview, thread) == 120)
+#assert(offset_of(Timeline_Reply_Preview, retention_expires_at) == 160)
 
 Timeline_Reaction_Emoji :: struct {
 	emoji:       cstring,
@@ -1159,46 +1168,47 @@ Agent_Item :: struct {
 // Full mirror of MarmotTimelineMessageRecord: records are indexed by
 // value out of Timeline_Page, so the stride must match C exactly.
 Timeline_Message_Record :: struct {
-	message_id_hex:            cstring,
-	has_reports:               bool,
-	poll:                      ^Poll_Projection,
-	source_message_id_hex:     cstring,
-	has_source_epoch:          bool,
-	source_epoch:              u64,
-	has_retention_seconds:     bool,
-	retention_seconds:         u64,
-	has_retention_expires_at:  bool,
-	retention_expires_at:      u64,
-	direction:                 cstring,
-	group_id_hex:              cstring,
-	sender:                    cstring,
-	plaintext:                 cstring,
-	content_tokens:            Markdown_Document,
-	kind:                      u64,
-	sticker:                   ^Sticker_Ref,
-	tags:                      [^]Message_Tag,
-	tags_len:                  uint,
-	timeline_at:               u64,
-	received_at:               u64,
-	reply_to_message_id_hex:   cstring,
-	reply_preview:             ^Timeline_Reply_Preview,
-	media_json:                cstring,
-	media:                     [^]Media_Attachment_Outcome,
-	media_len:                 uint,
-	group_system:              ^Group_System_Event, // kind-1210 only, else nil
-	agent_item:                ^Agent_Item,
-	reactions:                 Timeline_Reaction_Summary,
-	edit:                      ^Timeline_Edit_Summary,
-	deleted:                   bool,
-	deletion_source:           i32,
-	deleted_by_message_id_hex: cstring,
-	invalidation_status:       cstring,
-	recipient_confirmed:       bool,
-	client_token:              cstring,
-	imported_from:             ^History_Import_Source,
-	history_import_provenance: ^History_Import_Provenance,
-	thread:                    ^Timeline_Thread_Ref,
-	body_quote_preview:        ^Timeline_Reply_Preview, // distinct kind-1111 q target
+	message_id_hex:                 cstring,
+	has_reports:                    bool,
+	poll:                           ^Poll_Projection,
+	source_message_id_hex:          cstring,
+	has_source_epoch:               bool,
+	source_epoch:                   u64,
+	has_retention_seconds:          bool,
+	retention_seconds:              u64,
+	has_retention_expires_at:       bool,
+	retention_expires_at:           u64,
+	direction:                      cstring,
+	group_id_hex:                   cstring,
+	sender:                         cstring,
+	plaintext:                      cstring,
+	content_tokens:                 Markdown_Document,
+	kind:                           u64,
+	sticker:                        ^Sticker_Ref,
+	tags:                           [^]Message_Tag,
+	tags_len:                       uint,
+	timeline_at:                    u64,
+	received_at:                    u64,
+	reply_to_message_id_hex:        cstring,
+	reply_preview:                  ^Timeline_Reply_Preview,
+	media_json:                     cstring,
+	media:                          [^]Media_Attachment_Outcome,
+	media_len:                      uint,
+	group_system:                   ^Group_System_Event, // kind-1210 only, else nil
+	agent_item:                     ^Agent_Item,
+	agent_item_first_event_missing: bool,
+	reactions:                      Timeline_Reaction_Summary,
+	edit:                           ^Timeline_Edit_Summary,
+	deleted:                        bool,
+	deletion_source:                i32,
+	deleted_by_message_id_hex:      cstring,
+	invalidation_status:            cstring,
+	recipient_confirmed:            bool,
+	client_token:                   cstring,
+	imported_from:                  ^History_Import_Source,
+	history_import_provenance:      ^History_Import_Provenance,
+	thread:                         ^Timeline_Thread_Ref,
+	body_quote_preview:             ^Timeline_Reply_Preview, // distinct kind-1111 q target
 }
 
 Media_Locator :: struct {
@@ -1318,12 +1328,13 @@ Timeline_Page :: struct {
 // Layout guards: sizes taken from sizeof() under gcc against the
 // vendored marmot.h (x86_64). A mismatch means a mirror drifted from
 // the C layout; fix the struct, then update the constant.
-#assert(size_of(Timeline_Message_Record) == 368)
+#assert(size_of(Timeline_Message_Record) == 376)
 #assert(offset_of(Timeline_Message_Record, poll) == 16)
 #assert(offset_of(Timeline_Message_Record, group_system) == 240)
 #assert(offset_of(Timeline_Message_Record, agent_item) == 248)
-#assert(offset_of(Timeline_Message_Record, thread) == 352)
-#assert(offset_of(Timeline_Message_Record, body_quote_preview) == 360)
+#assert(offset_of(Timeline_Message_Record, agent_item_first_event_missing) == 256)
+#assert(offset_of(Timeline_Message_Record, thread) == 360)
+#assert(offset_of(Timeline_Message_Record, body_quote_preview) == 368)
 #assert(size_of(Agent_Item) == 112)
 #assert(offset_of(Agent_Item, fields_json) == 56)
 #assert(size_of(Poll_Type) == 4)
@@ -1555,6 +1566,11 @@ Linked_Device_List :: struct {
 	len:   uint,
 }
 
+Closed_Chat_List :: struct {
+	items: rawptr, // Only the count is used.
+	len:   uint,
+}
+
 Chat_History_Import_State :: struct {
 	tag:  enum i32 {
 		RECEIVING,
@@ -1739,19 +1755,29 @@ Account_Devices_Activation :: enum i32 {
 	DEVICE_LIMIT_EXCEEDED,
 }
 
-Account_Devices_Blocker :: struct {
-	member_id_hex: cstring,
-	reason:        Account_Devices_Activation,
+Account_Devices_Block :: enum i32 {
+	NEEDS_UPDATE,
+	NEEDS_REPLACEMENT,
+	DEVICE_LIMIT_EXCEEDED,
 }
 
-Account_Devices_Report :: struct {
-	eligibility:  Account_Devices_Activation,
-	blockers:     [^]Account_Devices_Blocker,
-	blockers_len: uint,
+Account_Devices_Blocker :: struct {
+	account_id_hex: cstring,
+	block:          Account_Devices_Block,
+}
+
+Account_Devices_Readiness :: struct {
+	activation:            Account_Devices_Activation,
+	has_own_account:       bool,
+	own_account:           Account_Devices_Block,
+	blocking_accounts:     [^]Account_Devices_Blocker,
+	blocking_accounts_len: uint,
 }
 
 #assert(size_of(Account_Devices_Blocker) == 16)
-#assert(size_of(Account_Devices_Report) == 24)
+#assert(offset_of(Account_Devices_Readiness, blocking_accounts) == 16)
+#assert(size_of(Account_Devices_Readiness) == 32)
+#assert(offset_of(Closed_Chat_List, len) == 8)
 
 Group_Change_Not_Delivered :: struct {
 	group_id_hex, commit_id_hex, queued_intent_id_hex, intent_kind, reason: cstring,
@@ -1908,7 +1934,8 @@ foreign lib {
 	update_linked_device_settings :: proc(client: ^Client, account_ref, slot_id_hex: cstring, has_add_to_all_chats, add_to_all_chats, has_bring_history, bring_history, has_keep_while_inactive, keep_while_inactive: u8) -> Status ---
 	remove_linked_device :: proc(client: ^Client, account_ref, slot_id_hex: cstring) -> Status ---
 	removed_device_leftover_chats :: proc(client: ^Client, account_ref: cstring, out: ^u32) -> Status ---
-	chats_closed_to_linked_devices :: proc(client: ^Client, account_ref: cstring, out: ^u32) -> Status ---
+	chats_closed_to_linked_devices :: proc(client: ^Client, account_ref: cstring, out: ^^Closed_Chat_List) -> Status ---
+	chat_closed_to_linked_devices_list_free :: proc(list: ^Closed_Chat_List) ---
 	rotate_key_package :: proc(client: ^Client, account_ref: cstring, out: ^u64) -> Status ---
 	key_package_refresh_overdue :: proc(client: ^Client, account_ref: cstring, out: ^bool) -> Status ---
 	unrecognized_sign_ins :: proc(client: ^Client, account_ref: cstring, out: ^^Unrecognized_Sign_In_List) -> Status ---
@@ -1923,9 +1950,8 @@ foreign lib {
 	chat_history_imports :: proc(client: ^Client, account_ref: cstring, out: ^^Chat_History_Import_List) -> Status ---
 	chat_history_import_list_free :: proc(list: ^Chat_History_Import_List) ---
 
-	account_devices_activation :: proc(client: ^Client, account_ref, group_id_hex: cstring, out: ^Account_Devices_Activation) -> Status ---
-	account_devices_report :: proc(client: ^Client, account_ref, group_id_hex: cstring, out: ^^Account_Devices_Report) -> Status ---
-	account_devices_report_free :: proc(ptr: ^Account_Devices_Report) ---
+	account_devices_activation :: proc(client: ^Client, account_ref, group_id_hex: cstring, out: ^^Account_Devices_Readiness) -> Status ---
+	account_devices_readiness_free :: proc(ptr: ^Account_Devices_Readiness) ---
 	enable_account_devices :: proc(client: ^Client, account_ref, group_id_hex: cstring, out: ^^Group_Mutation_Result) -> Status ---
 	group_mutation_result_free :: proc(ptr: ^Group_Mutation_Result) ---
 	acknowledge_group_commit_undelivered :: proc(client: ^Client, account_ref, group_id_hex: cstring, out: ^bool) -> Status ---

@@ -281,6 +281,13 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			if hex := contact_query_hex(ui); hex != "" {add_contact(ui, client, hex)}
 			return
 		}
+		if clicked("NoContactsNewChat") {
+			clear(&ui.sidebar_filter)
+			clear(&ui.filter_hits)
+			ui.page = .Chats
+			open_new_chat(ui, client)
+			return
+		}
 		if clicked("ContactsImportBtn") || clicked("NoContactsImport") {
 			if ui.contact_import != nil || ui.picking_contacts {return}
 			ui.picking_contacts = true

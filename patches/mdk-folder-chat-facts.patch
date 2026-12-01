@@ -1,7 +1,98 @@
+diff --git a/crates/marmot-app/src/lib.rs b/crates/marmot-app/src/lib.rs
+index e4d8e1ea..a3d62d61 100644
+--- a/crates/marmot-app/src/lib.rs
++++ b/crates/marmot-app/src/lib.rs
+@@ -4104,6 +4104,28 @@ impl MarmotApp {
+         Ok(rows)
+     }
+ 
++    pub(crate) fn folder_unread_mentions(&self, label: &str) -> Result<Vec<String>, AppError> {
++        let account = self.account_home().account(label)?;
++        self.ensure_account_state(&account.label)?;
++        self.ensure_chat_list_projection(&account)?;
++        let matches = |_: &str, tags: &[Vec<String>]| {
++            tags.iter().any(|tag| {
++                tag.first().is_some_and(|name| name == crate::messages::PUBKEY_REF_TAG)
++                    && tag.get(1).is_some_and(|value| {
++                        value.eq_ignore_ascii_case(&account.account_id_hex)
++                            || crate::messages::mention_pubkey_hex(value)
++                                .is_some_and(|value| value.eq_ignore_ascii_case(&account.account_id_hex))
++                    })
++            })
++        };
++        Ok(self.account_storage(&account.label)?.app_storage().folder_unread_mentions(&matches)?)
++    }
++
++    pub(crate) fn folder_pending_sends(&self, label: &str) -> Result<Vec<String>, AppError> {
++        self.ensure_account_state(label)?;
++        Ok(self.account_storage(label)?.app_storage().folder_pending_sends()?)
++    }
++
+     pub fn chat_list_row(
+         &self,
+         label: &str,
+diff --git a/crates/marmot-app/src/runtime/mod.rs b/crates/marmot-app/src/runtime/mod.rs
+index 7227ee49..8c40807c 100644
+--- a/crates/marmot-app/src/runtime/mod.rs
++++ b/crates/marmot-app/src/runtime/mod.rs
+@@ -6457,6 +6457,16 @@ impl MarmotAppRuntime {
+             .chat_list(&account.label, include_archived)
+     }
+ 
++    pub fn folder_unread_mentions(&self, account_ref: &str) -> Result<Vec<String>, AppError> {
++        let account = self.accounts.resolve(account_ref)?;
++        self.accounts.app.folder_unread_mentions(&account.label)
++    }
++
++    pub fn folder_pending_sends(&self, account_ref: &str) -> Result<Vec<String>, AppError> {
++        let account = self.accounts.resolve(account_ref)?;
++        self.accounts.app.folder_pending_sends(&account.label)
++    }
++
+     /// Read the durable chat-list projection row for a single group (unread
+     /// state, last-message preview, last-read marker). Read-only counterpart to
+     /// [`Self::chat_list`], used to enrich the per-group `chats subscribe`
+diff --git a/crates/marmot-c/src/commands.rs b/crates/marmot-c/src/commands.rs
+index 8d1693d4..2acea2d7 100644
+--- a/crates/marmot-c/src/commands.rs
++++ b/crates/marmot-c/src/commands.rs
+@@ -1277,6 +1277,10 @@ c_cmd! {
+     /// The account's chat list rows. Free with
+     /// `marmot_chat_list_row_list_free`.
+     sync fn marmot_chat_list(account_ref: str, include_archived: flag) -> rec(MarmotChatListRowList) = chat_list;
++    /// Group IDs with unread typed mentions of the account. Free with marmot_string_list_free.
++    sync fn marmot_folder_unread_mentions(account_ref: str) -> rec(MarmotStringList) = folder_unread_mentions;
++    /// Group IDs with outstanding sends. Free with marmot_string_list_free.
++    sync fn marmot_folder_pending_sends(account_ref: str) -> rec(MarmotStringList) = folder_pending_sends;
+     /// Complete local rows with selected title/avatar. Free with marmot_presented_chat_list_snapshot_free.
+     async fn marmot_presented_chat_list(account_ref: str, include_archived: flag) -> rec(MarmotPresentedChatListSnapshot) = presented_chat_list;
+     /// Keyed complete row; missing groups return NULL. Free with marmot_presented_chat_row_free.
+diff --git a/crates/marmot-uniffi/src/commands/chat_list.rs b/crates/marmot-uniffi/src/commands/chat_list.rs
+index 950572e5..fd2a9a4a 100644
+--- a/crates/marmot-uniffi/src/commands/chat_list.rs
++++ b/crates/marmot-uniffi/src/commands/chat_list.rs
+@@ -9,6 +9,16 @@ use crate::conversions::{
+ use crate::errors::MarmotKitError;
+ use crate::{Marmot, optional_message_id_hex};
+ 
++impl Marmot {
++    pub fn folder_unread_mentions(&self, account_ref: String) -> Result<Vec<String>, MarmotKitError> {
++        Ok(self.runtime.folder_unread_mentions(&account_ref)?)
++    }
++
++    pub fn folder_pending_sends(&self, account_ref: String) -> Result<Vec<String>, MarmotKitError> {
++        Ok(self.runtime.folder_pending_sends(&account_ref)?)
++    }
++}
++
+ #[uniffi::export]
+ impl Marmot {
+     /// Durable chat-list rows for fast app launch. Rows include the group
 diff --git a/crates/storage-sqlite/src/app/chat_list.rs b/crates/storage-sqlite/src/app/chat_list.rs
+index 6825c166..4de02f18 100644
 --- a/crates/storage-sqlite/src/app/chat_list.rs
 +++ b/crates/storage-sqlite/src/app/chat_list.rs
-@@ -515,7 +515,75 @@
+@@ -517,6 +517,74 @@ impl SqliteAppStorage {
          chat_list_rows_tx(&conn, query)
      }
  
@@ -76,90 +167,14 @@ diff --git a/crates/storage-sqlite/src/app/chat_list.rs b/crates/storage-sqlite/
      pub fn chat_list_row(&self, group_id_hex: &str) -> StorageResult<Option<ChatListRow>> {
          let conn = self.lock()?;
          chat_list_row_tx(&conn, group_id_hex)
-     }
-diff --git a/crates/marmot-app/src/lib.rs b/crates/marmot-app/src/lib.rs
---- a/crates/marmot-app/src/lib.rs
-+++ b/crates/marmot-app/src/lib.rs
-@@ -3939,6 +3939,28 @@
-         self.hydrate_chat_list_rows(&mut rows)?;
-         Ok(rows)
-     }
- 
-+    pub(crate) fn folder_unread_mentions(&self, label: &str) -> Result<Vec<String>, AppError> {
-+        let account = self.account_home().account(label)?;
-+        self.ensure_account_state(&account.label)?;
-+        self.ensure_chat_list_projection(&account)?;
-+        let matches = |_: &str, tags: &[Vec<String>]| {
-+            tags.iter().any(|tag| {
-+                tag.first().is_some_and(|name| name == crate::messages::PUBKEY_REF_TAG)
-+                    && tag.get(1).is_some_and(|value| {
-+                        value.eq_ignore_ascii_case(&account.account_id_hex)
-+                            || crate::messages::mention_pubkey_hex(value)
-+                                .is_some_and(|value| value.eq_ignore_ascii_case(&account.account_id_hex))
-+                    })
-+            })
-+        };
-+        Ok(self.account_storage(&account.label)?.app_storage().folder_unread_mentions(&matches)?)
-+    }
-+
-+    pub(crate) fn folder_pending_sends(&self, label: &str) -> Result<Vec<String>, AppError> {
-+        self.ensure_account_state(label)?;
-+        Ok(self.account_storage(label)?.app_storage().folder_pending_sends()?)
-+    }
-+
-     pub fn chat_list_row(
-         &self,
-diff --git a/crates/marmot-app/src/runtime/mod.rs b/crates/marmot-app/src/runtime/mod.rs
---- a/crates/marmot-app/src/runtime/mod.rs
-+++ b/crates/marmot-app/src/runtime/mod.rs
-@@ -6204,4 +6204,14 @@
-             .chat_list(&account.label, include_archived)
-     }
- 
-+    pub fn folder_unread_mentions(&self, account_ref: &str) -> Result<Vec<String>, AppError> {
-+        let account = self.accounts.resolve(account_ref)?;
-+        self.accounts.app.folder_unread_mentions(&account.label)
-+    }
-+
-+    pub fn folder_pending_sends(&self, account_ref: &str) -> Result<Vec<String>, AppError> {
-+        let account = self.accounts.resolve(account_ref)?;
-+        self.accounts.app.folder_pending_sends(&account.label)
-+    }
-+
-     /// Read the durable chat-list projection row for a single group (unread
-diff --git a/crates/marmot-uniffi/src/commands/chat_list.rs b/crates/marmot-uniffi/src/commands/chat_list.rs
---- a/crates/marmot-uniffi/src/commands/chat_list.rs
-+++ b/crates/marmot-uniffi/src/commands/chat_list.rs
-@@ -10,4 +10,14 @@
- use crate::{Marmot, optional_message_id_hex};
- 
-+impl Marmot {
-+    pub fn folder_unread_mentions(&self, account_ref: String) -> Result<Vec<String>, MarmotKitError> {
-+        Ok(self.runtime.folder_unread_mentions(&account_ref)?)
-+    }
-+
-+    pub fn folder_pending_sends(&self, account_ref: String) -> Result<Vec<String>, MarmotKitError> {
-+        Ok(self.runtime.folder_pending_sends(&account_ref)?)
-+    }
-+}
-+
- #[uniffi::export]
- impl Marmot {
-diff --git a/crates/marmot-c/src/commands.rs b/crates/marmot-c/src/commands.rs
---- a/crates/marmot-c/src/commands.rs
-+++ b/crates/marmot-c/src/commands.rs
-@@ -1252,3 +1252,7 @@
-     sync fn marmot_chat_list(account_ref: str, include_archived: flag) -> rec(MarmotChatListRowList) = chat_list;
-+    /// Group IDs with unread typed mentions of the account. Free with marmot_string_list_free.
-+    sync fn marmot_folder_unread_mentions(account_ref: str) -> rec(MarmotStringList) = folder_unread_mentions;
-+    /// Group IDs with outstanding sends. Free with marmot_string_list_free.
-+    sync fn marmot_folder_pending_sends(account_ref: str) -> rec(MarmotStringList) = folder_pending_sends;
-     /// Complete local rows with selected title/avatar. Free with marmot_presented_chat_list_snapshot_free.
-     async fn marmot_presented_chat_list(account_ref: str, include_archived: flag) -> rec(MarmotPresentedChatListSnapshot) = presented_chat_list;
 diff --git a/crates/storage-sqlite/src/app/chat_list/tests.rs b/crates/storage-sqlite/src/app/chat_list/tests.rs
+index 50215231..81ba36b5 100644
 --- a/crates/storage-sqlite/src/app/chat_list/tests.rs
 +++ b/crates/storage-sqlite/src/app/chat_list/tests.rs
-@@ -3037,4 +3037,97 @@
+@@ -3034,6 +3034,99 @@ fn unread_mentions_follow_tags_inline_text_and_sender() {
+     }
+ }
+ 
 +#[test]
 +fn folder_mentions_skip_non_candidate_unread_history() {
 +    let store = setup_store();
@@ -256,4 +271,3 @@ diff --git a/crates/storage-sqlite/src/app/chat_list/tests.rs b/crates/storage-s
  /// A thread message moves the chat like kind 9: preview, activity order,
  /// unread and mention counts. A kind-1111 event without a parent does not.
  #[test]
- fn thread_messages_are_chat_activity() {

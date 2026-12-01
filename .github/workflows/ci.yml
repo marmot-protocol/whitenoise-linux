@@ -112,7 +112,7 @@ jobs:
       - name: Start Ubuntu build environment
         id: start
         shell: bash
-        run: bash scripts/ci-boat.sh start native
+        run: bash scripts/ci-boat.sh start native xlarge
 
       # Fail a hung test before the job deadline.
       - name: Build and test
@@ -207,7 +207,7 @@ jobs:
       - name: Start build environment
         id: start
         shell: bash
-        run: bash scripts/ci-boat.sh start '${{ matrix.target == 'android' && 'native' || 'flatpak' }}'
+        run: bash scripts/ci-boat.sh start '${{ matrix.target == 'android' && 'native' || 'flatpak' }}' xlarge
       - name: Build and smoke Flatpak
         if: matrix.target == 'flatpak'
         run: |

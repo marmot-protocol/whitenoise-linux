@@ -82,7 +82,7 @@ build_backend() {
       "CC_$key=$CC" "CXX_$key=$CXX" "AR_$key=$AR" "RANLIB_$key=$RANLIB" \
       "CARGO_TARGET_${upper}_LINKER=$CC" \
       "CARGO_TARGET_${upper}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384" \
-      cargo build --locked --release --target "$TRIPLE" -p marmot-c --features otlp-export -j 6
+      cargo build --locked --release --target "$TRIPLE" -p marmot-c --features otlp-export -j "${CARGO_BUILD_JOBS:-6}"
   )
   ln -sf "$CARGO_TARGET_DIR/$TRIPLE/release/libmarmot_c.a" "$OUT/libmarmot_c.a"
 }
@@ -91,14 +91,16 @@ prepare_odin() {
   local root="$OUT/odin-root" entry name
   rm -rf "$root"
   mkdir -p "$root/vendor"
-  cp -a "$ODIN_REAL/core" "$root/core"
+  cp -a --no-preserve=ownership "$ODIN_REAL/core" "$root/core"
+  chmod -R u+w "$root/core"
   ln -s "$ODIN_REAL/base" "$root/base"
   ln -s "$ODIN_REAL/shared" "$root/shared"
   for entry in "$ODIN_REAL/vendor/"*; do
     name="${entry##*/}"
     case "$name" in
     stb | cgltf)
-      cp -a "$entry" "$root/vendor/$name"
+      cp -a --no-preserve=ownership "$entry" "$root/vendor/$name"
+      chmod -R u+w "$root/vendor/$name"
       rm -rf "$root/vendor/$name/lib"
       mkdir -p "$root/vendor/$name/lib"
       ;;
