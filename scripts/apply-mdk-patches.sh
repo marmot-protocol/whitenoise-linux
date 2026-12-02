@@ -40,7 +40,7 @@ for patch in "${MDK_PATCHES[@]:applied}"; do
   if git -C "$MDK" apply --check "$patch" 2>/dev/null; then
     git -C "$MDK" apply "$patch"
   elif ! git -C "$MDK" apply --reverse --check "$patch" 2>/dev/null; then
-    echo "==> MDK patch conflicts with vendor/mdk: $patch" >&2
+    echo "==> Patch conflicts with $MDK: $patch" >&2
     exit 1
   fi
 done
