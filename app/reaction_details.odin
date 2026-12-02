@@ -16,67 +16,355 @@ reaction_chip_id :: proc(message: u32, emoji: string) -> nendo.Id {
 REACTION_SENDER_GAP :: 6
 
 @(private = "file")
-reaction_sender :: proc(sender: string, width: f32, ink: nendo.Color, size: u16) {
+reaction_sender :: proc(sender: string, width: f32, ink: nendo.Color, size: u16, side: f32) {
 	name := strings.trim_space(mention_label(sender))
 	if end := strings.index_any(name, "\r\n"); end >= 0 {name = name[:end]}
 	photo := person_picture(sender, profile_info(g_client, sender).pic_url)
-	SIDE :: 14
-	avatar("ReactionSenderAvatar", nendo.open_id(), sender, name, SIDE, photo)
+	avatar("ReactionSenderAvatar", nendo.open_id(), sender, name, side, photo)
 	nendo.text(
-		text_ellipsis(name, width - SIDE - REACTION_SENDER_GAP, FONT_BODY, size),
+		text_ellipsis(name, width - side - REACTION_SENDER_GAP, FONT_BODY, size),
 		{font = FONT_BODY, size = size, color = ink, wrap = .None},
 	)
 }
 
+// The chip whose peek was drawn last, and whether the pointer opened it,
+// so the pointer can leave the chip for the card without closing it.
+// A card opened by keyboard focus alone never holds the pointer.
+@(private = "file")
+reaction_peek_chip: u32
+@(private = "file")
+reaction_peek_pointed: bool
+
+// The peek row under the pointer, rebound every build: a reactor opens
+// their profile, the FROM row opens its emoji set, Add imports the emoji
+// from it, and "+N more" (all fields but message empty) opens the list.
 @(private)
-reaction_peek :: proc(id: nendo.Id, strip: nendo.Id, senders: []string) {
+reaction_peek_hover: struct {
+	message: string,
+	sender:  string,
+	set:     string, // the set's "30030:<author>:<d>" coordinate
+	add:     string, // with set: the shortcode to import from it
+}
+
+// True while the pointer rests on the peek a chip opened by hover.
+@(private)
+reaction_peek_held :: proc(chip: nendo.Id) -> bool {
+	return(
+		reaction_peek_pointed &&
+		reaction_peek_chip == chip.id &&
+		nendo.pointer_over(nendo.id("ReactionPeek")) \
+	)
+}
+
+// Where a custom reaction's art comes from: an imported set (with its
+// coordinate, so the card can link it), the user's own file, or the set
+// a received reaction named (`addable`: this device lacks the emoji).
+// "" for plain and built-in emoji, which are part of the app, and for a
+// received shortcode whose reaction named no set.
+@(private = "file")
+reaction_emoji_source :: proc(emoji: string) -> (title, coordinate: string, addable: bool) {
+	code, custom := emoji_shortcode(emoji)
+	if !custom {return}
+	if name := emoji_file_for(code); name != "" {
+		title, _, coordinate = emoji_source_for(name)
+		if coordinate != "" {
+			// A set whose d tag no naddr can carry is named but not linked.
+			title = title != "" ? title : tr("Emoji set")
+			return title, emoji_set_address_ok(coordinate) ? coordinate : "", false
+		}
+		return tr("Your emoji"), "", false
+	}
+	coordinate = remote_emoji_sets[code]
+	if coordinate == "" {return}
+	// A set browsed this session has its title; otherwise its d tag.
+	for set in g_ui.emoji_sets {
+		if set.coordinate == coordinate {return set.title, coordinate, true}
+	}
+	identifier := coordinate[len("30030:") + 65:]
+	return identifier != "" ? identifier : tr("Emoji set"), coordinate, true
+}
+
+// Hover card over a reaction chip: the emoji and its count, who sent
+// it, and where a custom emoji's art comes from. Opened by the pointer
+// (`pointed`), it takes the pointer: a transparent bridge spans the gap
+// to the chip, and the card stays open while the pointer is on either.
+// Opened by keyboard focus alone, clicks pass through it.
+//
+//   ╭──────────────────────────╮
+//   │ ▣  3 reactions           │
+//   │    :party:               │
+//   ├──────────────────────────┤
+//   │ ◉ alice                  │  click: their profile
+//   │ ◉ bob                    │
+//   │ +1 more                  │  click: reaction details
+//   ├──────────────────────────┤
+//   │ FROM           [ + Add ] │  click FROM: the set in Settings;
+//   │ Vector Pixel Pack        │  Add, for an emoji this device
+//   ╰──────────────────────────╯  lacks, imports it from the set
+//          ┊ bridge ┊
+//          [ ▣ 3 ]
+@(private)
+reaction_peek :: proc(
+	id: nendo.Id,
+	strip: nendo.Id,
+	message: string,
+	chip: Reaction_Ui,
+	pointed: bool,
+) {
 	anchor := nendo.element(id)
 	if !anchor.found {return}
 	view := nendo.element(nendo.id("Timeline")).rect
 	if g_ui.timeline_focus.id.id == id.id &&
 	   !timeline_button_visible(id, reaction_clip(view, strip)) {return}
-	PEEK_NAMES :: 3
-	LINE_H :: 18
-	shown := min(PEEK_NAMES, len(senders))
+	PEEK_ROWS :: 5
+	HEAD_H :: 52
+	ROW_H :: 32
+	FOOT_H :: 52
+	GAP :: 6
+	senders := chip.senders
+	shown := min(PEEK_ROWS, len(senders))
 	more := len(senders) - shown
-	width := min(f32(174), view.width - 16)
-	height := f32(shown + int(more > 0)) * LINE_H + 12
+	source, set, addable := reaction_emoji_source(chip.emoji)
+	code, custom := emoji_shortcode(chip.emoji)
+	width := min(f32(240), view.width - 16)
+	height := f32(HEAD_H + 1 + 8 + (shown + int(more > 0)) * ROW_H)
+	if source != "" {height += 1 + FOOT_H}
 	r := anchor.rect
-	y := r.y - height - 6
-	if y < view.y + 8 {y = r.y + r.height + 6}
+	above := r.y - height - GAP >= view.y + 8
+	y := above ? r.y - height - GAP : r.y + r.height
 	x := clamp(r.x + (r.width - width) / 2, view.x + 8, view.x + view.width - width - 8)
-	top := clamp(y, 8, max(8, f32(rl.GetScreenHeight()) / UI_ZOOM - height - 8))
-	if nendo.box(nendo.id_local("ReactionPeek"))(
+	top := clamp(y, 8, max(8, f32(rl.GetScreenHeight()) / UI_ZOOM - height - GAP - 8))
+	reaction_peek_chip, reaction_peek_pointed = id.id, pointed
+	if nendo.box(nendo.id("ReactionPeek"))(
 	{
 		width = nendo.fixed(width),
 		direction = .Column,
-		padding = {left = 10, right = 10, top = 6, bottom = 6},
-		floating = {attach_to = .Root, z = 18, offset = {x, top}, pointer = .Passthrough},
-		color = TOOLTIP,
-		radius = rr(6),
+		padding = {top = above ? 0 : GAP, bottom = above ? GAP : 0},
+		floating = {
+			attach_to = .Root,
+			z = 18,
+			offset = {x, top},
+			pointer = pointed ? .Capture : .Passthrough,
+		},
+	},
+	) {
+		if nendo.box(nendo.id("ReactionPeekCard"))(
+		{
+			width = nendo.grow(),
+			direction = .Column,
+			color = CARD,
+			radius = rr(10),
+			border = {color = ELEVATED_BORDER, width = bw()},
+		},
+		) {
+			if nendo.box(nendo.id("ReactionPeekHead"))(
+			{
+				width = nendo.grow(),
+				height = nendo.fixed(HEAD_H),
+				padding = {left = 12, right = 12},
+				gap = 10,
+				align = {y = .Center},
+			},
+			) {
+				if tex := emoji_tex(chip.emoji); tex != nil {
+					if nendo.box()({width = nendo.fixed(28), aspect = 1, image = tex}) {}
+				} else if !custom {
+					nendo.text(chip.emoji, {font = FONT_BODY, size = 22, color = TEXT, wrap = .None})
+				}
+				if nendo.box()({width = nendo.grow(), direction = .Column, gap = 2}) {
+					nendo.text(
+						fmt.tprintf(
+							tr(len(senders) == 1 ? N_("%d reaction") : N_("%d reactions")),
+							len(senders),
+						),
+						{font = FONT_BODY, size = 13, color = TEXT_DIM, wrap = .None},
+					)
+					if custom {
+						nendo.text(
+							text_ellipsis(
+								fmt.tprintf(":%s:", code),
+								width - 74,
+								FONT_BODY,
+								11,
+							),
+							{font = FONT_BODY, size = 11, color = TEXT_LO, wrap = .None},
+						)
+					}
+				}
+			}
+			if nendo.box()({width = nendo.grow(), height = nendo.fixed(1), color = DIVIDER}) {}
+			if nendo.box()({width = nendo.grow(), direction = .Column, padding = nendo.pad(4)}) {
+				for sender, i in senders[:shown] {
+					if nendo.box(nendo.id("ReactionPeekSender", u32(i)))(
+					{
+						width = nendo.grow(),
+						height = nendo.fixed(ROW_H),
+						padding = {left = 8, right = 8},
+						gap = REACTION_SENDER_GAP + 2,
+						align = {y = .Center},
+						color = pointed && hovered() ? HOVER : {},
+						radius = rr(6),
+					},
+					) {
+						if pointed && hovered() {reaction_peek_hover = {message = message, sender = sender}}
+						reaction_sender(sender, width - 24, TEXT, 13, 22)
+					}
+				}
+				if more > 0 {
+					if nendo.box(nendo.id("ReactionPeekMore"))(
+					{
+						width = nendo.grow(),
+						height = nendo.fixed(ROW_H),
+						padding = {left = 8, right = 8},
+						align = {y = .Center},
+						color = pointed && hovered() ? HOVER : {},
+						radius = rr(6),
+					},
+					) {
+						if pointed && hovered() {reaction_peek_hover = {message = message}}
+						nendo.text(
+							fmt.tprintf(tr("+%d more"), more),
+							{font = FONT_BODY, size = 12, color = TEXT_DIM, wrap = .None},
+						)
+					}
+				}
+			}
+			if source != "" {
+				if nendo.box()({width = nendo.grow(), height = nendo.fixed(1), color = DIVIDER}) {}
+				if nendo.box()(
+				{
+					width = nendo.grow(),
+					padding = {left = 4, right = 8, top = 4, bottom = 4},
+					gap = 4,
+					align = {y = .Center},
+				},
+				) {
+					link := set != ""
+					title_w := width - 28 - (link ? 22 : 0) - (addable ? 80 : 0)
+					if nendo.box(nendo.id("ReactionPeekSet"))(
+					{
+						width = nendo.grow(),
+						height = nendo.fixed(FOOT_H - 8),
+						padding = {left = 8, right = 8},
+						gap = 8,
+						align = {y = .Center},
+						color = link && pointed && hovered() ? HOVER : {},
+						radius = rr(6),
+					},
+					) {
+						// The coordinate borrows emoji_sources or remote_emoji_sets,
+						// which a drain between this build and the click can free.
+						if link && pointed && hovered() {
+							reaction_peek_hover = {
+								message = message,
+								set     = strings.clone(set, context.temp_allocator),
+							}
+						}
+						if nendo.box()({width = nendo.grow(), direction = .Column, gap = 2}) {
+							nendo.text(
+								tr("FROM"),
+								{font = FONT_BODY, size = 10, color = TEXT_LO},
+							)
+							nendo.text(
+								text_ellipsis(source, title_w, FONT_BODY, 13),
+								{
+									font = FONT_BODY,
+									size = 13,
+									color = link ? ACCENT : TEXT,
+									wrap = .None,
+								},
+							)
+						}
+						if link {
+							nendo.text(ICON_RIGHT, {font = FONT_ICON, size = 11, color = TEXT_DIM})
+						}
+					}
+					if addable {reaction_peek_add(message, set, code, pointed)}
+				}
+			}
+		}
+	}
+}
+
+// Add on a received emoji's card: imports that one emoji from the set
+// its reaction named. While it runs the button spins; another emoji set
+// job leaves it disabled.
+@(private = "file")
+reaction_peek_add :: proc(message, set, code: string, pointed: bool) {
+	job := g_ui.emoji_sets_job
+	adding := job != nil && job.op == .Add && job.code == code
+	ready := job == nil && pointed
+	if nendo.box(nendo.id("ReactionPeekAdd"))(
+	{
+		height = nendo.fixed(30),
+		padding = {left = 10, right = 12},
+		gap = 6,
+		align = {y = .Center},
+		color = ready && hovered() ? HOVER : ROW_BG,
+		radius = rr(8),
 		border = {color = ELEVATED_BORDER, width = bw()},
 	},
 	) {
-		for sender, i in senders[:shown] {
-			if nendo.box(nendo.id_local("ReactionPeekLine", u32(i)))(
-			{height = nendo.fixed(LINE_H), align = {y = .Center}, gap = REACTION_SENDER_GAP},
-			) {
-				reaction_sender(sender, width - 20, POPOVER_TEXT, 12)
+		if adding {
+			emoji_sets_spinner("ReactionPeekAddSpin")
+			nendo.text(tr("Adding…"), {font = FONT_BODY, size = 13, color = TEXT_DIM})
+		} else {
+			if ready && hovered() {
+				reaction_peek_hover = {
+					message = message,
+					set     = strings.clone(set, context.temp_allocator),
+					add     = code,
+				}
 			}
-		}
-		if more > 0 {
-			nendo.text(
-				fmt.tprintf(tr("+%d more"), more),
-				{
-					font = FONT_BODY,
-					size = 11,
-					line_height = LINE_H,
-					color = TEXT_DIM,
-					wrap = .None,
-				},
-			)
+			ink := job != nil ? TEXT_LO : TEXT
+			nendo.text("+", {font = FONT_BODY, size = 16, color = ink})
+			nendo.text(tr("Add"), {font = FONT_BODY, size = 13, color = ink})
 		}
 	}
+}
+
+@(private)
+handle_reaction_peek_click :: proc(ui: ^Ui_State, client: ^marmot.Client) {
+	hit := reaction_peek_hover
+	reaction_peek_hover = {}
+	if hit.message == "" || !mouse_released() {return}
+	switch {
+	case hit.add != "":
+		naddr := coordinate_naddr(hit.set)
+		defer delete(naddr)
+		emoji_sets_job_start(ui, .Add, address = naddr, code = hit.add)
+		if ui.emoji_sets_job != nil && ui.emoji_sets_job.op == .Add {
+			set_status(ui, fmt.aprintf(tr("Adding :%s:..."), hit.add), .Info)
+		}
+	case hit.set != "":
+		reaction_open_emoji_set(ui, client, hit.set)
+	case hit.sender != "":
+		open_peer(
+			ui,
+			client,
+			hit.sender,
+			profile_label(client, hit.sender),
+			profile_info(client, hit.sender).pic_url,
+		)
+	case:
+		reaction_modal_open(ui, hit.message, {})
+	}
+}
+
+// Show an emoji set in Settings > Chats, fetched by its address the same
+// way a pasted naddr is. A fetch already running keeps the address in
+// the field for Refresh.
+@(private = "file")
+reaction_open_emoji_set :: proc(ui: ^Ui_State, client: ^marmot.Client, coordinate: string) {
+	naddr := coordinate_naddr(coordinate)
+	if naddr == "" {return}
+	defer delete(naddr)
+	settings_open(ui, client, .Chats, anchor = "EmojiSetsBrowse")
+	ui.emoji_sets_open = true
+	ui.emoji_sets_selected = -1
+	clear(&ui.emoji_sets_query)
+	append(&ui.emoji_sets_query, naddr)
+	emoji_sets_job_start(ui, .Browse)
 }
 
 @(private)
@@ -505,7 +793,7 @@ reaction_details_lines :: proc(chips: []Reaction_Ui, count: int, width: f32) {
 						nendo.text(chip.label, {font = FONT_TITLE, size = 13, color = TEXT})
 					}
 				} else {
-					reaction_sender(chip.senders[i - start - 1], width, TEXT, 13)
+					reaction_sender(chip.senders[i - start - 1], width, TEXT, 13, 14)
 				}
 			}
 		}

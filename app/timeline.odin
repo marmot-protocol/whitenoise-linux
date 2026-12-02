@@ -2008,16 +2008,19 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 									},
 								)
 							}
+							// The peek stays up while the pointer crosses
+							// from the chip onto it. One opened by keyboard
+							// focus lets the pointer through.
 							if g_ui != nil &&
 							   len(chip.senders) > 0 &&
-							   (focused ||
-									   (hovered() &&
-											   !rl.TouchActive() &&
-											   g_ui.timeline_focus.strip.id == 0)) &&
 							   !g_ui.ctx_open &&
 							   !g_ui.picker_open &&
 							   !modal_open(g_ui) {
-								reaction_peek(id, strip, chip.senders)
+								pointed :=
+									(hovered() || reaction_peek_held(id)) &&
+									!rl.TouchActive() &&
+									g_ui.timeline_focus.strip.id == 0
+								if focused || pointed {reaction_peek(id, strip, msg.id, chip, pointed)}
 							}
 						}
 					}

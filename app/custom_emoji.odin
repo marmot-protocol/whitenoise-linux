@@ -106,7 +106,7 @@ emoji_basename :: proc(name: string) -> string {
 // First click arms this file. The second removes it. The arm is the
 // filename, so a rescan that reorders the chips cannot confirm another.
 emoji_remove :: proc(ui: ^Ui_State, name: string) {
-	if ui.emoji_sets_job != nil && ui.emoji_sets_job.op == .Import {return}
+	if emoji_sets_writing(ui) {return}
 	if !owned_arm(ui, fmt.tprintf("EmojiDelete:%s", name)) {
 		return
 	}
@@ -126,7 +126,7 @@ emoji_remove :: proc(ui: ^Ui_State, name: string) {
 
 custom_emoji_scan :: proc() {
 	// The worker owns disk publication until drain; never block a frame on IO.
-	if g_ui != nil && g_ui.emoji_sets_job != nil && g_ui.emoji_sets_job.op == .Import {return}
+	if g_ui != nil && emoji_sets_writing(g_ui) {return}
 	coordinate: string
 	if g_ui != nil {
 		if pack := picker_pack_at(g_ui.picker_pack, g_ui.picker_pack_revision); pack != nil {
@@ -544,7 +544,7 @@ cancel_staged_emoji :: proc(ui: ^Ui_State) {
 // is sanitized to [a-z0-9_], NIP-30's shortcode alphabet, which is
 // also safe as a filename.
 save_staged_emoji :: proc(ui: ^Ui_State) {
-	if ui.emoji_sets_job != nil && ui.emoji_sets_job.op == .Import {return}
+	if emoji_sets_writing(ui) {return}
 	code := strings.builder_make(context.temp_allocator)
 	for c in ui.emoji_name {
 		switch {
@@ -634,6 +634,11 @@ remote_emoji_tex: map[string]^rl.Texture2D
 // remote_emoji_tex so a later message can still supply the image.
 remote_emoji_missed: map[string]bool
 
+// Shortcode → the "30030:<author>:<d>" set address a received reaction
+// named for it (owned keys and values), so the reaction card can link
+// and add a set this device doesn't have. Session-only, like the above.
+remote_emoji_sets: map[string]string
+
 // The shortcode inside a ":code:" reaction or recent, ok = false for a
 // plain emoji.
 emoji_shortcode :: proc(emoji: string) -> (code: string, ok: bool) {
@@ -648,6 +653,33 @@ emoji_shortcode :: proc(emoji: string) -> (code: string, ok: bool) {
 emoji_file_for :: proc(code: string) -> string {
 	if slot, found := emoji_file_slot(code); found {return custom_emoji_names[slot]}
 	return ""
+}
+
+// The address of the NIP-51 set a shortcode's stored file was imported
+// from, "" for the user's own files, builtins and sets no naddr can
+// address. It rides as the fourth value of the NIP-30 emoji tag, so
+// receivers can find and add the set.
+@(private)
+emoji_set_for :: proc(code: string) -> string {
+	name := emoji_file_for(code)
+	if name == "" {return ""}
+	_, _, coordinate := emoji_source_for(name)
+	return emoji_set_address_ok(coordinate) ? coordinate : ""
+}
+
+// A NIP-30 emoji tag's optional fourth value: "30030:<author hex>:<d>".
+// The d tag is capped at 255 bytes, the most an naddr can carry, so the
+// card's link and Add can always address the set.
+@(private)
+emoji_set_address_ok :: proc(value: string) -> bool {
+	PREFIX :: "30030:"
+	if !strings.has_prefix(value, PREFIX) || len(value) < len(PREFIX) + 65 {return false}
+	author := value[len(PREFIX):][:64]
+	return(
+		value[len(PREFIX) + 64] == ':' &&
+		sticker_hex(author) &&
+		len(value) - len(PREFIX) - 65 <= 255 \
+	)
 }
 
 @(private = "file")
@@ -708,21 +740,26 @@ emoji_payload :: proc(code: string) -> (name: string, data: []u8) {
 }
 
 // The NIP-30 shortcode an attachment defines: the emoji tag whose url
-// is one of the reference's locators. "" = an ordinary attachment.
+// is one of the reference's locators, with the set address the tag
+// names. "" = an ordinary attachment, or a tag without a valid set.
 emoji_tag_code :: proc(
 	tags: []marmot.Message_Tag,
 	ref: ^marmot.Media_Attachment_Reference,
-) -> string {
+) -> (
+	code, set: string,
+) {
 	for tag in tags {
 		if tag.values_len < 3 || string(tag.values[0]) != "emoji" {
 			continue
 		}
 		url := string(tag.values[2])
 		for locator in ref.locators[:ref.locators_len] {
-			if string(locator.value) == url {
-				return string(tag.values[1])
+			if string(locator.value) != url {continue}
+			if tag.values_len >= 4 && emoji_set_address_ok(string(tag.values[3])) {
+				set = string(tag.values[3])
 			}
+			return string(tag.values[1]), set
 		}
 	}
-	return ""
+	return
 }

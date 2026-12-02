@@ -951,6 +951,14 @@ nev_highlight_ref :: proc(name, value: string) -> string {
 		if !valid || len(bytes) != len(digest) {return ""}
 		return bech32_encode("note", digest[:])
 	}
+	return coordinate_naddr(value)
+}
+
+// An owned naddr for a "<kind>:<author hex>:<d tag>" coordinate, "" when
+// the coordinate is malformed.
+@(private)
+coordinate_naddr :: proc(value: string) -> string {
+	digest: [32]u8
 	first := strings.index(value, ":")
 	if first < 0 {return ""}
 	second := strings.index(value[first + 1:], ":")

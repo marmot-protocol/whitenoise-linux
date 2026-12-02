@@ -71,6 +71,7 @@ Media_Job :: struct {
 	queued_at:      time.Tick,
 	external_gif:   bool,
 	reaction:       bool, // .Emoji: find the reference on the kind-7 naming `key`
+	emoji_set:      string, // that kind-7's emoji set address, "" when it names none
 }
 @(private)
 media_jobs: [dynamic]^Media_Job
@@ -385,6 +386,11 @@ reaction_emoji_ref :: proc(job: ^Media_Job) -> bool {
 			   string(tag.values[0]) == "emoji" &&
 			   string(tag.values[1]) == job.key {
 				id, url = string(record.message_id_hex), string(tag.values[2])
+				set := tag.values_len >= 4 ? string(tag.values[3]) : ""
+				if emoji_set_address_ok(set) {
+					delete(job.emoji_set)
+					job.emoji_set = strings.clone(set)
+				}
 			}
 		}
 	}
@@ -502,6 +508,16 @@ media_worker :: proc(t: ^thread.Thread) {
 media_publish :: proc(job: ^Media_Job) {
 	timing_start := time.tick_now()
 	defer local_timing_end(.media_apply, timing_start)
+	// A reaction names its set even when its image never arrives.
+	if job.emoji_set != "" {
+		if old, found := remote_emoji_sets[job.key]; found {
+			delete(old)
+			remote_emoji_sets[job.key] = job.emoji_set
+		} else {
+			remote_emoji_sets[strings.clone(job.key)] = job.emoji_set
+		}
+		job.emoji_set = ""
+	}
 	// A sticker's display finish must not replace an ordinary photo's texture.
 	key := job.kind == .Sticker ? fmt.aprintf("sticker:%s", job.key) : strings.clone(job.key)
 	switch job.kind {
@@ -582,6 +598,7 @@ media_job_free :: proc(job: ^Media_Job) {
 	delete(r.locators[:r.locators_len])
 	delete_key(&media_inflight, Media_Key{job.key, job.kind})
 	delete(job.key)
+	delete(job.emoji_set)
 	free(job)
 }
 

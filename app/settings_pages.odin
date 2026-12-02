@@ -1115,6 +1115,7 @@ emoji_sets_feedback :: proc(ui: ^Ui_State) {
 			label := tr("Loading emoji sets...")
 			if job.op == .Preview {label = tr("Loading emoji previews...")}
 			if job.op == .Import {label = tr("Importing emoji...")}
+			if job.op == .Add {label = fmt.tprintf(tr("Adding :%s:..."), job.code)}
 			if nendo.box(nendo.id("EmojiSetsLoadLabel"))(
 			{width = nendo.grow(), gap = 10, align = {y = .Center}},
 			) {

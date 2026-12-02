@@ -395,6 +395,8 @@ session_media_clear :: proc() {
 	session_textures_clear(&media_textures)
 	session_textures_clear(&original_textures)
 	session_textures_clear(&remote_emoji_tex)
+	for code, set in remote_emoji_sets {delete(code); delete(set)}
+	clear(&remote_emoji_sets)
 	session_textures_clear(&picker_pack_icons)
 	profile_session_clear()
 	clear(&blob_sizes)
@@ -414,6 +416,7 @@ session_media_clear :: proc() {
 	stt_hover = {}
 	att_hover = {}
 	mention_hover, link_hover, img_link_hover, profile_card_hover = "", "", "", ""
+	reaction_peek_hover = {}
 	img_link_cells = nil
 	md_code_hover = ""
 }

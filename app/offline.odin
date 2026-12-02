@@ -50,10 +50,11 @@ send_retryable :: proc(s: marmot.Status) -> bool {
 // On-disk shapes; media_type is re-derived from the name on load so
 // the Pending_Att keeps its static-literal contract.
 Offline_Att :: struct {
-	name:  string,
-	dim:   string, // "WxH", "" for non-images
-	data:  string, // base64 plaintext bytes
-	emoji: string, // NIP-30 shortcode, "" for ordinary attachments
+	name:      string,
+	dim:       string, // "WxH", "" for non-images
+	data:      string, // base64 plaintext bytes
+	emoji:     string, // NIP-30 shortcode, "" for ordinary attachments
+	emoji_set: string, // the set address the shortcode came from, ""
 }
 
 Offline_Item :: struct {
@@ -143,7 +144,13 @@ save_offline :: proc(ui: ^Ui_State) {
 			b64 := base64.encode(a.data, base64.ENC_TABLE, context.temp_allocator)
 			append(
 				&item.atts,
-				Offline_Att{name = a.name, dim = a.dim, data = b64, emoji = a.emoji},
+				Offline_Att {
+					name = a.name,
+					dim = a.dim,
+					data = b64,
+					emoji = a.emoji,
+					emoji_set = a.emoji_set,
+				},
 			)
 		}
 		append(&items, item)
@@ -215,6 +222,7 @@ load_offline :: proc(ui: ^Ui_State) {
 				delete(att.name)
 				delete(att.dim)
 				delete(att.emoji)
+				delete(att.emoji_set)
 				continue
 			}
 			a := Pending_Att {
@@ -223,6 +231,7 @@ load_offline :: proc(ui: ^Ui_State) {
 				dim        = att.dim,
 				data       = bytes,
 				emoji      = att.emoji,
+				emoji_set  = att.emoji_set,
 			}
 			if strings.has_prefix(a.media_type, "image/") {
 				ext := strings.clone_to_cstring(
@@ -263,6 +272,7 @@ offline_clear :: proc(ui: ^Ui_State) {
 			delete(att.dim)
 			delete(att.data)
 			delete(att.emoji)
+			delete(att.emoji_set)
 		}
 		delete(item.atts)
 	}

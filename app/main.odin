@@ -1390,6 +1390,7 @@ app_main :: proc() {
 			reply_jump_hover = ""
 			mention_hover = ""
 			profile_card_hover = ""
+			reaction_peek_hover = {}
 			clear(&drag_targets)
 			clear(&gcode_bars)
 			clear(&video_bars)
@@ -1977,6 +1978,7 @@ app_main :: proc() {
 				handle_code_click(&ui, client)
 				handle_pdf_full(&ui, client)
 				handle_profile_card_click(&ui, client)
+				handle_reaction_peek_click(&ui, client)
 				handle_mention_click(&ui, client)
 				handle_img_retry(&ui, client)
 				handle_media_retry(&ui, client)
