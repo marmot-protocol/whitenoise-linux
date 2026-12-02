@@ -463,6 +463,20 @@ Chat_List_Row :: struct {
 	leave_blocked:               bool,
 }
 
+// Full mirror of MarmotChatNotificationSettings: a conversation's mute,
+// which MDK syncs to the account's linked devices.
+Chat_Notification_Settings :: struct {
+	account_ref:        cstring,
+	account_id_hex:     cstring,
+	group_id_hex:       cstring,
+	muted:              bool,
+	has_muted_until_ms: bool, // unset means muted indefinitely
+	muted_until_ms:     i64,
+	updated_at_ms:      i64,
+}
+
+#assert(size_of(Chat_Notification_Settings) == 48)
+
 // Selected names and avatars from the runtime, including unnamed DMs.
 Presentation_Text :: struct {
 	tag:  enum i32 {
@@ -2114,6 +2128,10 @@ foreign lib {
 	reply_to_message :: proc(client: ^Client, account_ref: cstring, group_id_hex: cstring, target_message_id: cstring, text: cstring, out: ^^Send_Summary) -> Status ---
 
 	set_group_archived :: proc(client: ^Client, account_ref: cstring, group_id_hex: cstring, archived: bool, out: ^^App_Group_Record) -> Status ---
+	// Timed when has_muted_until_ms is set; otherwise indefinite.
+	set_chat_muted :: proc(client: ^Client, account_ref, group_id_hex: cstring, has_muted_until_ms: u8, muted_until_ms: i64, out: ^^Chat_Notification_Settings) -> Status ---
+	clear_chat_muted :: proc(client: ^Client, account_ref, group_id_hex: cstring, out: ^^Chat_Notification_Settings) -> Status ---
+	chat_notification_settings_free :: proc(ptr: ^Chat_Notification_Settings) ---
 	leave_group :: proc(client: ^Client, account_ref: cstring, group_id_hex: cstring, out: ^^Send_Summary) -> Status ---
 	forget_solo_group_local :: proc(client: ^Client, account_ref: cstring, group_id_hex: cstring, out_forgotten: ^bool) -> Status ---
 	accept_group_invite :: proc(client: ^Client, account_ref: cstring, group_id_hex: cstring, out: ^^App_Group_Record) -> Status ---

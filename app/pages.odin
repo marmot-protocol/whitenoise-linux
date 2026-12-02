@@ -1918,6 +1918,7 @@ row_to_ui :: proc(
 		at                  = format_activity(row.activity_sort_at),
 		activity_at         = row.activity_sort_at,
 		unread              = row.unread_count,
+		unread_mentions     = row.unread_mention_count,
 		archived            = row.archived,
 		pending             = row.pending_confirmation,
 		accepted            = !row.pending_confirmation && row.self_membership == .MEMBER && !row.leave_request_pending,
@@ -1930,8 +1931,7 @@ row_to_ui :: proc(
 		avatar_url          = strings.clone(avatar_url),
 		avatar_key          = strings.clone(avatar_key),
 		image_hash          = strings.clone(image_hash),
-		// Row badges and the notification gate also honor the app's local mute.
-		muted               = row.muted || (g_prefs != nil && g_prefs.muted_ids[string(row.group_id_hex)]),
+		// The UI thread folds these into the chat's alert choice (chat_notify_mode).
 		native_muted        = row.muted,
 		has_muted_until     = row.has_muted_until_ms,
 		muted_until         = row.muted_until_ms,

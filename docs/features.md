@@ -263,7 +263,7 @@ Each folder and nested rule group can match all of its children or any one of th
 | Has pending sends | Has a message queued, sending, or waiting to retry |
 | Is a direct chat, Is a group chat | Has the selected conversation type |
 | Is accepted | Was started or accepted by you |
-| Is muted | Is currently muted |
+| Is muted | Has notifications set to **Nothing** |
 | Is pinned | Is pinned in your chat list |
 | Is archived | Is in Archive |
 
@@ -524,6 +524,18 @@ In **Account & devices**, use **Copy** to copy your full public key without disp
 In **Help & about**, select **Reach out to support** to open a private chat with White Noise support.
 
 Under **Notifications**, turning off desktop alerts disables their sound, preview, and test controls without resetting them. **Message tones** controls the sounds inside White Noise separately.
+
+Each chat has its own notification choice for each account, under **Notifications** in **Chat settings** or **Group settings**:
+
+| Choice | Ordinary message | Message that mentions you |
+| --- | --- | --- |
+| All messages | Alerts | Alerts |
+| Only mentions | Stays quiet | Alerts |
+| Nothing | Stays quiet | Stays quiet |
+
+**Nothing** mutes the chat, and the mute also applies on your linked devices. A chat muted on a linked device shows **Nothing** here. **All messages** and **Only mentions** apply on this device, and both unmute the chat. **Mute** in a chat's menu picks **Nothing**, and **Unmute** picks **All messages**.
+
+New chats start at **All messages**. Chats muted on this device before this choice existed start at **Nothing**. The choice only affects desktop alerts; unread counts stay the same.
 
 Some themes change more than colors:
 

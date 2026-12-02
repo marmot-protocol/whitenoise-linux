@@ -2,11 +2,8 @@
 // mute, mark read/unread, folders, export) plus the folder modal and
 // the rail ordering and folder navigation they drive.
 //
-// marmot's C API exports no per-group pin, mute or mark-unread setter
-// (only marmot_set_group_archived and marmot_mark_timeline_message_read),
-// so those three live in Prefs, keyed by group id. The local mute is
-// folded into the row's `muted` flag in row_to_ui, which is what the
-// notification gate already reads.
+// Pins and manual unread reminders live in Prefs, keyed by group id.
+// Mute is MDK's synced chat mute (chat_notify_mode_choose in notify.odin).
 package main
 
 import "core:fmt"
@@ -307,7 +304,8 @@ chat_row_menu :: proc(ui: ^Ui_State) {
 			chat_is_dm(chat^) ? tr("Chat settings") : tr("Group settings"),
 		)
 		ctx_item("RowPin", ICON_PIN, ui.prefs.pinned[key] ? tr("Unpin") : tr("Pin to top"))
-		ctx_item("RowMute", ICON_BELL_OFF, ui.prefs.muted_ids[key] ? tr("Unmute") : tr("Mute"))
+		muted := chat_notify_mode(ui, chat^, notify_now_ms()) == .Nothing
+		ctx_item("RowMute", ICON_BELL_OFF, muted ? tr("Unmute") : tr("Mute"))
 		if chat.unread > 0 || ui.prefs.unread_ids[key] {
 			ctx_item("RowRead", ICON_ENVELOPE_OPEN, tr("Mark read"))
 		} else {
@@ -1281,9 +1279,10 @@ handle_row_menu :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		return
 	}
 	if nendo.pointer_over(nendo.id("RowMute")) {
-		toggle_flag(&ui.prefs.muted_ids, gid)
-		save_settings(ui)
-		refresh_after_action(ui, client) // row_to_ui folds the flag back in
+		// The quick toggle covers the two ends; Chat settings has all three.
+		chat := ui.chats[index]
+		muted := chat_notify_mode(ui, chat, notify_now_ms()) == .Nothing
+		chat_notify_mode_choose(ui, client, chat, muted ? .All : .Nothing)
 		return
 	}
 	if nendo.pointer_over(nendo.id("RowRead")) {

@@ -42,6 +42,7 @@ chat_read_row_apply :: proc(
 	if last := row.last_message;
 	   explicit || (last != nil && chat.last_id == string(last.message_id_hex)) {
 		chat.unread = row.unread_count
+		chat.unread_mentions = row.unread_mention_count
 		chat.unread_mention &= row.unread_mention_count > 0
 		if first := string(row.first_unread_message_id_hex); chat.first_unread != first {
 			delete(chat.first_unread)

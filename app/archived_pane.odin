@@ -161,7 +161,7 @@ archived_row :: proc(index: u32, chat: Chat_Row_Ui) {
 			},
 			) {
 				chat_timestamp(index, chat)
-				if chat.muted {
+				if g_ui != nil && chat_notify_mode(g_ui, chat, notify_now_ms()) == .Nothing {
 					nendo.text(ICON_BELL_OFF, {font = FONT_ICON, size = 10, color = TEXT_LO})
 				}
 				if chat.unread > 0 {

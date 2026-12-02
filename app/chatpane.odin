@@ -943,6 +943,7 @@ info_settings_page :: proc(ui: ^Ui_State, col_w: f32) {
 			)
 		}
 	}
+	if !notes {info_notify_card(ui)}
 
 	// Group timer, an MLS setting shared by every member; MDK
 	// stamps each new message and prunes after expiry.
@@ -1009,6 +1010,43 @@ info_settings_page :: proc(ui: ^Ui_State, col_w: f32) {
 			)
 		}
 		if hovered() {cursor_raise(.Pointer)}
+	}
+}
+
+// The chat's alert choice for the signed-in account. Only desktop alerts
+// follow it; unread counts and badges stay the same.
+@(private = "file")
+info_notify_card :: proc(ui: ^Ui_State) {
+	if ui.selected < 0 || ui.selected >= len(ui.chats) {return}
+	if nendo.box(nendo.id("InfoNotifyCard"))(info_card()) {
+		row_labels(
+			tr("Notifications"),
+			ui.prefs.notify_desktop ? tr("Choose which new messages in this chat alert you. Nothing also mutes it on your linked devices.") : tr("Desktop notifications are off in Settings. This choice applies when you turn them on."),
+		)
+		current := chat_notify_mode(ui, ui.chats[ui.selected], notify_now_ms())
+		labels := [Chat_Notify_Mode]string {
+			.All      = tr("All messages"),
+			.Mentions = tr("Only mentions"),
+			.Nothing  = tr("Nothing"),
+		}
+		for mode in Chat_Notify_Mode {
+			selected := mode == current
+			if nendo.box(nendo.id("NotifyMode", u32(mode)))(
+			{
+				width = nendo.grow(),
+				height = nendo.fit(min = tap_size() ? tap_min() : 0),
+				padding = nendo.pad(8),
+				gap = 8,
+				align = {y = .Center},
+				color = hovered() ? HOVER : ROW_BG,
+				radius = rr(8),
+			},
+			) {
+				settings_radio_mark(selected)
+				nendo.text(labels[mode], {font = FONT_BODY, size = 13, color = TEXT})
+				if hovered() && !selected {cursor_raise(.Pointer)}
+			}
+		}
 	}
 }
 

@@ -72,11 +72,11 @@ Prefs :: struct {
 	rail_w:                int, // chat-list card width
 	panel_w:               int, // members/info panel width
 	rail_collapsed:        bool, // rail shrinks to the icon nav
-	// Chat-list row actions (rowactions.odin). marmot's C API exports
-	// no pin/mute/mark-unread setter (only archive and mark-read), so
-	// all four are local-only, keyed by group id.
+	// Chat-list row actions (rowactions.odin). Pins, manual unread
+	// reminders and alert choices are local-only; mute is MDK's.
 	pinned:                map[string]bool, // sorts above the rest of the rail
-	muted_ids:             map[string]bool, // folded into the row's muted flag
+	notify_modes:          map[string]Chat_Notify_Mode, // "account:group" → All or Mentions while unmuted
+	muted_ids:             map[string]bool, // legacy mutes by group id; read as Nothing until a mode is set
 	unread_ids:            map[string]bool, // manual unread reminder
 	folders:               [dynamic]string, // user-defined folder names
 	folder_of:             map[string]string, // chat id → folder name

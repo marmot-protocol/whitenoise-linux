@@ -2767,6 +2767,14 @@ handle_members :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				}
 			}
 		}
+		if ui.selected >= 0 && ui.selected < len(ui.chats) && mouse_released() {
+			for mode in Chat_Notify_Mode {
+				if nendo.pointer_over(nendo.id("NotifyMode", u32(mode))) {
+					chat_notify_mode_choose(ui, client, ui.chats[ui.selected], mode)
+					return
+				}
+			}
+		}
 	}
 	// Member-row nickname editor: Enter saves (empty clears), Escape
 	// drops it without saving. load_members refreshes the row name.

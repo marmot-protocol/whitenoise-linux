@@ -381,14 +381,15 @@ chat_row :: proc(index: u32, chat: Chat_Row_Ui, active: bool, chip: Row_Chip) {
 								)
 							}
 							// Row-action markers (rowactions.odin): pinned rows lead
-							// the rail, muted rows raise no notification.
+							// the rail, muted rows (Nothing) raise no notification.
 							if g_prefs != nil && g_prefs.pinned[chat.group_id] {
 								nendo.text(
 									ICON_PIN,
 									{font = FONT_ICON, size = 10, color = ACCENT_DIM},
 								)
 							}
-							if chat.muted {
+							if g_ui != nil &&
+							   chat_notify_mode(g_ui, chat, notify_now_ms()) == .Nothing {
 								nendo.text(
 									ICON_BELL_OFF,
 									{font = FONT_ICON, size = 10, color = TEXT_LO},

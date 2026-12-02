@@ -476,29 +476,34 @@ live_apply :: proc(live: ^Live, ui: ^Ui_State, client: ^marmot.Client, job: ^Cha
 		live.refresh_dirty ||= visible_archive_data(ui)
 		return
 	}
-	// Unread counts before the reload, to spot the chats that gained
-	// messages for desktop notifications.
-	old_unread := make(map[string]u64, context.temp_allocator)
+	// Unread and mention counts before the reload, to spot the chats that
+	// gained messages or mentions for desktop notifications.
+	old_counts := make(map[string][2]u64, context.temp_allocator)
 	for chat in ui.chats {
-		old_unread[chat.group_id] = chat.unread
+		old_counts[chat.group_id] = {chat.unread, chat.unread_mentions}
 	}
 	chat_list_apply(ui, job)
 	focused := rl.IsWindowFocused()
-	for chat, i in ui.chats {
+	now_ms := notify_now_ms()
+	for &chat, i in ui.chats {
+		old := old_counts[chat.group_id]
 		gate := Notify_Gate {
 			enabled = ui.prefs.notify_desktop,
 			focused = focused,
 			viewing = i == ui.selected,
-			muted   = chat.muted,
+			mode    = chat_notify_mode(ui, chat, now_ms),
+			mention = chat.unread_mentions > old[1],
 			from_me = chat.last_mine,
 			blocked = chat.last_blocked,
-			fresh   = chat.unread > old_unread[chat.group_id],
+			fresh   = chat.unread > old[0],
 			kind    = chat.last_kind,
 			msg_id  = chat.last_id,
 			seen_id = notify_seen_id(chat.group_id),
 		}
 		if should_notify(gate) {
-			do_notify(ui, chat.title, chat.preview)
+			// With several new messages, the latest may not be the mention.
+			several := gate.mode == .Mentions && chat.unread - old[0] > 1
+			do_notify(ui, chat.title, several ? tr("New mention") : chat.preview)
 		}
 		notify_mark(chat.group_id, chat.last_id)
 	}
