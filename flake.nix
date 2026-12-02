@@ -57,7 +57,6 @@
         gst_all_1.gst-libav
       ];
       commonProfile = ''
-        export RUSTUP_TOOLCHAIN=1.97.1
         export CARGO_TARGET_DIR="''${CARGO_TARGET_DIR:-$PWD/target/nix}"
         export PATH="${llvm.clang}/bin:${llvm.bintools}/bin:${pkgs.rustup}/bin:$PATH"
         export CC="${llvm.clang}/bin/clang"
