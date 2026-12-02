@@ -218,6 +218,7 @@ Forward_Job :: struct {
 	account, source: cstring,
 	refs:            []marmot.Media_Attachment_Reference,
 	emoji:           []string, // NIP-30 shortcode per ref, "" for ordinary attachments
+	emoji_set:       []string, // the set address its emoji tag names, ""
 	invalid:         bool,
 	mutex:           sync.Mutex,
 	done, ok:        bool,
@@ -247,10 +248,12 @@ forward_snapshot :: proc(ui: ^Ui_State, client: ^marmot.Client) -> ^Forward_Job 
 		job.invalid = record.media_len == 0
 		job.refs = make([]marmot.Media_Attachment_Reference, record.media_len)
 		job.emoji = make([]string, record.media_len)
+		job.emoji_set = make([]string, record.media_len)
 		for &r, i in job.refs {
 			ref := media_reference(&record, i)
 			if ref == nil {job.invalid = true; continue}
-			job.emoji[i] = strings.clone(emoji_tag_code(record.tags[:record.tags_len], ref))
+			code, set := emoji_tag_code(record.tags[:record.tags_len], ref)
+			job.emoji[i], job.emoji_set[i] = strings.clone(code), strings.clone(set)
 			r = ref^
 			for field in ([]^cstring{&r.ciphertext_sha256, &r.plaintext_sha256, &r.nonce_hex, &r.file_name, &r.media_type, &r.source_epoch_identity, &r.dim, &r.thumbhash}) {
 				if field^ != nil {field^ = strings.clone_to_cstring(string(field^))}
@@ -271,7 +274,9 @@ forward_snapshot :: proc(ui: ^Ui_State, client: ^marmot.Client) -> ^Forward_Job 
 
 @(private)
 forward_payload_clear :: proc(job: ^Forward_Job) {
-	for a in job.atts {delete(a.name); delete(a.dim); delete(a.data); delete(a.emoji)}
+	for a in job.atts {
+		delete(a.name); delete(a.dim); delete(a.data); delete(a.emoji); delete(a.emoji_set)
+	}
 	delete(job.atts); job.atts = {}
 	for image in job.images {if image.data != nil {rl.UnloadImage(image)}}
 	delete(job.images); job.images = {}
@@ -289,7 +294,9 @@ forward_free :: proc(job: ^Forward_Job) {
 		delete(r.locators[:r.locators_len])
 	}
 	for code in job.emoji {delete(code)}
-	delete(job.emoji); delete(job.refs); delete(job.account); delete(job.source); free(job)
+	for set in job.emoji_set {delete(set)}
+	delete(job.emoji); delete(job.emoji_set)
+	delete(job.refs); delete(job.account); delete(job.source); free(job)
 }
 
 @(private)
@@ -317,6 +324,7 @@ forward_worker :: proc(t: ^thread.Thread) {
 			data       = make([]u8, result.plaintext_len),
 			dim        = strings.clone(string(reference.dim)),
 			emoji      = strings.clone(job.emoji[i]),
+			emoji_set  = strings.clone(job.emoji_set[i]),
 		}
 		copy(att.data, result.plaintext[:result.plaintext_len])
 		marmot.media_download_result_free(result)

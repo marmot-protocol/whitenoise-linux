@@ -283,17 +283,21 @@ test_emoji_codes_in :: proc(t: ^testing.T) {
 	testing.expect_value(t, emoji_file_for("nope"), "")
 }
 
-// A NIP-30 emoji tag claims the attachment whose locator is its url;
-// other attachments and malformed tags stay ordinary.
+// A NIP-30 emoji tag claims the attachment whose locator is its url,
+// with the set address it names; other attachments, malformed tags and
+// malformed addresses stay ordinary.
 @(test)
 test_emoji_tag_code :: proc(t: ^testing.T) {
-	party := [3]cstring{"emoji", "party", "https://b.example/aa"}
+	SET :: "30030:79c2cae114ea28a981e7559b4fe7854a473521a8d22a66bbab9fa248eb820ff6:blobcats"
+	party := [4]cstring{"emoji", "party", "https://b.example/aa", SET}
 	short := [2]cstring{"emoji", "cat"}
 	other := [3]cstring{"t", "cat", "https://b.example/bb"}
-	tags := [3]marmot.Message_Tag {
-		{raw_data(party[:]), 3},
+	loose := [4]cstring{"emoji", "dog", "https://b.example/cc", "30030:not-hex:dogs"}
+	tags := [4]marmot.Message_Tag {
+		{raw_data(party[:]), 4},
 		{raw_data(short[:]), 2},
 		{raw_data(other[:]), 3},
+		{raw_data(loose[:]), 4},
 	}
 
 	loc_a := [2]marmot.Media_Locator {
@@ -301,6 +305,7 @@ test_emoji_tag_code :: proc(t: ^testing.T) {
 		{"blossom", "https://b.example/aa"},
 	}
 	loc_b := [1]marmot.Media_Locator{{"blossom", "https://b.example/bb"}}
+	loc_c := [1]marmot.Media_Locator{{"blossom", "https://b.example/cc"}}
 	ref_a := marmot.Media_Attachment_Reference {
 		locators     = raw_data(loc_a[:]),
 		locators_len = 2,
@@ -309,9 +314,19 @@ test_emoji_tag_code :: proc(t: ^testing.T) {
 		locators     = raw_data(loc_b[:]),
 		locators_len = 1,
 	}
+	ref_c := marmot.Media_Attachment_Reference {
+		locators     = raw_data(loc_c[:]),
+		locators_len = 1,
+	}
 
-	testing.expect_value(t, emoji_tag_code(tags[:], &ref_a), "party")
-	testing.expect_value(t, emoji_tag_code(tags[:], &ref_b), "")
+	code, set := emoji_tag_code(tags[:], &ref_a)
+	testing.expect_value(t, code, "party")
+	testing.expect_value(t, set, SET)
+	code, set = emoji_tag_code(tags[:], &ref_b)
+	testing.expect_value(t, code, "")
+	code, set = emoji_tag_code(tags[:], &ref_c)
+	testing.expect_value(t, code, "dog")
+	testing.expect_value(t, set, "")
 }
 
 // Standalone custom emoji detection and sizing rules.

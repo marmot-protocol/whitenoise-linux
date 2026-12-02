@@ -426,7 +426,7 @@ timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Time
 			outcome := &record.media[j]
 			emoji := ""
 			if outcome.tag == .ACCEPTED {
-				emoji = emoji_tag_code(tags, &outcome.body.accepted.reference)
+				emoji, _ = emoji_tag_code(tags, &outcome.body.accepted.reference)
 			}
 			media_attach(&msg, client, account, group, outcome, emoji)
 		}

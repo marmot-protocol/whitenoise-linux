@@ -730,6 +730,7 @@ Pending_Att :: struct {
 	data:       []u8,
 	tex:        ^rl.Texture2D, // thumbnail for the pending row, nil for non-images
 	emoji:      string, // NIP-30 shortcode this image defines, "" otherwise
+	emoji_set:  string, // the set address `emoji` was imported from, ""
 }
 
 Job_Att :: struct {
@@ -739,6 +740,7 @@ Job_Att :: struct {
 	data:       [^]u8, // borrowed from the Pending_Att
 	data_len:   uint,
 	emoji:      cstring, // nil unless the Pending_Att carries a shortcode
+	emoji_set:  cstring, // nil unless that shortcode came from a set
 }
 
 Send_Job :: struct {
@@ -779,8 +781,8 @@ sends_done: [dynamic]Send_Done
 send_threads: [dynamic]^thread.Thread
 send_ticket: int
 
-// MDK authors thread placement and imeta. Only NIP-30 needs a tag
-// built from the upload result: ["emoji", shortcode, blossom_url].
+// MDK authors thread placement and imeta. Only NIP-30 needs a tag built
+// from the upload result: ["emoji", shortcode, blossom_url, set address?].
 @(private = "file")
 send_message_refs :: proc(
 	job: ^Send_Job,
@@ -810,11 +812,13 @@ send_message_refs :: proc(
 				)
 				append(&rows, ..tags)
 			}
-			values := make([]cstring, 3, context.temp_allocator)
+			count := job.atts[i].emoji_set != nil ? 4 : 3
+			values := make([]cstring, count, context.temp_allocator)
 			values[0] = "emoji"
 			values[1] = job.atts[i].emoji
 			values[2] = ref.locators[0].value
-			append(&rows, marmot.Message_Tag{raw_data(values), 3})
+			if count == 4 {values[3] = job.atts[i].emoji_set}
+			append(&rows, marmot.Message_Tag{raw_data(values), uint(count)})
 		}
 		if rows != nil {tags = rows[:]}
 	}
@@ -1024,6 +1028,9 @@ send_worker :: proc(t: ^thread.Thread) {
 		if a.emoji != nil {
 			delete(a.emoji)
 		}
+		if a.emoji_set != nil {
+			delete(a.emoji_set)
+		}
 		// a.data belongs to the Pending_Att; drain_sends frees it.
 	}
 	delete(job.atts)
@@ -1077,6 +1084,7 @@ spawn_send :: proc(ui: ^Ui_State, client: ^marmot.Client, p: ^Pending_Send) {
 				data       = raw_data(a.data),
 				data_len   = uint(len(a.data)),
 				emoji      = len(a.emoji) > 0 ? strings.clone_to_cstring(a.emoji) : nil,
+				emoji_set  = len(a.emoji_set) > 0 ? strings.clone_to_cstring(a.emoji_set) : nil,
 			}
 		}
 	}
@@ -1132,6 +1140,7 @@ attach_body_emoji :: proc(p: ^Pending_Send, body: string) {
 				media_type = media_type_for(name),
 				data = data,
 				emoji = strings.clone(code),
+				emoji_set = strings.clone(emoji_set_for(code)),
 			},
 		)
 	}
@@ -1153,6 +1162,7 @@ free_pending :: proc(p: ^Pending_Send) {
 		delete(a.dim)
 		delete(a.data)
 		delete(a.emoji)
+		delete(a.emoji_set)
 		if a.tex != nil {
 			sticker_texture_free(a.tex^)
 			free(a.tex)
@@ -1374,6 +1384,7 @@ Op_Job :: struct {
 	emoji:          cstring, // nil for delete
 	emoji_file:     cstring, // .React with a :code: this device has an image for
 	emoji_png:      []u8, // that image's bytes, owned
+	emoji_set:      cstring, // the set address that :code: was imported from, or nil
 	content:        cstring, // poll question or edit
 	poll_quote:     cstring,
 	reply_revision: u64,
@@ -1465,8 +1476,8 @@ enable_account_devices :: proc(job: ^Op_Job, out: ^Activation_Op_Result) -> marm
 	return status
 }
 
-// NIP-30 reaction, the kind-7 counterpart of send_emoji_media: upload
-// the image unsent, then react with its imeta plus ["emoji", code, url].
+// NIP-30 reaction, the kind-7 counterpart of send_emoji_media: upload the
+// image unsent, then react with its imeta plus ["emoji", code, url, set?].
 @(private = "file")
 react_custom_emoji :: proc(job: ^Op_Job, summary: ^^marmot.Send_Summary) -> marmot.Status {
 	upload := marmot.Media_Upload_Attachment_Request {
@@ -1501,12 +1512,13 @@ react_custom_emoji :: proc(job: ^Op_Job, summary: ^^marmot.Send_Summary) -> marm
 		)
 	}
 	code, _ := emoji_shortcode(string(job.emoji))
-	values := [3]cstring {
+	values := [4]cstring {
 		"emoji",
 		strings.clone_to_cstring(code, context.temp_allocator),
 		ref.locators[0].value,
+		job.emoji_set,
 	}
-	tag := marmot.Message_Tag{raw_data(values[:]), 3}
+	tag := marmot.Message_Tag{raw_data(values[:]), uint(job.emoji_set != nil ? 4 : 3)}
 	return marmot.react_with_media(
 		job.client,
 		job.account,
@@ -1791,6 +1803,7 @@ op_worker :: proc(t: ^thread.Thread) {
 	}
 	delete(job.emoji_file)
 	delete(job.emoji_png)
+	delete(job.emoji_set)
 	delete(job.poll_quote)
 	for value in job.poll_values {delete(value)}
 	delete(job.poll_values)
@@ -1862,6 +1875,9 @@ spawn_op :: proc(
 			if data != nil {
 				job.emoji_file = strings.clone_to_cstring(name)
 				job.emoji_png = data
+				if set := emoji_set_for(code); set != "" {
+					job.emoji_set = strings.clone_to_cstring(set)
+				}
 				delete(name)
 			}
 		}
