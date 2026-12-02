@@ -81,6 +81,7 @@ session_stop_worker :: proc(t: ^thread.Thread) {
 	socks5_stop(ui)
 	local_timing_bind(nil)
 	nip46_cancel_all()
+	marmot.local_signer_cancel_all()
 	account_deletes_finish(ui)
 	if client != nil {marmot.client_shutdown(client)}
 	account_wipes_finish(ui)
@@ -131,6 +132,7 @@ session_stop_worker :: proc(t: ^thread.Thread) {
 		nip46_stop()
 		marmot.client_free(client)
 	}
+	local_signer_stop()
 	vault_lock()
 }
 

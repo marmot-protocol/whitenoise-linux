@@ -2298,6 +2298,8 @@ drain_relays :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 //   Allow ────► worker: approve ─► pair: offer ─► card: pairing code
 //                                  bunker: connect
 //               worker: connect (pair) ─► worker: login ─► land
+//
+// A local signer (local_signer.odin) makes one: account, login, land.
 
 @(private)
 Starter_Phase :: enum {
@@ -2336,6 +2338,9 @@ Auth_Job :: struct {
 	unlinked_target:           string,
 	refused_unlinked:          bool,
 	wiping, wipe_retried:      bool,
+	local_path, local_name:    string, // .Local: the signer socket and its display name
+	local_step:                Local_Step, // .Local: atomic, written by the worker
+	local_saved:               bool, // .Local: the vault keeps the signer record
 }
 
 // Non-nil while a sign-in is in flight; the login pane reads it.
@@ -2365,6 +2370,7 @@ auth_job_free :: proc(job: ^Auth_Job) {
 	delete(job.prior_accounts)
 	delete(job.nsec); delete(job.pair_uri)
 	delete(job.name); delete(job.hex); delete(job.pic_url); delete(job.err)
+	delete(job.local_path); delete(job.local_name)
 	rl.UnloadTexture(job.starter_preview)
 	free(job.starter_image.data)
 	delete(job.unlinked_target)
@@ -2375,7 +2381,9 @@ auth_job_free :: proc(job: ^Auth_Job) {
 @(private)
 reload_jobs_busy :: proc() -> bool {
 	// Remote transport is cancellable; session_stop cancels it before joining.
-	if auth_thread != nil && (auth_job == nil || auth_job.session == nil) {return true}
+	// A local signer's wait ends with local_signer_cancel_all.
+	if auth_thread != nil &&
+	   (auth_job == nil || (auth_job.session == nil && auth_job.method != .Local)) {return true}
 	// Preparation can finish between frames, before its upload is spawned.
 	if g_ui != nil {
 		for p in g_ui.pending {
@@ -2481,6 +2489,8 @@ auth_worker :: proc(t: ^thread.Thread) {
 				marmot.account_summary_free(summary)
 			}
 		}
+	case .Local:
+		auth_local(job)
 	case .Menu, .Existing:
 		job.err = strings.clone(tr("Choose a sign-in method."))
 	}
@@ -2562,7 +2572,8 @@ auth_wipe_finished :: proc(ui: ^Ui_State, client: ^marmot.Client, account: strin
 		return
 	}
 	if job.method != .Import {
-		ui.login_method = job.method
+		// A local signer is retried from the menu; the others reopen their form.
+		ui.login_method = job.method == .Local ? .Menu : job.method
 		ui.login_error = strings.clone(tr("Connect your signer again to sign in."))
 		ui.add_account_open = ui.account_ref != ""
 		auth_job_free(job); auth_job = nil
@@ -2581,6 +2592,45 @@ auth_connect :: proc(job: ^Auth_Job) {
 	job.hex = strings.clone(string(user)); marmot.string_free(user)
 }
 
+// The signer may prompt for the account, then again for what login signs.
+@(private = "file")
+auth_local :: proc(job: ^Auth_Job) {
+	config := local_signer_config(job.local_path, "")
+	identity: ^marmot.Local_Signer_Identity
+	status := marmot.local_signer_public_key(&config, &identity)
+	if status != .OK {job.err = local_signer_error(status, job.local_name); return}
+	defer marmot.local_signer_identity_free(identity)
+	job.hex = strings.clone(string(identity.public_key_hex))
+	// Backing out during the prompt ends it; one answered just as the
+	// user backed out creates nothing either.
+	if sync.atomic_load(&job.cancelled) {return}
+	sync.atomic_store(&job.local_step, Local_Step.Login)
+	secret := identity.secret != nil ? string(identity.secret) : ""
+	config = local_signer_config(job.local_path, secret)
+	defer local_signer_config_wipe(&config)
+	summary: ^marmot.Account_Summary
+	status = marmot.local_signer_login(
+		job.client,
+		&config,
+		identity.public_key_hex,
+		raw_data(ONBOARDING_RELAYS),
+		len(ONBOARDING_RELAYS),
+		raw_data(ONBOARDING_RELAYS),
+		len(ONBOARDING_RELAYS),
+		nil,
+		0,
+		&summary,
+	)
+	if status != .OK {
+		job.err = local_signer_error(status, job.local_name)
+		auth_check_unlinked(job, status, job.err)
+		return
+	}
+	marmot.account_summary_free(summary)
+	sync.atomic_store(&job.local_step, Local_Step.Done)
+	job.local_saved = local_signer_save(job.hex, job.local_path, job.local_name, secret)
+}
+
 start_auth :: proc(
 	ui: ^Ui_State,
 	client: ^marmot.Client,
@@ -2597,8 +2647,12 @@ start_auth :: proc(
 	auth_job.client = client
 	auth_job.nsec = strings.clone(nsec)
 	auth_job.method = method
-	if auth_job.method == .Import {
+	if auth_job.method == .Import || auth_job.method == .Local {
 		for account in ui.accounts {append(&auth_job.prior_accounts, strings.clone(account.id_hex))}
+	}
+	if auth_job.method == .Local {
+		auth_job.local_path = strings.clone(local_signer_path)
+		auth_job.local_name = strings.clone(local_signer_name)
 	}
 	auth_job.session = session
 	// A remote session first waits on the card for its permission review.
@@ -2667,11 +2721,14 @@ drain_auth :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if job.cancelled && job.session == nil {
 		auth_job = nil
 		defer auth_job_free(job)
-		if job.method == .Import && job.hex != "" {
+		// Backing out leaves an account that already existed intact, and
+		// signs a new one out again.
+		created := job.method == .Import || (job.method == .Local && local_step(job) == .Done)
+		if created && job.hex != "" {
 			known := false
 			for id in job.prior_accounts {if id == job.hex {known = true; break}}
 			if !known {
-				// Back leaves an imported identity's existing data intact.
+				// Back leaves the identity's existing data intact.
 				account_job_start(
 					account_job_new(ui, client, .Sign_Out, job.hex, sign_out_intent = .Back),
 				)
@@ -2759,6 +2816,7 @@ drain_auth :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		login_pair_clear(ui)
 		return
 	}
+	if job.method == .Local {local_signer_adopt(job.hex, job.local_name)}
 	if job.session != nil {
 		item := new(
 			Nip46_Account,
@@ -2768,4 +2826,13 @@ drain_auth :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	login_pair_clear(ui)
 	finish_auth(ui, client, job.hex)
 	if job.first_import && ui.account_ref == job.hex {devices_first_import(ui)}
+	if job.method == .Local && !job.local_saved {
+		set_status(
+			ui,
+			tr(
+				"You're signed in, but the signer record couldn't be saved in the encrypted vault. Sign in again after you restart White Noise.",
+			),
+			.Error,
+		)
+	}
 }
