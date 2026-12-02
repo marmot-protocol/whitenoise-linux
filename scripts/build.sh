@@ -242,6 +242,7 @@ MDK_PATCHES=(
   "$HERE/patches/mdk-default-indexer.patch"
   "$HERE/patches/mdk-folder-chat-facts.patch"
   "$HERE/patches/mdk-native-epoch-events.patch"
+  "$HERE/patches/mdk-local-signer.patch"
 )
 
 if [ ! -d "$MDK" ]; then
