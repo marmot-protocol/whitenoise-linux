@@ -967,6 +967,7 @@ toast :: proc(ui: ^Ui_State, text: string) {
 	delete(ui.toast)
 	ui.toast = strings.clone(text)
 	ui.toast_until = rl.GetTime() + TOAST_SECS
+	ui.toast_busy = false
 	delete(ui.toast_reveal); ui.toast_reveal = ""
 	delete(ui.toast_archive.account)
 	delete(ui.toast_archive.group)
@@ -990,6 +991,10 @@ toast_layer :: proc(ui: ^Ui_State) {
 	action := undo || ui.toast_reveal != ""
 	// An actionable toast stays while the pointer is on it.
 	if action && nendo.pointer_over(nendo.id("Toast")) {
+		ui.toast_until = max(ui.toast_until, rl.GetTime() + 1)
+	}
+	// Work in progress keeps its toast up until the result replaces it.
+	if ui.toast_busy {
 		ui.toast_until = max(ui.toast_until, rl.GetTime() + 1)
 	}
 	frame_deadline = min(frame_deadline, ui.toast_until)
@@ -1034,6 +1039,7 @@ toast_layer :: proc(ui: ^Ui_State) {
 		} else if ui.toast_reveal != "" {
 			micro_button("ToastReveal", tr("Show in folder"))
 		}
+		if ui.toast_busy {busy_bar("ToastBusy", 60)}
 	}
 }
 

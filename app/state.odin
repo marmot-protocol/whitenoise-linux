@@ -1054,6 +1054,7 @@ Ui_State :: struct {
 	banner_seen:                         string, // client_status already routed to the banner
 	toast:                               string, // transient confirmation ("Copied")
 	toast_until:                         f64, // rl.GetTime() deadline; 0 = no toast
+	toast_busy:                          bool, // the toast describes work under way: indeterminate bar, no timeout
 	toast_reveal:                        string, // folder behind the toast's "Show in folder"; owned, "" = none
 	toast_archive:                       Toast_Archive, // account and chat behind the Undo button
 	pal_open:                            bool, // command palette (Ctrl+P)

@@ -740,8 +740,16 @@ retry_failed_images :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 
 // SDL owns the clipboard offer on every desktop. Keep the bytes alive until
 // its cleanup callback instead of writing decrypted images to a temp file.
+// A picture is offered as its own format and as PNG: Chromium, Electron
+// and DinOS take only image/png from other apps, so a copied JPEG would
+// otherwise never paste there. Converting a phone photo takes a decode and
+// an encode, so a worker does it while the toast shows progress.
 @(private = "file")
 copy_preview_image :: proc(ui: ^Ui_State, client: ^marmot.Client) {
+	if job := clipboard_copy; job != nil {
+		clipboard_copy_progress(ui, job.name)
+		return
+	}
 	bytes := preview.bytes
 	name := preview.name
 	result: ^marmot.Media_Download_Result
@@ -765,10 +773,53 @@ copy_preview_image :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 
 	offer := new(Clipboard_Image)
 	offer.allocator = context.allocator
-	offer.bytes = make([]u8, len(bytes))
-	copy(offer.bytes, bytes)
-	mime := strings.clone_to_cstring(image_mime(name), context.temp_allocator)
-	if !sdl.SetClipboardData(clipboard_image_data, clipboard_image_free, offer, &mime, 1) {
+	offer.original = make([]u8, len(bytes))
+	copy(offer.original, bytes)
+	offer.mime = image_sniff_mime(bytes)
+	if offer.mime == "image/png" {
+		clipboard_image_offer(ui, offer, name)
+		return
+	}
+	job := new(Clipboard_Copy)
+	job.offer, job.name, job.allocator = offer, strings.clone(name), context.allocator
+	clipboard_copy = job
+	append(&send_threads, thread.create_and_start_with_poly_data(job, clipboard_copy_worker))
+	clipboard_copy_progress(ui, name)
+}
+
+@(private = "file")
+clipboard_copy_progress :: proc(ui: ^Ui_State, name: string) {
+	toast(ui, fmt.tprintf(tr("Preparing %s for the clipboard…"), name))
+	ui.toast_busy = true
+}
+
+@(private = "file")
+Clipboard_Image :: struct {
+	original:  []u8,
+	mime:      cstring, // the original's type (static); nil when unrecognized
+	png:       []u8, // converted copy; nil when the original is PNG or conversion failed
+	allocator: mem.Allocator,
+}
+
+// Hand the offer to SDL, which owns it from here on.
+@(private = "file")
+clipboard_image_offer :: proc(ui: ^Ui_State, offer: ^Clipboard_Image, name: string) {
+	mimes: [2]cstring
+	n := 0
+	if offer.mime != nil {mimes[n] = offer.mime; n += 1}
+	if offer.png != nil {mimes[n] = "image/png"; n += 1}
+	if n == 0 {
+		clipboard_image_free(offer)
+		toast(ui, fmt.tprintf(tr("Couldn't copy %s. Please try again."), name))
+		return
+	}
+	if !sdl.SetClipboardData(
+		clipboard_image_data,
+		clipboard_image_free,
+		offer,
+		raw_data(mimes[:]),
+		uint(n),
+	) {
 		// SDL takes ownership before invoking the platform backend, even
 		// when that backend fails. Clearing runs its cleanup exactly once.
 		_ = sdl.ClearClipboardData()
@@ -779,17 +830,17 @@ copy_preview_image :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 }
 
 @(private = "file")
-Clipboard_Image :: struct {
-	bytes:     []u8,
-	allocator: mem.Allocator,
-}
-
-@(private = "file")
 clipboard_image_data :: proc "c" (userdata: rawptr, mime: cstring, size: ^uint) -> rawptr {
 	if mime == nil || size == nil {return nil}
 	offer := (^Clipboard_Image)(userdata)
-	size^ = uint(len(offer.bytes))
-	return raw_data(offer.bytes)
+	bytes: []u8
+	if offer.mime != nil && mime == offer.mime {
+		bytes = offer.original
+	} else if mime == "image/png" {
+		bytes = offer.png
+	}
+	size^ = uint(len(bytes))
+	return raw_data(bytes)
 }
 
 @(private = "file")
@@ -797,24 +848,81 @@ clipboard_image_free :: proc "c" (userdata: rawptr) {
 	context = runtime.default_context()
 	offer := (^Clipboard_Image)(userdata)
 	allocator := offer.allocator
-	delete(offer.bytes, allocator)
+	delete(offer.original, allocator)
+	delete(offer.png, allocator)
 	free(offer, allocator)
 }
 
-// Clipboard MIME from the attachment name; the helpers advertise it to
-// paste targets.
+// Clipboard type from the bytes' signature, which a misnamed attachment
+// can't fool. Nil for a format paste targets don't name.
 @(private = "file")
-image_mime :: proc(name: string) -> string {
-	lower := strings.to_lower(name, context.temp_allocator)
+image_sniff_mime :: proc(bytes: []u8) -> cstring {
+	s := string(bytes)
 	switch {
-	case strings.has_suffix(lower, ".jpg") || strings.has_suffix(lower, ".jpeg"):
+	case strings.has_prefix(s, "\x89PNG\r\n\x1a\n"):
+		return "image/png"
+	case strings.has_prefix(s, "\xff\xd8\xff"):
 		return "image/jpeg"
-	case strings.has_suffix(lower, ".webp"):
+	case strings.has_prefix(s, "GIF87a") || strings.has_prefix(s, "GIF89a"):
+		return "image/gif"
+	case len(s) >= 12 && s[:4] == "RIFF" && s[8:12] == "WEBP":
 		return "image/webp"
-	case strings.has_suffix(lower, ".bmp"):
+	case strings.has_prefix(s, "BM"):
 		return "image/bmp"
 	}
-	return "image/png"
+	return nil
+}
+
+// The PNG conversion under way; one at a time. The worker fills
+// offer.png, then the UI thread hands the offer to SDL.
+@(private = "file")
+Clipboard_Copy :: struct {
+	offer:     ^Clipboard_Image,
+	name:      string, // owned
+	allocator: mem.Allocator,
+	done:      bool, // atomic
+}
+
+@(private = "file")
+clipboard_copy: ^Clipboard_Copy
+
+@(private = "file")
+clipboard_copy_worker :: proc(job: ^Clipboard_Copy) {
+	context.allocator = job.allocator
+	defer {
+		free_all(context.temp_allocator)
+		sync.atomic_store(&job.done, true)
+		frame_wake()
+	}
+	original := job.offer.original
+	image := rl.LoadImageFromMemory("", raw_data(original), i32(len(original)))
+	if image.data == nil {return}
+	// PNG readers ignore EXIF, so turn the pixels the way the photo shows.
+	if photo_apply_orientation(&image, photo_orientation(original)) {
+		job.offer.png = image_png(image, job.allocator)
+	}
+	rl.UnloadImage(image)
+}
+
+@(private)
+clipboard_copy_drain :: proc(ui: ^Ui_State) {
+	job := clipboard_copy
+	if job == nil || !sync.atomic_load(&job.done) {return}
+	clipboard_copy = nil
+	clipboard_image_offer(ui, job.offer, job.name)
+	delete(job.name)
+	free(job)
+}
+
+// Teardown, after send_threads are joined.
+@(private)
+clipboard_copy_stop :: proc() {
+	job := clipboard_copy
+	if job == nil {return}
+	clipboard_copy = nil
+	clipboard_image_free(job.offer)
+	delete(job.name)
+	free(job)
 }
 
 preview_close :: proc() {

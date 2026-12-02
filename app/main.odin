@@ -1108,6 +1108,7 @@ app_main :: proc() {
 			search_drain(&ui, client)
 			people_search_drain(&ui, client)
 			media_drain(&ui)
+			clipboard_copy_drain(&ui)
 			drain_sends(&ui, client)
 			notify_test_tick(&ui)
 			stage_files_tick(&ui)
