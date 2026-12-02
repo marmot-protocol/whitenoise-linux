@@ -200,9 +200,10 @@ png_sink :: proc "c" (ctx: rawptr, data: rawptr, size: c.int) {
 	append(&write.bytes, ..slice.bytes_from_ptr(data, int(size)))
 }
 
-@(private = "file")
-image_png :: proc(image: rl.Image) -> []u8 {
-	write := Png_Write{context, make([dynamic]u8, context.temp_allocator)}
+// PNG bytes of an RGBA image, nil when encoding fails.
+@(private)
+image_png :: proc(image: rl.Image, allocator := context.temp_allocator) -> []u8 {
+	write := Png_Write{context, make([dynamic]u8, allocator)}
 	if stbi.write_png_to_func(
 		   png_sink,
 		   &write,
@@ -212,7 +213,7 @@ image_png :: proc(image: rl.Image) -> []u8 {
 		   image.data,
 		   image.width * 4,
 	   ) ==
-	   0 {return nil}
+	   0 {delete(write.bytes); return nil}
 	return write.bytes[:]
 }
 

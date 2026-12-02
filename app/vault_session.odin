@@ -109,6 +109,7 @@ session_stop_worker :: proc(t: ^thread.Thread) {
 	voice_cancel()
 	for worker in send_threads {thread.join(worker); thread.destroy(worker)}
 	delete(send_threads); send_threads = {}
+	clipboard_copy_stop()
 	timeline_stop()
 	members_stop()
 	group_files_stop()
