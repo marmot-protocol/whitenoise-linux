@@ -254,6 +254,7 @@ Chat_Row_Ui :: struct {
 	pending:             bool, // invite awaiting accept/decline
 	accepted:            bool,
 	unread_mention:      bool,
+	unread_mentions:     u64, // native unread mention count; a rise alerts an Only mentions chat
 	pending_send:        bool,
 	stable:              bool, // MLS lifecycle stable (session established)
 	tick:                marmot.Delivery_State,
@@ -262,8 +263,7 @@ Chat_Row_Ui :: struct {
 	avatar_url:          string, // chat picture URL, "" = none
 	avatar_key:          string, // peer public key for a DM, otherwise group id
 	image_hash:          string, // encrypted-Blossom avatar hash, "" = none
-	muted:               bool, // marmot's per-chat mute, suppresses notifications
-	native_muted:        bool,
+	native_muted:        bool, // marmot's per-chat mute; Nothing until a mode is chosen (chat_notify_mode)
 	has_muted_until:     bool,
 	muted_until:         i64,
 	last_id:             string, // latest message id, "" = none (notification dedupe)

@@ -1,10 +1,12 @@
 // Native desktop notifications for incoming messages and settings tests.
 package main
 
+import marmot "../marmot"
 import "core:fmt"
 import "core:strings"
 import "core:sync"
 import "core:thread"
+import "core:time"
 
 _ :: fmt
 
@@ -22,13 +24,116 @@ NOTIFY_SOUND :: "paplay /usr/share/sounds/freedesktop/stereo/message.oga || canb
 @(private = "file")
 notify_seen: map[string]string
 
+// Which new messages in one chat raise a desktop alert, chosen per
+// account and chat. Zero is the default for new chats.
+Chat_Notify_Mode :: enum u8 {
+	All, // every incoming message
+	Mentions, // only messages that mention your account
+	Nothing, // no alerts; this is what "muted" means
+}
+
+// Nothing is MDK's chat mute, which syncs to the account's linked
+// devices and may be timed. All messages and Only mentions are local:
+// prefs.notify_modes holds the choice that applies while the chat is not
+// muted. Chats muted with the app's old local list stay at Nothing until
+// a mode is chosen for them here.
+//
+//   MDK mute active? ──yes──▶ Nothing
+//        │ no
+//   notify_modes entry? ──yes──▶ All messages / Only mentions
+//        │ no
+//   legacy muted_ids? ──yes──▶ Nothing
+//        │ no
+//        ▼
+//   All messages
+@(private)
+chat_notify_mode :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, now_ms: i64) -> Chat_Notify_Mode {
+	if chat.native_muted && (!chat.has_muted_until || chat.muted_until > now_ms) {
+		return .Nothing
+	}
+	// Rows and folder facts ask every frame; keep the key off the heap.
+	buf: [160]u8
+	key := fmt.bprintf(buf[:], "%s:%s", ui.account_ref, chat.group_id)
+	if mode, found := ui.prefs.notify_modes[key]; found && mode < .Nothing {
+		return mode
+	}
+	return ui.prefs.muted_ids[chat.group_id] ? .Nothing : .All
+}
+
+// Records the choice for when the chat is not muted. Nothing records All
+// messages, so a linked device that unmutes the chat turns alerts back on;
+// an entry also outranks a legacy local mute.
+@(private)
+chat_notify_mode_store :: proc(ui: ^Ui_State, group_id: string, mode: Chat_Notify_Mode) {
+	key := draft_key(ui.account_ref, group_id)
+	if key == "" {return}
+	choice: Chat_Notify_Mode = mode == .Mentions ? .Mentions : .All
+	if slot, found := &ui.prefs.notify_modes[key]; found {
+		slot^ = choice
+	} else {
+		ui.prefs.notify_modes[strings.clone(key)] = choice
+	}
+	save_settings(ui)
+}
+
+// A choice from the chat menu or the Notifications card. Nothing mutes the
+// chat in MDK; the others unmute it if it is muted. Like marking a chat
+// read, the write is a local SQLite update, so the new state shows on this
+// frame.
+@(private)
+chat_notify_mode_choose :: proc(
+	ui: ^Ui_State,
+	client: ^marmot.Client,
+	chat: Chat_Row_Ui,
+	mode: Chat_Notify_Mode,
+) {
+	if mode == .Nothing || chat.native_muted {
+		account := strings.clone_to_cstring(ui.account_ref, context.temp_allocator)
+		group := strings.clone_to_cstring(chat.group_id, context.temp_allocator)
+		settings: ^marmot.Chat_Notification_Settings
+		status :=
+			mode == .Nothing ? marmot.set_chat_muted(client, account, group, 0, 0, &settings) : marmot.clear_chat_muted(client, account, group, &settings)
+		if status != .OK || settings == nil {
+			marmot.chat_notification_settings_free(settings)
+			set_status(
+				ui,
+				strings.clone(
+					tr("Couldn't change notifications for this chat. Please try again."),
+				),
+				.Error,
+			)
+			return
+		}
+		// The rail reads the mute from its rows; update them now rather than
+		// on the next chat-list refresh, and drop a read already in flight
+		// that would put the old mute back.
+		for rows in ([2][]Chat_Row_Ui{ui.chats[:], ui.archived[:]}) {
+			for &row in rows {
+				if row.group_id != chat.group_id {continue}
+				row.native_muted = settings.muted
+				row.has_muted_until = settings.has_muted_until_ms
+				row.muted_until = settings.muted_until_ms
+			}
+		}
+		marmot.chat_notification_settings_free(settings)
+		chat_read_invalidate(ui)
+	}
+	chat_notify_mode_store(ui, chat.group_id, mode)
+}
+
+@(private)
+notify_now_ms :: proc() -> i64 {
+	return time.now()._nsec / 1_000_000
+}
+
 // Everything the gate reads, so it stays a pure predicate one test can
 // drive.
 Notify_Gate :: struct {
 	enabled: bool, // prefs.notify_desktop
 	focused: bool, // the app window has input focus
 	viewing: bool, // this chat is the open conversation
-	muted:   bool, // marmot's per-chat mute
+	mode:    Chat_Notify_Mode, // the chat's alert choice
+	mention: bool, // the chat's unread mention count went up in this update
 	from_me: bool, // own send, already on screen
 	blocked: bool, // latest message is from someone you blocked
 	fresh:   bool, // the chat's unread count went up in this update
@@ -38,7 +143,14 @@ Notify_Gate :: struct {
 }
 
 should_notify :: proc(g: Notify_Gate) -> bool {
-	if !g.enabled || g.muted || g.from_me || g.blocked || !g.fresh {
+	if !g.enabled || g.from_me || g.blocked || !g.fresh {
+		return false
+	}
+	switch g.mode {
+	case .All:
+	case .Mentions:
+		if !g.mention {return false}
+	case .Nothing:
 		return false
 	}
 	// A focused window showing the chat is not a missed message;

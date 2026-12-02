@@ -665,6 +665,15 @@ account_wipe_prefs :: proc(ui: ^Ui_State, account, prefix: string) {
 	}
 	devices_wipe_prefs(ui, account)
 	drafts_wipe(ui, prefix)
+	modes := make([dynamic]string, context.temp_allocator)
+	for key in ui.prefs.notify_modes {
+		if strings.has_prefix(key, prefix) {append(&modes, key)}
+	}
+	for key in modes {
+		owned, _ := delete_key(&ui.prefs.notify_modes, key)
+		delete(owned)
+	}
+	if len(modes) != 0 {ui.settings_dirty = true}
 	keys := make([dynamic]string, context.temp_allocator)
 	for key in ui.reading_places {
 		if strings.has_prefix(key, prefix) {append(&keys, key)}
@@ -735,6 +744,9 @@ account_exit_apply :: proc(ui: ^Ui_State, job: ^Account_Job) {
 conversation_deleted_persist :: proc(ui: ^Ui_State, job: ^Account_Job) {
 	key := draft_key(job.account, job.group)
 	ui.settings_dirty |= draft_delete(ui, key)
+	mode_key, _ := delete_key(&ui.prefs.notify_modes, key)
+	ui.settings_dirty |= mode_key != ""
+	delete(mode_key)
 	queue_changed := false
 	for &p in ui.pending {
 		if p.account_ref != job.account || p.group_id != job.group {continue}

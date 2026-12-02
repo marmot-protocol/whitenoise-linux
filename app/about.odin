@@ -85,7 +85,7 @@ settings_mute :: proc() {
 	if nendo.box(nendo.id("MuteHelp"))(settings_box()) {
 		nendo.text(
 			tr(
-				"Right-click or press and hold a conversation in Chats, then select Mute. To turn its alerts back on, open the same menu and select Unmute.",
+				"Right-click or press and hold a conversation in Chats, then select Mute. To turn its alerts back on, open the same menu and select Unmute. To get alerts only when someone mentions you, select Chat settings or Group settings in that menu, then choose Only mentions under Notifications.",
 			),
 			{font = FONT_BODY, size = 13, color = TEXT},
 		)

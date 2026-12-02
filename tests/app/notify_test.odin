@@ -1,12 +1,16 @@
-// The desktop-notification gate: only a fresh, unmuted, incoming chat
-// message the user isn't looking at gets announced, and only once.
+// The desktop-notification gate: only a fresh incoming chat message the
+// user isn't looking at, and that the chat's mode allows, gets announced,
+// and only once.
 // Run: ODIN_ROOT=build/odin-root tests/odin.sh app
 package main
 
+import marmot "../marmot"
+import "base:runtime"
 import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import "core:thread"
 import "core:time"
@@ -24,8 +28,20 @@ notify_gate :: proc(t: ^testing.T) {
 	off := base; off.enabled = false
 	testing.expect(t, !should_notify(off), "master toggle off")
 
-	muted := base; muted.muted = true
-	testing.expect(t, !should_notify(muted), "muted chat")
+	quiet := base; quiet.mode = .Nothing
+	testing.expect(t, !should_notify(quiet), "Nothing silences ordinary messages")
+	quiet.mention = true
+	testing.expect(t, !should_notify(quiet), "Nothing silences mentions")
+
+	mentions := base; mentions.mode = .Mentions
+	testing.expect(t, !should_notify(mentions), "Only mentions skips ordinary messages")
+	mentions.mention = true
+	testing.expect(t, should_notify(mentions), "Only mentions alerts on a mention")
+	mentions.focused, mentions.viewing = true, true
+	testing.expect(t, !should_notify(mentions), "a mention in the open, focused chat is seen")
+
+	all := base; all.mention = true
+	testing.expect(t, should_notify(all), "All messages alerts on a mention")
 
 	mine := base; mine.from_me = true
 	testing.expect(t, !should_notify(mine), "own send")
@@ -58,6 +74,181 @@ notify_gate :: proc(t: ^testing.T) {
 
 	other := base; other.focused = true
 	testing.expect(t, should_notify(other), "focused on a different chat")
+}
+
+// Only mentions and All messages belong to one account and chat and
+// survive a restart. MDK's mute outranks them; chats muted with the old
+// local list read as Nothing until a choice replaces it.
+@(test)
+notify_mode_choice :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	sync.lock(&test_home_lock)
+	defer sync.unlock(&test_home_lock)
+	home, err := os.make_directory_temp("", "wn-notify-mode", context.temp_allocator)
+	if !testing.expect_value(t, err, nil) {return}
+	defer os.remove_all(home)
+	old_home := settings_test_dir
+	settings_test_dir = home
+	defer settings_test_dir = old_home
+
+	ui: Ui_State
+	ui.prefs.zoom_pct = 100
+	ui.account_ref = "alice"
+	chat := Chat_Row_Ui {
+		group_id = "group",
+	}
+	testing.expect_value(t, chat_notify_mode(&ui, chat, 0), Chat_Notify_Mode.All)
+	ui.prefs.muted_ids["group"] = true
+	testing.expect_value(t, chat_notify_mode(&ui, chat, 0), Chat_Notify_Mode.Nothing)
+
+	chat_notify_mode_store(&ui, "group", .Mentions)
+	testing.expect_value(t, chat_notify_mode(&ui, chat, 0), Chat_Notify_Mode.Mentions)
+	timed := chat
+	timed.native_muted, timed.has_muted_until, timed.muted_until = true, true, 100
+	testing.expect_value(t, chat_notify_mode(&ui, timed, 99), Chat_Notify_Mode.Nothing)
+	testing.expect_value(t, chat_notify_mode(&ui, timed, 100), Chat_Notify_Mode.Mentions)
+	timed.has_muted_until = false
+	testing.expect_value(t, chat_notify_mode(&ui, timed, 100), Chat_Notify_Mode.Nothing)
+
+	ui.account_ref = "bob"
+	testing.expect_value(t, chat_notify_mode(&ui, chat, 0), Chat_Notify_Mode.Nothing)
+	// Muting records All messages, so an unmute from a linked device
+	// brings alerts back instead of the legacy local mute.
+	chat_notify_mode_store(&ui, "group", .Nothing)
+	testing.expect_value(t, chat_notify_mode(&ui, chat, 0), Chat_Notify_Mode.All)
+
+	loaded: Ui_State
+	load_settings(&loaded, .Preferences)
+	loaded.account_ref = "alice"
+	testing.expect_value(t, chat_notify_mode(&loaded, chat, 0), Chat_Notify_Mode.Mentions)
+	loaded.account_ref = "bob"
+	testing.expect_value(t, chat_notify_mode(&loaded, chat, 0), Chat_Notify_Mode.All)
+	loaded.account_ref = "carol"
+	testing.expect_value(t, chat_notify_mode(&loaded, chat, 0), Chat_Notify_Mode.Nothing)
+}
+
+// Nothing writes MDK's chat mute through marmot-c and Only mentions clears
+// it; both hold after the chat list is read back from MDK.
+// Run alone: tests/odin.sh app -define:ODIN_TEST_NAMES=notify_mode_sync
+@(test)
+notify_mode_sync :: proc(t: ^testing.T) {
+	if !test_isolated("notify_mode_sync") {return}
+	context.allocator = runtime.default_context().allocator
+	dir, err := os.make_directory_temp("", "wn-notify-sync-*", context.temp_allocator)
+	if !testing.expect_value(t, err, nil) {return}
+	defer os.remove_all(dir)
+	settings_test_dir = dir
+	defer settings_test_dir = ""
+	previous_home := data_home
+	data_home = dir
+	defer {vault_lock(); data_home = previous_home}
+	if !testing.expect_value(t, vault_create("disposable-test-password"), Vault_Err.None) {return}
+	deployment: ^marmot.Deployment
+	if !testing.expect_value(t, restore_test_deployment(&deployment), marmot.Status.OK) {return}
+	defer marmot.deployment_free(deployment)
+	store := vault_secret_store()
+	relays := []cstring{"wss://127.0.0.1:9"}
+	options := marmot.Client_Options {
+		store        = &store,
+		relay_policy = 1,
+	}
+	root := strings.clone_to_cstring(dir, context.temp_allocator)
+	client: ^marmot.Client
+	open :: proc(
+		t: ^testing.T,
+		root: cstring,
+		relays: []cstring,
+		options: ^marmot.Client_Options,
+		deployment: ^marmot.Deployment,
+		client: ^^marmot.Client,
+	) -> bool {
+		status := marmot.client_new_with_configuration(
+			root,
+			raw_data(relays),
+			uint(len(relays)),
+			options,
+			deployment,
+			client,
+		)
+		return testing.expect_value(t, status, marmot.Status.OK)
+	}
+	if !open(t, root, relays, &options, deployment, &client) {return}
+	// Never start networking; the relay is a closed loopback port.
+	result: rawptr
+	status := restore_test_identity(client, raw_data(relays), 1, nil, 0, nil, 0, &result)
+	if !testing.expect(t, status == .OK, marmot.last_error()) {marmot.client_free(client); return}
+	account := strings.clone(string((^marmot.Account_Summary)(result).label))
+	defer delete(account)
+	restore_test_identity_free(result)
+	marmot.client_shutdown(client)
+	marmot.client_free(client)
+	client = nil
+	if !open(t, root, relays, &options, deployment, &client) {return}
+	defer marmot.client_free(client)
+	created: ^marmot.Group_Creation_Result
+	account_c := strings.clone_to_cstring(account, context.temp_allocator)
+	status = marmot.create_group(client, account_c, "Busy group", nil, 0, "", &created)
+	if !testing.expect(t, status == .OK, marmot.last_error()) {return}
+	group := strings.clone(string(created.group_id_hex))
+	defer delete(group)
+	marmot.group_creation_free(created)
+
+	ui := Ui_State {
+		selected      = -1,
+		row_menu      = -1,
+		member_menu   = -1,
+		audit_scanned = true,
+	}
+	ui.prefs = default_prefs()
+	ui.prefs.zoom_pct = 100
+	ui.account_ref = account
+	g_ui, g_prefs = &ui, &ui.prefs
+	defer {g_ui, g_prefs = nil, nil}
+	reload :: proc(
+		t: ^testing.T,
+		client: ^marmot.Client,
+		ui: ^Ui_State,
+		group: string,
+	) -> ^Chat_Row_Ui {
+		if !testing.expect(t, load_chat_list(client, ui.account_ref, ui)) {return nil}
+		for &chat in ui.chats {
+			if chat.group_id == group {return &chat}
+		}
+		testing.expect(t, false, "the new group is listed")
+		return nil
+	}
+	chat := reload(t, client, &ui, group)
+	if chat == nil {return}
+	testing.expect_value(t, chat_notify_mode(&ui, chat^, notify_now_ms()), Chat_Notify_Mode.All)
+
+	chat_notify_mode_choose(&ui, client, chat^, .Nothing)
+	testing.expect_value(t, ui.client_status, "")
+	testing.expect_value(
+		t,
+		chat_notify_mode(&ui, chat^, notify_now_ms()),
+		Chat_Notify_Mode.Nothing,
+	)
+	if chat = reload(t, client, &ui, group); chat == nil {return}
+	testing.expect(t, chat.native_muted, "MDK keeps the mute")
+	testing.expect_value(
+		t,
+		chat_notify_mode(&ui, chat^, notify_now_ms()),
+		Chat_Notify_Mode.Nothing,
+	)
+
+	chat_notify_mode_choose(&ui, client, chat^, .Mentions)
+	testing.expect_value(
+		t,
+		chat_notify_mode(&ui, chat^, notify_now_ms()),
+		Chat_Notify_Mode.Mentions,
+	)
+	if chat = reload(t, client, &ui, group); chat == nil {return}
+	testing.expect(t, !chat.native_muted, "Only mentions clears the MDK mute")
+	testing.expect_value(
+		t,
+		chat_notify_mode(&ui, chat^, notify_now_ms()),
+		Chat_Notify_Mode.Mentions,
+	)
 }
 
 @(test)

@@ -133,8 +133,7 @@ folder_chat_facts :: proc(ui: ^Ui_State, chat: ^Chat_Row_Ui, lookup: Folder_Look
 		pending_send = chat.pending_send || lookup.pending[chat.group_id],
 		conversation_kind = chat.conversation_kind,
 		accepted = chat.accepted,
-		muted = ui.prefs.muted_ids[chat.group_id] ||
-		(chat.native_muted && (!chat.has_muted_until || chat.muted_until > lookup.now_ms)),
+		muted = chat_notify_mode(ui, chat^, lookup.now_ms) == .Nothing,
 		pinned = ui.prefs.pinned[chat.group_id],
 		archived = chat.archived,
 	}
