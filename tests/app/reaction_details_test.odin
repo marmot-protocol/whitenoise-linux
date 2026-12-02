@@ -319,6 +319,17 @@ reaction_details_dispatch :: proc(t: ^testing.T) {
 	key(&ui, &client, .TAB)
 	commands = layout(&ui)
 	testing.expect(t, shows(commands, first_name), "Tab previews the first chip without a pointer")
+	// A card opened by focus alone lets the pointer through: a click
+	// on one of its rows doesn't open that reactor's profile.
+	row_at := nendo.element(nendo.id("ReactionPeekSender", 0)).rect
+	nendo.set_pointer({row_at.x + row_at.width / 2, row_at.y + row_at.height / 2}, .Up)
+	layout(&ui)
+	forced_release = true
+	handle_reaction_peek_click(&ui, &client)
+	forced_release = false
+	testing.expect(t, !ui.peer_open, "a focus-opened card passes clicks through")
+	nendo.set_pointer({-1, -1}, .Up)
+	layout(&ui)
 	key(&ui, &client, .TAB)
 	commands = layout(&ui)
 	testing.expect(t, shows(commands, last_name), "Tab advances to the next chip's roster")

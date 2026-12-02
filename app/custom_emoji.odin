@@ -656,17 +656,20 @@ emoji_file_for :: proc(code: string) -> string {
 }
 
 // The address of the NIP-51 set a shortcode's stored file was imported
-// from, "" for the user's own files and builtins. It rides as the fourth
-// value of the NIP-30 emoji tag, so receivers can find and add the set.
+// from, "" for the user's own files, builtins and sets no naddr can
+// address. It rides as the fourth value of the NIP-30 emoji tag, so
+// receivers can find and add the set.
 @(private)
 emoji_set_for :: proc(code: string) -> string {
 	name := emoji_file_for(code)
 	if name == "" {return ""}
 	_, _, coordinate := emoji_source_for(name)
-	return coordinate
+	return emoji_set_address_ok(coordinate) ? coordinate : ""
 }
 
 // A NIP-30 emoji tag's optional fourth value: "30030:<author hex>:<d>".
+// The d tag is capped at 255 bytes, the most an naddr can carry, so the
+// card's link and Add can always address the set.
 @(private)
 emoji_set_address_ok :: proc(value: string) -> bool {
 	PREFIX :: "30030:"
@@ -675,7 +678,7 @@ emoji_set_address_ok :: proc(value: string) -> bool {
 	return(
 		value[len(PREFIX) + 64] == ':' &&
 		sticker_hex(author) &&
-		len(value) - len(PREFIX) - 65 <= 1024 \
+		len(value) - len(PREFIX) - 65 <= 255 \
 	)
 }
 

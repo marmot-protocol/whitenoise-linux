@@ -327,6 +327,11 @@ test_emoji_tag_code :: proc(t: ^testing.T) {
 	code, set = emoji_tag_code(tags[:], &ref_c)
 	testing.expect_value(t, code, "dog")
 	testing.expect_value(t, set, "")
+	// The address is kept only while an naddr can carry its d tag.
+	author := SET[len("30030:"):][:64]
+	fits := fmt.tprintf("30030:%s:%s", author, strings.repeat("d", 255, context.temp_allocator))
+	testing.expect(t, emoji_set_address_ok(fits), "a 255-byte d tag is addressable")
+	testing.expect(t, !emoji_set_address_ok(fmt.tprintf("%sd", fits)), "a 256-byte d tag is not")
 }
 
 // Standalone custom emoji detection and sizing rules.

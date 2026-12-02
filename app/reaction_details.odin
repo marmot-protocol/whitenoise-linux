@@ -27,10 +27,13 @@ reaction_sender :: proc(sender: string, width: f32, ink: nendo.Color, size: u16,
 	)
 }
 
-// The chip whose peek was drawn last, so the pointer can leave the chip
-// for the card without closing it.
+// The chip whose peek was drawn last, and whether the pointer opened it,
+// so the pointer can leave the chip for the card without closing it.
+// A card opened by keyboard focus alone never holds the pointer.
 @(private = "file")
 reaction_peek_chip: u32
+@(private = "file")
+reaction_peek_pointed: bool
 
 // The peek row under the pointer, rebound every build: a reactor opens
 // their profile, the FROM row opens its emoji set, Add imports the emoji
@@ -43,10 +46,14 @@ reaction_peek_hover: struct {
 	add:     string, // with set: the shortcode to import from it
 }
 
-// True while the pointer rests on the peek a chip opened.
+// True while the pointer rests on the peek a chip opened by hover.
 @(private)
 reaction_peek_held :: proc(chip: nendo.Id) -> bool {
-	return reaction_peek_chip == chip.id && nendo.pointer_over(nendo.id("ReactionPeek"))
+	return(
+		reaction_peek_pointed &&
+		reaction_peek_chip == chip.id &&
+		nendo.pointer_over(nendo.id("ReactionPeek")) \
+	)
 }
 
 // Where a custom reaction's art comes from: an imported set (with its
@@ -60,7 +67,11 @@ reaction_emoji_source :: proc(emoji: string) -> (title, coordinate: string, adda
 	if !custom {return}
 	if name := emoji_file_for(code); name != "" {
 		title, _, coordinate = emoji_source_for(name)
-		if coordinate != "" {return title != "" ? title : tr("Emoji set"), coordinate, false}
+		if coordinate != "" {
+			// A set whose d tag no naddr can carry is named but not linked.
+			title = title != "" ? title : tr("Emoji set")
+			return title, emoji_set_address_ok(coordinate) ? coordinate : "", false
+		}
 		return tr("Your emoji"), "", false
 	}
 	coordinate = remote_emoji_sets[code]
@@ -123,7 +134,7 @@ reaction_peek :: proc(
 	y := above ? r.y - height - GAP : r.y + r.height
 	x := clamp(r.x + (r.width - width) / 2, view.x + 8, view.x + view.width - width - 8)
 	top := clamp(y, 8, max(8, f32(rl.GetScreenHeight()) / UI_ZOOM - height - GAP - 8))
-	reaction_peek_chip = id.id
+	reaction_peek_chip, reaction_peek_pointed = id.id, pointed
 	if nendo.box(nendo.id("ReactionPeek"))(
 	{
 		width = nendo.fixed(width),
@@ -191,11 +202,11 @@ reaction_peek :: proc(
 						padding = {left = 8, right = 8},
 						gap = REACTION_SENDER_GAP + 2,
 						align = {y = .Center},
-						color = hovered() ? HOVER : {},
+						color = pointed && hovered() ? HOVER : {},
 						radius = rr(6),
 					},
 					) {
-						if hovered() {reaction_peek_hover = {message = message, sender = sender}}
+						if pointed && hovered() {reaction_peek_hover = {message = message, sender = sender}}
 						reaction_sender(sender, width - 24, TEXT, 13, 22)
 					}
 				}
@@ -206,11 +217,11 @@ reaction_peek :: proc(
 						height = nendo.fixed(ROW_H),
 						padding = {left = 8, right = 8},
 						align = {y = .Center},
-						color = hovered() ? HOVER : {},
+						color = pointed && hovered() ? HOVER : {},
 						radius = rr(6),
 					},
 					) {
-						if hovered() {reaction_peek_hover = {message = message}}
+						if pointed && hovered() {reaction_peek_hover = {message = message}}
 						nendo.text(
 							fmt.tprintf(tr("+%d more"), more),
 							{font = FONT_BODY, size = 12, color = TEXT_DIM, wrap = .None},
@@ -221,10 +232,15 @@ reaction_peek :: proc(
 			if source != "" {
 				if nendo.box()({width = nendo.grow(), height = nendo.fixed(1), color = DIVIDER}) {}
 				if nendo.box()(
-				{width = nendo.grow(), padding = nendo.pad(4), gap = 4, align = {y = .Center}},
+				{
+					width = nendo.grow(),
+					padding = {left = 4, right = 8, top = 4, bottom = 4},
+					gap = 4,
+					align = {y = .Center},
+				},
 				) {
 					link := set != ""
-					title_w := width - 24 - (link ? 22 : 0) - (addable ? 80 : 0)
+					title_w := width - 28 - (link ? 22 : 0) - (addable ? 80 : 0)
 					if nendo.box(nendo.id("ReactionPeekSet"))(
 					{
 						width = nendo.grow(),
@@ -232,11 +248,18 @@ reaction_peek :: proc(
 						padding = {left = 8, right = 8},
 						gap = 8,
 						align = {y = .Center},
-						color = link && hovered() ? HOVER : {},
+						color = link && pointed && hovered() ? HOVER : {},
 						radius = rr(6),
 					},
 					) {
-						if link && hovered() {reaction_peek_hover = {message = message, set = set}}
+						// The coordinate borrows emoji_sources or remote_emoji_sets,
+						// which a drain between this build and the click can free.
+						if link && pointed && hovered() {
+							reaction_peek_hover = {
+								message = message,
+								set     = strings.clone(set, context.temp_allocator),
+							}
+						}
 						if nendo.box()({width = nendo.grow(), direction = .Column, gap = 2}) {
 							nendo.text(
 								tr("FROM"),
@@ -256,7 +279,7 @@ reaction_peek :: proc(
 							nendo.text(ICON_RIGHT, {font = FONT_ICON, size = 11, color = TEXT_DIM})
 						}
 					}
-					if addable {reaction_peek_add(message, set, code)}
+					if addable {reaction_peek_add(message, set, code, pointed)}
 				}
 			}
 		}
@@ -267,17 +290,17 @@ reaction_peek :: proc(
 // its reaction named. While it runs the button spins; another emoji set
 // job leaves it disabled.
 @(private = "file")
-reaction_peek_add :: proc(message, set, code: string) {
+reaction_peek_add :: proc(message, set, code: string, pointed: bool) {
 	job := g_ui.emoji_sets_job
 	adding := job != nil && job.op == .Add && job.code == code
-	busy := job != nil && !adding
+	ready := job == nil && pointed
 	if nendo.box(nendo.id("ReactionPeekAdd"))(
 	{
 		height = nendo.fixed(30),
 		padding = {left = 10, right = 12},
 		gap = 6,
 		align = {y = .Center},
-		color = !busy && !adding && hovered() ? HOVER : ROW_BG,
+		color = ready && hovered() ? HOVER : ROW_BG,
 		radius = rr(8),
 		border = {color = ELEVATED_BORDER, width = bw()},
 	},
@@ -286,8 +309,14 @@ reaction_peek_add :: proc(message, set, code: string) {
 			emoji_sets_spinner("ReactionPeekAddSpin")
 			nendo.text(tr("Adding…"), {font = FONT_BODY, size = 13, color = TEXT_DIM})
 		} else {
-			if !busy && hovered() {reaction_peek_hover = {message = message, set = set, add = code}}
-			ink := busy ? TEXT_LO : TEXT
+			if ready && hovered() {
+				reaction_peek_hover = {
+					message = message,
+					set     = strings.clone(set, context.temp_allocator),
+					add     = code,
+				}
+			}
+			ink := job != nil ? TEXT_LO : TEXT
 			nendo.text("+", {font = FONT_BODY, size = 16, color = ink})
 			nendo.text(tr("Add"), {font = FONT_BODY, size = 13, color = ink})
 		}
