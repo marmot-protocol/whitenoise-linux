@@ -1,0 +1,21 @@
+diff --git a/src/signing/signaturevalidator.cpp b/src/signing/signaturevalidator.cpp
+--- a/src/signing/signaturevalidator.cpp
++++ b/src/signing/signaturevalidator.cpp
+@@ -332,7 +332,15 @@
+         ~Private() noexcept {
+             // Release the GPG engine before deleting its keyring and locks.
+             context.reset();
+-            // clean up temporary home
+-            std::filesystem::remove_all(tempGpgHomeDir);
++
++            // A GPG lock can disappear after remove_all has listed it.
++            std::error_code error;
++            std::filesystem::remove_all(tempGpgHomeDir, error);
++            if (error == std::errc::no_such_file_or_directory) {
++                std::filesystem::remove_all(tempGpgHomeDir, error);
++            }
++            if (error) {
++                std::cerr << "Could not remove the temporary AppImage keyring: " << error << '\n';
++            }
+         }
+     };
