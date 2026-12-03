@@ -251,6 +251,230 @@ build_layout :: proc(ui: ^Ui_State, frame_time: f32) -> []nendo.Render_Command {
 	return sticker_scroll || gif_scroll || reflow ? build_layout_pass(ui, 0) : commands
 }
 
+// The Timeline's pin to its newest row, carried from one layout to the next.
+@(private = "file")
+Timeline_Pin :: struct {
+	container: [2]f32, // viewport size at the last layout
+	at_bottom: bool,
+	restore:   bool, // put offset back after the layout arena was regrown
+	offset:    f32,
+}
+
+// One layout of the frame: build, then settle the scroll positions that
+// depend on laid-out sizes. Runs once per frame, and again after the input
+// handlers on a frame they could have changed.
+@(private = "file")
+layout_frame :: proc(ui: ^Ui_State, pin: ^Timeline_Pin, dt: f32) -> []nendo.Render_Command {
+	build_start := time.tick_now()
+	defer local_timing_end(.frame_layout, build_start)
+	if !pin.restore {
+		if data := nendo.scroll(nendo.id("Timeline")); data.found {
+			pin.offset = data.position.y
+		}
+	}
+	render_commands := build_layout(ui, dt)
+	if !layout_overflow {
+		rebuild := settings_resolve_scroll(ui)
+		rebuild = folder_editor_resolve_scroll(ui) || rebuild
+		rebuild = folder_board_reveal_created(ui) || rebuild
+		if rebuild || composer_reveal_inspector(ui) {render_commands = build_layout(ui, 0)}
+	}
+	if pin.restore && !layout_overflow {
+		if data := nendo.scroll(nendo.id("Timeline")); data.found {
+			data.position.y = pin.offset
+			render_commands = build_layout(ui, dt)
+		}
+		pin.restore = false
+	}
+
+	// A relayout (window resize, rail drag, the rewrap they cause)
+	// moves the bottom out from under a bottom-pinned view. Re-pin
+	// and lay out AGAIN in the same frame: rendering first and
+	// correcting next frame shows one wrong-scroll frame per size
+	// step, which a continuous resize turns into a visible bounce.
+	// A view the user scrolled away from is left alone. Container
+	// size is the relayout tell; a new message only grows the
+	// content, so the arrival glide below keeps its motion. The
+	// second build is safe: per-frame anim steps are idempotent.
+	if data := nendo.scroll(nendo.id("Timeline")); data.found && !layout_overflow {
+		overflow := max(data.content.height - data.viewport.height, 0)
+		container := [2]f32{data.viewport.width, data.viewport.height}
+		if container != pin.container && pin.at_bottom {
+			data.position.y = -overflow
+			scroll_jumped = true
+			render_commands = build_layout(ui, dt)
+			data = nendo.scroll(nendo.id("Timeline"))
+			overflow = max(data.content.height - data.viewport.height, 0)
+			data.position.y = -overflow
+			// The rebuild can itself move the container a hair (chrome
+			// that measures against the previous layout). Store the
+			// post-rebuild size, or the next frame sees "changed"
+			// again and the pin oscillates between the two layouts.
+			container = {data.viewport.width, data.viewport.height}
+		}
+		pin.container = container
+		pin.at_bottom = data.position.y <= -overflow + 1
+	}
+	if layout_overflow {return render_commands}
+
+	// Jump to the newest message AFTER layout, so the content
+	// height includes rows appended this frame (an optimistic
+	// pending row would otherwise sit below the scroll fold for
+	// the whole send).
+	// Center a global-search hit: the correction is relative to this
+	// frame's laid-out row box, so the current offset doesn't matter.
+	// A remounted timeline can rewrap after its first measurement.
+	// Settle its anchor before drawing, without rebuilding steady frames.
+	for _ in 0 ..< 2 {
+		timeline_scroll_apply(ui)
+		data := nendo.scroll(nendo.id("Timeline"))
+		if !data.found || abs(data.position.y - timeline_draw_offset) <= 0.01 {break}
+		render_commands = build_layout(ui, 0)
+	}
+	return render_commands
+}
+
+// A failed layout contains only nendo's error screen. Grow its arena and
+// retry next frame, before rendering or handling message clicks.
+@(private = "file")
+regrow_layout :: proc(memory: ^[]u8, pin: ^Timeline_Pin) {
+	init_layout(
+		memory,
+		nendo.max_element_count() * 2,
+		{f32(rl.GetScreenWidth()) / UI_ZOOM, f32(rl.GetScreenHeight()) / UI_ZOOM},
+	)
+	pin.restore = true
+}
+
+// Hover targets the build binds while it lays out. Cleared before each
+// build, so a hover from an element that is gone cannot fire.
+@(private = "file")
+reset_build_hovers :: proc() {
+	orbit_hover = nil
+	geo_hover, geo_action = "", .None
+	link_hover, youtube_hover = "", ""
+	md_code_hover = ""
+	nev_more_hover = ""
+	nev_retry_hover = ""
+	nev_hint_hover = ""
+	nev_data_hover = ""
+	oota_hover = {}
+	clear(&sel_lines)
+	video_hover = nil
+	video_full_hover = {}
+	stt_hover = {}
+	att_hover = {}
+	arc_hover = {}
+	arc_more_hover = nil
+	tor_open_hover = nil
+	tor_hash_hover = nil
+	tor_magnet_hover = nil
+	xdc_hover = {}
+	nes_hover = {}
+	img_hover = {}
+	img_link_hover = ""
+	img_link_cells = nil
+	model_hover = {}
+	code_hover = {}
+	pdf_flip_hover = nil
+	pdf_full_hover = {}
+	img_retry_hover = ""
+	media_retry_hover = false
+	reply_jump_hover = ""
+	mention_hover = ""
+	profile_card_hover = ""
+	reaction_peek_hover = {}
+	clear(&drag_targets)
+	clear(&gcode_bars)
+	clear(&video_bars)
+	clear(&anim_bars)
+}
+
+// The WN_SHOT capture plan: one shot at `frame`, or one per frame of a burst.
+@(private = "file")
+Shot_Plan :: struct {
+	on:                        bool,
+	frame, burst_lo, burst_hi: int,
+}
+
+// Startup and foreground timings that end on the next presented frame.
+@(private = "file")
+Present_Marks :: struct {
+	startup_ready, ready_started, foreground_started: time.Tick,
+}
+
+// Draws and presents a laid-out frame. A window the compositor isn't
+// showing would block the present until it shows again, stalling every
+// drain on this thread, so it is skipped and the idle wait paces the loop.
+// done reports a finished WN_SHOT capture.
+@(private = "file")
+present_frame :: proc(
+	ui: ^Ui_State,
+	client: ^marmot.Client,
+	render_commands: []nendo.Render_Command,
+	frame_start: time.Tick,
+	frame: int,
+	focused: bool,
+	shots: Shot_Plan,
+	marks: ^Present_Marks,
+) -> (
+	visible, done: bool,
+) {
+	visible = rl.IsWindowVisible()
+	if !visible {return}
+	draw_start := time.tick_now()
+	rl.BeginDrawing()
+	shake_x, shake_y := shake_offset()
+	rl.BeginMode2D(rl.Camera2D{zoom = UI_ZOOM, offset = {shake_x, shake_y}})
+	draw_frame(render_commands)
+	video_mark_drawn(render_commands)
+	rl.EndMode2D()
+	local_timing_end(.frame_draw, draw_start)
+	devctl_draw()
+	// Before EndDrawing: the backbuffer is undefined after present,
+	// and reading it back then crashes inside Mesa on a frame whose
+	// window was just resized.
+	if shots.on && shots.burst_hi == 0 && frame + 1 == shots.frame {
+		rl.TakeScreenshot("wn-odin-shot.png")
+		rl.EndDrawing()
+		return true, true
+	}
+	// WN_SHOT_BURST="A-B": one shot per frame across the range, then
+	// exit. One run yields a whole animation timeline.
+	if shots.burst_hi > 0 && frame + 1 >= shots.burst_lo {
+		if frame + 1 <= shots.burst_hi {
+			rl.TakeScreenshot(fmt.ctprintf("wn-odin-burst-%04d.png", frame + 1))
+		}
+		if frame + 1 >= shots.burst_hi {
+			rl.EndDrawing()
+			return true, true
+		}
+	}
+	present_start := time.tick_now()
+	rl.EndDrawing()
+	oota_present()
+	local_timing_end(.frame_present, present_start)
+	local_timing_end(.linux_frame_until_present, frame_start)
+	if marks.startup_ready != {} {
+		local_timing_end(.linux_startup_after_vault, marks.startup_ready)
+		marks.startup_ready = {}
+	}
+	if marks.ready_started != {} && rl.IsWindowFocused() {
+		timing_record(client, .Splash_Ready, marks.ready_started)
+		marks.ready_started = {}
+	}
+	if marks.foreground_started != {} && focused {
+		timing_record(client, .Foreground_Local_Ready, marks.foreground_started)
+		marks.foreground_started = {}
+	}
+	timings_presented(ui, client)
+	video_dbg_draw = max(
+		video_dbg_draw,
+		f32(time.duration_milliseconds(time.tick_since(draw_start))),
+	)
+	return
+}
+
 @(private = "file")
 build_layout_pass :: proc(ui: ^Ui_State, frame_time: f32) -> []nendo.Render_Command {
 	tab_scroll_save(ui)
@@ -741,8 +965,10 @@ app_main :: proc() {
 		start_hidden := first_session && ui.prefs.start_in_tray && reload_generation == 0
 		apply_tray(&ui, start_hidden ? .Hidden : .Visible)
 
-		ready_started := time.tick_now()
-		startup_ready := ready_started
+		marks := Present_Marks {
+			ready_started = time.tick_now(),
+		}
+		marks.startup_ready = marks.ready_started
 		splash_frame(0)
 		client: ^marmot.Client
 		if proxy_ready {client = boot_marmot(home, &ui)}
@@ -970,13 +1196,10 @@ app_main :: proc() {
 
 		test_thread_pending := os.get_env("WN_TEST_THREAD", context.allocator) != ""
 		live: Live
-		tl_container_was: [2]f32
-		tl_at_bottom: bool
+		pin: Timeline_Pin
 		win_was: [2]i32
-		foreground_started: time.Tick
 		focused_was: bool
-		tl_restore: bool
-		tl_offset: f32
+		shots := Shot_Plan{shot, shot_frame, burst_lo, burst_hi}
 
 		frame_input: bool
 		for !rl.WindowShouldClose(&frame_input) {
@@ -1001,7 +1224,7 @@ app_main :: proc() {
 
 			focused := rl.IsWindowFocused()
 			if focused && !focused_was {
-				foreground_started = time.tick_now()
+				marks.foreground_started = time.tick_now()
 				devices_reconcile(&ui)
 				activation_focus(&ui)
 			}
@@ -1195,8 +1418,11 @@ app_main :: proc() {
 			devctl_poll(&ui, client, int(frame), &pointer)
 			if ui.lock_requested {lock_now(&ui); lock_wait_frame(); break}
 			handle_file_drop(&ui) // publish preparation chips before this frame's layout
+			pointer_px := pointer // window pixels, rescaled if a handler changes the zoom
 			pointer = archive_pointer_position(&ui, pointer)
 			nendo.set_pointer(pointer, (rl.IsMouseButtonDown(.LEFT)) ? .Down : .Up)
+			// Before anything takes the typed text.
+			input_frame := rl.HadUserInput() || forced_press || forced_release
 			timeline_captured := false
 			if overlay_captured || photo_captured || location_captured {
 				ui.timeline_press = 0
@@ -1358,198 +1584,50 @@ app_main :: proc() {
 				{f32(rl.GetScreenWidth()) / UI_ZOOM, f32(rl.GetScreenHeight()) / UI_ZOOM},
 			)
 
-			orbit_hover = nil // rebound by the build when a tile is hovered
-			geo_hover, geo_action = "", .None
-			link_hover, youtube_hover = "", ""
-			md_code_hover = ""
-			nev_more_hover = ""
-			nev_retry_hover = ""
-			nev_hint_hover = ""
-			nev_data_hover = ""
-			oota_hover = {}
-			clear(&sel_lines) // body lines re-register during the build
-			video_hover = nil
-			video_full_hover = {}
-			stt_hover = {}
-			att_hover = {}
-			arc_hover = {}
-			arc_more_hover = nil
-			tor_open_hover = nil
-			tor_hash_hover = nil
-			tor_magnet_hover = nil
-			xdc_hover = {}
-			nes_hover = {}
-			img_hover = {}
-			img_link_hover = ""
-			img_link_cells = nil
-			model_hover = {}
-			code_hover = {}
-			pdf_flip_hover = nil
-			pdf_full_hover = {}
-			img_retry_hover = ""
-			media_retry_hover = false
-			reply_jump_hover = ""
-			mention_hover = ""
-			profile_card_hover = ""
-			reaction_peek_hover = {}
-			clear(&drag_targets)
-			clear(&gcode_bars)
-			clear(&video_bars)
-			clear(&anim_bars)
+			reset_build_hovers()
 			advance_videos() // pull decoded frames into the video textures
 			voice_poll() // drain the mic stream while recording
 			snd_release_idle()
 			screensaver_update()
 			local_timing_end(.frame_update, frame_start)
 			build_start := time.tick_now()
-			if !tl_restore {
-				if data := nendo.scroll(nendo.id("Timeline")); data.found {
-					tl_offset = data.position.y
-				}
-			}
 			settings_theme_preview_guard(&ui)
 			child_captured = child_captured || shell_child_open(&ui)
 			banner_tick(&ui)
 			// anim_dt, not the raw frame time: the first frame after an idle
 			// wait would otherwise spend a whole layout move in one step.
-			render_commands := build_layout(&ui, anim_dt)
-			if !layout_overflow {
-				rebuild := settings_resolve_scroll(&ui)
-				rebuild = folder_editor_resolve_scroll(&ui) || rebuild
-				rebuild = folder_board_reveal_created(&ui) || rebuild
-				if rebuild ||
-				   composer_reveal_inspector(&ui) {render_commands = build_layout(&ui, 0)}
-			}
-			if tl_restore && !layout_overflow {
-				if data := nendo.scroll(nendo.id("Timeline")); data.found {
-					data.position.y = tl_offset
-					render_commands = build_layout(&ui, anim_dt)
-				}
-				tl_restore = false
-			}
-
-			// A relayout (window resize, rail drag, the rewrap they cause)
-			// moves the bottom out from under a bottom-pinned view. Re-pin
-			// and lay out AGAIN in the same frame: rendering first and
-			// correcting next frame shows one wrong-scroll frame per size
-			// step, which a continuous resize turns into a visible bounce.
-			// A view the user scrolled away from is left alone. Container
-			// size is the relayout tell; a new message only grows the
-			// content, so the arrival glide below keeps its motion. The
-			// second build is safe: per-frame anim steps are idempotent.
-			if data := nendo.scroll(nendo.id("Timeline")); data.found && !layout_overflow {
-				overflow := max(data.content.height - data.viewport.height, 0)
-				container := [2]f32{data.viewport.width, data.viewport.height}
-				if container != tl_container_was && tl_at_bottom {
-					data.position.y = -overflow
-					scroll_jumped = true
-					render_commands = build_layout(&ui, anim_dt)
-					data = nendo.scroll(nendo.id("Timeline"))
-					overflow = max(data.content.height - data.viewport.height, 0)
-					data.position.y = -overflow
-					// The rebuild can itself move the container a hair (chrome
-					// that measures against the previous layout). Store the
-					// post-rebuild size, or the next frame sees "changed"
-					// again and the pin oscillates between the two layouts.
-					container = {data.viewport.width, data.viewport.height}
-				}
-				tl_container_was = container
-				tl_at_bottom = data.position.y <= -overflow + 1
-			}
-
-			local_timing_end(.frame_layout, build_start)
-
-			// A failed layout contains only nendo's error screen. Grow its arena
-			// and retry next frame, before rendering or handling message clicks.
-			if layout_overflow {
-				init_layout(
-					&memory,
-					nendo.max_element_count() * 2,
-					{f32(rl.GetScreenWidth()) / UI_ZOOM, f32(rl.GetScreenHeight()) / UI_ZOOM},
-				)
-				tl_restore = true
-				continue
-			}
+			render_commands := layout_frame(&ui, &pin, anim_dt)
+			if layout_overflow {regrow_layout(&memory, &pin); continue}
 
 			// Models register during the build and are posed before the
 			// renderer walks the commands, so a playing take advances only
 			// while its tile is actually mounted.
 			advance_models(rl.GetFrameTime())
-
-			// Jump to the newest message AFTER layout, so the content
-			// height includes rows appended this frame (an optimistic
-			// pending row would otherwise sit below the scroll fold for
-			// the whole send).
-			// Center a global-search hit: the correction is relative to this
-			// frame's laid-out row box, so the current offset doesn't matter.
-			// A remounted timeline can rewrap after its first measurement.
-			// Settle its anchor before drawing, without rebuilding steady frames.
-			for _ in 0 ..< 2 {
-				timeline_scroll_apply(&ui)
-				data := nendo.scroll(nendo.id("Timeline"))
-				if !data.found || abs(data.position.y - timeline_draw_offset) <= 0.01 {break}
-				render_commands = build_layout(&ui, 0)
-			}
 			video_dbg_build = max(
 				video_dbg_build,
 				f32(time.duration_milliseconds(time.tick_since(build_start))),
 			)
 
-			// A window the compositor isn't showing would block the present
-			// below until it shows again, stalling every drain on this thread.
-			// Skip the frame; the idle wait paces the loop instead.
-			visible := rl.IsWindowVisible()
-			if visible {
-				draw_start := time.tick_now()
-				rl.BeginDrawing()
-				shake_x, shake_y := shake_offset()
-				rl.BeginMode2D(rl.Camera2D{zoom = UI_ZOOM, offset = {shake_x, shake_y}})
-				draw_frame(render_commands)
-				video_mark_drawn(render_commands)
-				rl.EndMode2D()
-				local_timing_end(.frame_draw, draw_start)
-				devctl_draw()
-				// Before EndDrawing: the backbuffer is undefined after present,
-				// and reading it back then crashes inside Mesa on a frame whose
-				// window was just resized.
-				if shot && burst_hi == 0 && frame + 1 == shot_frame {
-					rl.TakeScreenshot("wn-odin-shot.png")
-					rl.EndDrawing()
-					break
-				}
-				// WN_SHOT_BURST="A-B": one shot per frame across the range, then
-				// exit. One run yields a whole animation timeline.
-				if burst_hi > 0 && frame + 1 >= burst_lo {
-					if frame + 1 <= burst_hi {
-						rl.TakeScreenshot(fmt.ctprintf("wn-odin-burst-%04d.png", frame + 1))
-					}
-					if frame + 1 >= burst_hi {
-						rl.EndDrawing()
-						break
-					}
-				}
-				present_start := time.tick_now()
-				rl.EndDrawing()
-				oota_present()
-				local_timing_end(.frame_present, present_start)
-				local_timing_end(.linux_frame_until_present, frame_start)
-				if startup_ready != {} {
-					local_timing_end(.linux_startup_after_vault, startup_ready)
-					startup_ready = {}
-				}
-				if ready_started != {} && rl.IsWindowFocused() {
-					timing_record(client, .Splash_Ready, ready_started)
-					ready_started = {}
-				}
-				if foreground_started != {} && focused {
-					timing_record(client, .Foreground_Local_Ready, foreground_started)
-					foreground_started = {}
-				}
-				timings_presented(&ui, client)
-				video_dbg_draw = max(
-					video_dbg_draw,
-					f32(time.duration_milliseconds(time.tick_since(draw_start))),
+			// The handlers below act on this layout. On a frame with input
+			// they run before the draw and the frame is laid out again, so a
+			// click or keystroke shows on this present instead of the next.
+			// Other frames draw first: a drain or timer there can free what
+			// this layout's commands still point at, and has no input to
+			// answer within the frame.
+			visible: bool
+			if !input_frame {
+				done: bool
+				visible, done = present_frame(
+					&ui,
+					client,
+					render_commands,
+					frame_start,
+					frame,
+					focused,
+					shots,
+					&marks,
 				)
+				if done {break}
 			}
 
 			post_start := time.tick_now()
@@ -2002,8 +2080,40 @@ app_main :: proc() {
 			cursor_apply() // every raise for this frame is in by now
 			local_timing_end(.linux_frame_post_present, post_start)
 
-			// Present handler changes on the next frame before sleeping. Input
-			// and worker events wake immediately; timers poll at most 4 Hz.
+			if input_frame {
+				// Lay out again as the next frame would: input edges consumed,
+				// the pointer hit-tested against this frame's boxes at the
+				// current zoom, hover bound afresh by the build.
+				rl.ClearFrameInput()
+				forced_press, forced_release = false, false
+				nendo.set_dimensions(
+					{f32(rl.GetScreenWidth()) / UI_ZOOM, f32(rl.GetScreenHeight()) / UI_ZOOM},
+				)
+				nendo.set_pointer(
+					pointer_px / UI_ZOOM,
+					rl.IsMouseButtonDown(.LEFT) ? .Down : .Up,
+				)
+				reset_build_hovers()
+				render_commands = layout_frame(&ui, &pin, 0)
+				if layout_overflow {regrow_layout(&memory, &pin); continue}
+				done: bool
+				visible, done = present_frame(
+					&ui,
+					client,
+					render_commands,
+					frame_start,
+					frame,
+					focused,
+					shots,
+					&marks,
+				)
+				if done {break}
+			}
+
+			// A frame with input or a worker wake runs once more before
+			// sleeping, to present what its drains changed and what its
+			// handlers left for the next frame's input pass. Input and
+			// worker events wake immediately; timers poll at most 4 Hz.
 			// A hidden window has nothing to present, so it always sleeps.
 			if !shot && !frame_input && (frame_idle() || !visible) {
 				wait_start := time.tick_now()

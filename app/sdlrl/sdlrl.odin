@@ -127,6 +127,7 @@ State :: struct {
 	left_release:   Vector2,
 	m_click_at:     Maybe(Vector2), // stationary LEFT press and release in one poll
 	wheel:          Vector2,
+	dragged:        bool, // the pointer moved with a button held
 	chars:          [dynamic]rune,
 	preedit:        string,
 	drop_active:    bool,
@@ -847,9 +848,12 @@ IsWindowVisible :: proc() -> bool {
 	return sdl.GetWindowFlags(state.window) & {.HIDDEN, .MINIMIZED, .OCCLUDED} == {}
 }
 
-// Pumps events and refreshes per-frame input state.
-WindowShouldClose :: proc(changed: ^bool = nil) -> bool {
-	if changed != nil {changed^ = false}
+// Drops this frame's input edges: key and button transitions, the wheel,
+// typed text and dropped files. WindowShouldClose does it before polling.
+// The frame loop does it again before laying out a second time after its
+// handlers, so that pass sees the input as consumed, the way the next
+// frame would.
+ClearFrameInput :: proc() {
 	for key in KeyboardKey {
 		state.pressed[key] = false
 		state.repeated[key] = false
@@ -860,11 +864,33 @@ WindowShouldClose :: proc(changed: ^bool = nil) -> bool {
 	}
 	state.m_click_at = nil
 	state.wheel = {}
+	state.dragged = false
 	clear(&state.chars)
 	clear_dropped_files()
 	if state.touch_lifting {
 		state.touch_lifting, state.touch_lifted = false, true
 	}
+}
+
+// Whether this frame holds input a handler can act on: a key or button
+// edge, the wheel, typed text or a drag. Pointer motion with no button
+// held only moves hover, which the layout already shows. Test hooks set
+// the same state, so injected input counts too.
+HadUserInput :: proc() -> bool {
+	if state.dragged || state.wheel != {} || len(state.chars) > 0 {return true}
+	for key in KeyboardKey {
+		if state.pressed[key] || state.repeated[key] {return true}
+	}
+	for button in MouseButton {
+		if state.m_pressed[button] || state.m_released[button] {return true}
+	}
+	return false
+}
+
+// Pumps events and refreshes per-frame input state.
+WindowShouldClose :: proc(changed: ^bool = nil) -> bool {
+	if changed != nil {changed^ = false}
+	ClearFrameInput()
 
 	// The density is not fixed for the window's life: snapping to a
 	// monitor with another scale changes it, and everything sized in
@@ -969,6 +995,7 @@ WindowShouldClose :: proc(changed: ^bool = nil) -> bool {
 			   state.left_press != at {
 				left_stationary = false
 			}
+			if event.motion.state != {} {state.dragged = true}
 			if event.motion.which == sdl.TOUCH_MOUSEID {
 				state.touch_active = true
 				state.touch_position = at
