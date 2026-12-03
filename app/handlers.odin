@@ -33,6 +33,8 @@ auth_cancel :: proc(ui: ^Ui_State) -> bool {
 		return true
 	}
 	auth_job.cancelled = true
+	// Ends the signer's prompt, or the login's pending signatures.
+	if auth_job.method == .Local {marmot.local_signer_cancel_all()}
 	if auth_job.session == nil {return true}
 	marmot.nip46_cancel(auth_job.session)
 	nip46_state_free(&auth_job.signer_state)
@@ -138,7 +140,7 @@ login_back :: proc(ui: ^Ui_State) {
 	switch ui.login_method {
 	case .Menu:
 		ui.add_account_open = false
-	case .Existing, .Create:
+	case .Existing, .Create, .Local:
 		ui.login_method = .Menu
 	case .Import, .Bunker, .Pair:
 		ui.login_method = .Existing
@@ -254,7 +256,10 @@ handle_login :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 
 	if ui.login_method == .Menu {
-		if clicked("LoginCreate") {
+		if clicked("LoginLocal") && local_signer_found {
+			login_input_error = false
+			start_auth(ui, client, "", .Local)
+		} else if clicked("LoginCreate") {
 			login_input_error = false
 			start_auth(ui, client, "", .Create)
 		} else if clicked("LoginExisting") {

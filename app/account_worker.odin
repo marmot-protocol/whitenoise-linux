@@ -572,7 +572,8 @@ account_exit_worker :: proc(job: ^Account_Job, account: cstring) {
 				tr("Your private contact notes and photos could not be removed from this device."),
 			)
 		}
-		if vault_remove(fmt.tprintf("nip46:%s", job.account)) != .None {
+		nip46_removed := vault_remove(fmt.tprintf("nip46:%s", job.account)) == .None
+		if !local_signer_remove(job.account) || !nip46_removed {
 			append_issue(
 				&issues,
 				tr("The signer record could not be removed from the encrypted vault."),
@@ -714,6 +715,7 @@ account_exit_apply :: proc(ui: ^Ui_State, job: ^Account_Job) {
 			}
 			nip46_account_free(item)
 		}
+		local_signer_forget(job.account)
 		account_departed(ui, job.client, job.account)
 	}
 	if !account_wiping(job.kind) {

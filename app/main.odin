@@ -1122,6 +1122,7 @@ app_main :: proc() {
 			xdc_drain(&ui, client) // webxdc sendUpdate() becomes a group message
 			drain_auth(&ui, client) // a finished sign-in lands on the UI thread
 			nip46_tick(&ui)
+			local_signer_tick(&ui) // finds a signer daemon for the login menu
 			devices_present(&ui, focused)
 			overlay_captured = overlay_captured || shell_overlay_open(&ui)
 			flush_queued(&ui, client)

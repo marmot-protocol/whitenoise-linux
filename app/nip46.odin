@@ -18,6 +18,7 @@ Login_Method :: enum {
 	Create,
 	Bunker,
 	Pair,
+	Local, // a signer daemon on this computer (local_signer.odin)
 }
 @(private)
 LOGIN_FIELD_METHODS :: bit_set[Login_Method]{.Import, .Bunker, .Pair}
@@ -102,6 +103,7 @@ nip46_restore :: proc(client: ^marmot.Client) {
 		row := accounts.items[i]
 		if !row.external_signing || row.signed_out {continue}
 		account := string(row.account_id_hex)
+		if local_signer_restore(client, account) {continue}
 		item := new(Nip46_Account)
 		item.account, item.client = strings.clone(account), client
 		item.state.state = strings.clone("connecting")
@@ -339,6 +341,13 @@ nip46_grants_ui :: proc(grants: Nip46_Grants) {
 
 @(private)
 nip46_status_ui :: proc(ui: ^Ui_State, account: string, index: u32) {
+	if local := local_signer_find(account); local != nil {
+		nendo.text(
+			fmt.tprintf(tr("Signs through %s"), local_signer_label(local.name)),
+			{font = FONT_BODY, size = 11, color = TEXT_DIM},
+		)
+		return
+	}
 	item := nip46_find(account)
 	if item ==
 	   nil {nendo.text(tr("Signer unavailable. Reconnect from Add account."), {font = FONT_BODY, size = 11, color = TEXT_DIM}); return}
