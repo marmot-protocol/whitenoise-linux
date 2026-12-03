@@ -72,6 +72,7 @@ Media_Job :: struct {
 	external_gif:   bool,
 	reaction:       bool, // .Emoji: find the reference on the kind-7 naming `key`
 	emoji_set:      string, // that kind-7's emoji set address, "" when it names none
+	public_url:     bool, // reaction: may fetch a linked https image (link previews on)
 }
 @(private)
 media_jobs: [dynamic]^Media_Job
@@ -322,21 +323,23 @@ media_enqueue :: proc(
 }
 
 // A reaction chip showing a :code: this device can't draw fetches the
-// image its kind-7 carries (NIP-30 emoji tag + imeta). One attempt per
-// shortcode per session; see remote_emoji_missed.
+// image its kind-7 carries: an encrypted attachment (NIP-30 emoji tag +
+// imeta), or the https image the tag links when link previews are on.
+// One attempt per shortcode per session; see remote_emoji_missed.
 @(private)
 reaction_emoji_enqueue :: proc(client: ^marmot.Client, account, group: cstring, code: string) {
 	if code in remote_emoji_tex || code in remote_emoji_missed {return}
 	if media_inflight[Media_Key{code, .Emoji}] {return}
 	job := new(Media_Job)
 	job^ = {
-		queued_at = time.tick_now(),
-		client    = client,
-		account   = strings.clone_to_cstring(string(account)),
-		group     = strings.clone_to_cstring(string(group)),
-		key       = strings.clone(code),
-		kind      = .Emoji,
-		reaction  = true,
+		queued_at  = time.tick_now(),
+		client     = client,
+		account    = strings.clone_to_cstring(string(account)),
+		group      = strings.clone_to_cstring(string(group)),
+		key        = strings.clone(code),
+		kind       = .Emoji,
+		reaction   = true,
+		public_url = g_ui == nil || !g_ui.prefs.disable_link_previews,
 	}
 	media_inflight[Media_Key{job.key, .Emoji}] = true
 	append(&media_jobs, job)
@@ -364,28 +367,31 @@ media_ref_clone :: proc(
 
 // Point a reaction job at its image: the group's kind-7 whose emoji tag
 // names job.key, then the attachment marmot parsed from that event's
-// imeta with the tag's url.
+// imeta with the tag's url. The url comes back (a temp copy) even when
+// no attachment matches: a client without encrypted emoji links the
+// image itself, as NIP-30 describes.
 // ponytail: scans the group's retained reactions and media. Use an id
 // lookup when marmot-c exposes one.
 @(private = "file")
-reaction_emoji_ref :: proc(job: ^Media_Job) -> bool {
+reaction_emoji_ref :: proc(job: ^Media_Job) -> (found: bool, url: string) {
 	kinds := [1]u64{7}
 	reactions: ^marmot.App_Message_List
 	if marmot.messages(job.client, job.account, job.group, 0, 0, &kinds[0], 1, &reactions) !=
 		   .OK ||
 	   reactions == nil {
-		return false
+		return
 	}
 	defer marmot.app_message_list_free(reactions)
 
-	id, url: string
+	id: string
 	for record in reactions.items[:reactions.len] {
 		if record.invalidated {continue}
 		for tag in record.tags[:record.tags_len] {
 			if tag.values_len >= 3 &&
 			   string(tag.values[0]) == "emoji" &&
 			   string(tag.values[1]) == job.key {
-				id, url = string(record.message_id_hex), string(tag.values[2])
+				id = strings.clone(string(record.message_id_hex), context.temp_allocator)
+				url = strings.clone(string(tag.values[2]), context.temp_allocator)
 				set := tag.values_len >= 4 ? string(tag.values[3]) : ""
 				if emoji_set_address_ok(set) {
 					delete(job.emoji_set)
@@ -394,11 +400,11 @@ reaction_emoji_ref :: proc(job: ^Media_Job) -> bool {
 			}
 		}
 	}
-	if url == "" {return false}
+	if url == "" {return}
 
 	media: ^marmot.Media_Record_List
 	if marmot.list_media(job.client, job.account, job.group, 0, 0, &media) != .OK || media == nil {
-		return false
+		return
 	}
 	defer marmot.media_record_list_free(media)
 	for &record in media.items[:media.len] {
@@ -407,11 +413,11 @@ reaction_emoji_ref :: proc(job: ^Media_Job) -> bool {
 		for locator in ref.locators[:ref.locators_len] {
 			if string(locator.value) == url {
 				job.reference = media_ref_clone(ref)
-				return true
+				return true, url
 			}
 		}
 	}
-	return false
+	return
 }
 
 @(private)
@@ -440,8 +446,25 @@ media_worker :: proc(t: ^thread.Thread) {
 		if n <= 0 || !gif_valid(buffer[:n]) {return}
 		bytes = slice.clone(buffer[:n])
 	} else {
+		if job.reaction {
+			found, url := reaction_emoji_ref(job)
+			if !found {
+				// A linked public image is fetched like a link preview, and
+				// sniffed and size-checked like an emoji set's art.
+				if !job.public_url || !strings.has_prefix(url, "https://") {return}
+				buffer := make([]u8, EMOJI_ASSET_LIMIT, context.temp_allocator)
+				n := wn_https_get(
+					strings.clone_to_cstring(url, context.temp_allocator),
+					raw_data(buffer),
+					uint(len(buffer)),
+					HTTPS_TIMEOUT_MS,
+				)
+				if n <= 0 || int(n) > len(buffer) {return}
+				job.image, _ = emoji_asset_image(buffer[:n])
+				return
+			}
+		}
 		ok: bool
-		if job.reaction && !reaction_emoji_ref(job) {return}
 		bytes, ok = media_load(job.client, job.account, job.group, &job.reference)
 		if !ok {return}
 	}
