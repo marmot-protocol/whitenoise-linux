@@ -1,0 +1,44 @@
+diff --git a/crates/marmot-c/src/lib.rs b/crates/marmot-c/src/lib.rs
+--- a/crates/marmot-c/src/lib.rs
++++ b/crates/marmot-c/src/lib.rs
+@@ -19,6 +19,7 @@
+ use std::ffi::c_char;
+ use std::panic::AssertUnwindSafe;
+ use std::sync::Arc;
++use std::sync::atomic::{AtomicPtr, Ordering};
+ 
+ use marmot_uniffi::Marmot;
+ 
+@@ -209,10 +210,32 @@
+     }
+ }
+ 
++/// Called on the caller's thread at the start of every call that borrows a
++/// client handle. A host installs one to flag runtime calls made from its
++/// UI thread, where they block the frame.
++pub type MarmotClientCallObserver = Option<unsafe extern "C" fn()>;
++
++static CLIENT_CALL_OBSERVER: AtomicPtr<()> = AtomicPtr::new(std::ptr::null_mut());
++
++/// Install the client-call observer, or remove it with NULL. A host that
++/// unloads the observer's code must remove it first.
++#[unsafe(no_mangle)]
++pub extern "C" fn marmot_set_client_call_observer(observer: MarmotClientCallObserver) {
++    let ptr = observer.map_or(std::ptr::null_mut(), |f| f as *mut ());
++    CLIENT_CALL_OBSERVER.store(ptr, Ordering::Release);
++}
++
+ /// Borrow-check a client handle argument.
+ pub(crate) unsafe fn client_ref<'a>(
+     client: *const MarmotClient,
+ ) -> Result<&'a MarmotClient, MarmotStatus> {
++    let observer = CLIENT_CALL_OBSERVER.load(Ordering::Acquire);
++    if !observer.is_null() {
++        // SAFETY: only marmot_set_client_call_observer stores here, and it
++        // stores a function pointer of exactly this type.
++        let observer: unsafe extern "C" fn() = unsafe { std::mem::transmute(observer) };
++        unsafe { observer() };
++    }
+     if client.is_null() {
+         set_last_error("client handle was NULL");
+         return Err(MarmotStatus::NullPointer);

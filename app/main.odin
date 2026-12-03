@@ -1201,6 +1201,11 @@ app_main :: proc() {
 		focused_was: bool
 		shots := Shot_Plan{shot, shot_frame, burst_lo, burst_hi}
 
+		// WN_STRICT_UI: report each stack that calls the runtime from this
+		// thread inside the frame loop (marmot.strict_ui_begin). Boot above
+		// is left out; it blocks behind the splash on purpose.
+		strict_ui := os.get_env("WN_STRICT_UI", context.temp_allocator) != ""
+		if strict_ui {marmot.strict_ui_begin()}
 		frame_input: bool
 		for !rl.WindowShouldClose(&frame_input) {
 			frame_start := time.tick_now()
@@ -2291,6 +2296,7 @@ app_main :: proc() {
 				}
 			}
 		}
+		if strict_ui {marmot.strict_ui_end()}
 
 		// Persist the open chat's half-written draft across restarts.
 		remember_workspace(&ui)

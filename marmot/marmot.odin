@@ -6,6 +6,13 @@
 // only with their matching *_free; input strings/arrays are borrowed.
 package marmot
 
+import "base:runtime"
+import "core:debug/trace"
+import "core:fmt"
+import "core:hash"
+import "core:slice"
+import "core:sync"
+
 @(private = "file")
 MARMOT_ARCHIVE ::
 	"../vendor/mdk/crates/marmot-c/output/lib/libmarmot_c.a" when #config(WN_TARGET, "") ==
@@ -1917,6 +1924,9 @@ foreign lib {
 	client_start :: proc(client: ^Client) -> Status ---
 	client_shutdown :: proc(client: ^Client) -> Status ---
 	client_free :: proc(client: ^Client) ---
+	// Called on the caller's thread at the start of every call that takes
+	// a client; nil removes it. See strict_ui_begin.
+	set_client_call_observer :: proc(observer: proc "c" ()) ---
 	nip46_new :: proc(client: ^Client, config_json: cstring, out: ^^Nip46_Session) -> Status ---
 	// Every session needs its permission grants reviewed, then approved
 	// with the exact reviewed list, before pairing or connecting.
@@ -2397,8 +2407,16 @@ foreign lib {
 	performance_snapshot :: proc(client: ^Client, out: ^^Performance_Snapshot) -> Status ---
 	@(link_name = "marmot_app_performance_snapshot_free")
 	performance_snapshot_free :: proc(snapshot: ^Performance_Snapshot) ---
-	@(link_name = "marmot_record_host_performance")
-	record_host_performance :: proc(client: ^Client, operation: Host_Performance, duration_ms: u64, outcome: Performance_Outcome) -> Status ---
+	@(private = "file", link_name = "marmot_record_host_performance")
+	record_host_performance_c :: proc(client: ^Client, operation: Host_Performance, duration_ms: u64, outcome: Performance_Outcome) -> Status ---
+}
+
+// An in-memory counter update, made from the frame loop by design, so
+// strict_observe lets it through.
+record_host_performance :: proc(client: ^Client, operation: Host_Performance, duration_ms: u64, outcome: Performance_Outcome) -> Status {
+	strict_quiet = true
+	defer strict_quiet = false
+	return record_host_performance_c(client, operation, duration_ms, outcome)
 }
 
 // Combined diagnostics consent supersedes the legacy telemetry setter.
@@ -2508,4 +2526,59 @@ foreign lib {
 	message_edit_history :: proc(client: ^Client, account, group, target: cstring, has_before: u8, before: u64, before_id: cstring, limit: u32, out: ^^Timeline_Edit_Page) -> Status ---
 	@(link_name = "marmot_timeline_edit_history_page_free")
 	edit_history_free :: proc(page: ^Timeline_Edit_Page) ---
+}
+
+// StrictMode for the UI thread. strict_ui_begin binds the client-call
+// observer to the calling thread: from then on, each distinct stack that
+// reaches the runtime from that thread is printed once, so a call that
+// blocks the frame shows up with its caller:
+//
+//   strict: marmot call on the UI thread
+//       #0 marmot.strict_observe ...
+//       #2 marmot_presented_chat_list ...
+//       #3 main.load_chat_list ...
+//
+// Calls from other threads only pay a thread-id compare. The runtime
+// library outlives an app reload, so strict_ui_end must run before the
+// observer's code unloads.
+@(private = "file")
+strict_thread: int // 0 while unbound
+@(private = "file")
+strict_allocator: runtime.Allocator
+@(private = "file")
+strict_seen: map[u64]struct {}
+// Set around a call known not to block, on the calling thread only.
+@(private = "file", thread_local)
+strict_quiet: bool
+
+strict_ui_begin :: proc() {
+	strict_allocator = context.allocator
+	sync.atomic_store(&strict_thread, sync.current_thread_id())
+	set_client_call_observer(strict_observe)
+}
+
+strict_ui_end :: proc() {
+	set_client_call_observer(nil)
+	sync.atomic_store(&strict_thread, 0)
+	delete(strict_seen)
+	strict_seen = nil
+}
+
+@(private = "file")
+strict_observe :: proc "c" () {
+	if strict_quiet || sync.atomic_load(&strict_thread) != sync.current_thread_id() {return}
+	context = runtime.default_context()
+	context.allocator = strict_allocator
+	bt := trace.capture()
+	key := hash.fnv64a(slice.to_bytes(bt.trace[:bt.len]))
+	if key in strict_seen {return}
+	strict_seen[key] = {}
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	fmt.eprintln("strict: marmot call on the UI thread")
+	lines, err := trace.resolve(bt, context.temp_allocator, context.temp_allocator)
+	if err != nil {
+		fmt.eprintfln("\tno backtrace: %s", trace.resolve_err_string(err))
+		return
+	}
+	trace.print(lines)
 }
