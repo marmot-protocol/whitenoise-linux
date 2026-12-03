@@ -420,6 +420,13 @@ reaction_emoji_ref :: proc(job: ^Media_Job) -> (found: bool, url: string) {
 	return
 }
 
+// Animated WebP (VP8X with the animation flag) cannot use the still-image
+// decoder; it plays through mpv instead.
+@(private)
+webp_animated :: proc(bytes: []u8) -> bool {
+	return len(bytes) >= 30 && string(bytes[:4]) == "RIFF" && string(bytes[8:16]) == "WEBPVP8X" && bytes[20] & 2 != 0
+}
+
 @(private)
 media_worker :: proc(t: ^thread.Thread) {
 	timing_start := time.tick_now()
@@ -477,11 +484,7 @@ media_worker :: proc(t: ^thread.Thread) {
 	case .Sticker:
 		job.image = image_fit(sticker_image(bytes), STICKER_PX)
 	case .Image:
-		// Animated WebP cannot use the still-image decoder.
-		if len(bytes) >= 30 &&
-		   string(bytes[:4]) == "RIFF" &&
-		   string(bytes[8:16]) == "WEBPVP8X" &&
-		   bytes[20] & 2 != 0 {
+		if webp_animated(bytes) {
 			job.view = video_view_make(bytes, .Loop, .Prepare)
 			bytes = nil
 			break

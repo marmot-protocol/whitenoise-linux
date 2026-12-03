@@ -1292,24 +1292,32 @@ stage_file :: proc(ui: ^Ui_State, path: string) {
 // of data; images also decode a thumbnail
 // texture, reused as the send's dim.
 stage_bytes :: proc(ui: ^Ui_State, base: string, data: []u8) {
-	f := Staged_File {
-		name       = strings.clone(base),
-		media_type = media_type_for(base),
-		data       = data,
-	}
-	if strings.has_prefix(f.media_type, "image/") {
+	media_type := media_type_for(base)
+	tex: ^rl.Texture2D
+	if strings.has_prefix(media_type, "image/") {
 		ext := strings.clone_to_cstring(
-			fmt.tprintf(".%s", strings.trim_prefix(f.media_type, "image/")),
+			fmt.tprintf(".%s", strings.trim_prefix(media_type, "image/")),
 			context.temp_allocator,
 		)
 		image := rl.LoadImageFromMemory(ext, raw_data(data), i32(len(data)))
 		if image.data != nil {
-			f.tex = new(rl.Texture2D)
-			f.tex^ = rl.LoadTextureFromImage(image)
+			tex = new(rl.Texture2D)
+			tex^ = rl.LoadTextureFromImage(image)
 			rl.UnloadImage(image)
+		} else if !webp_animated(data) {
+			// The clipboard can hand over a cut-off picture (a compositor
+			// that stops writing at a full pipe gives exactly 64 KiB).
+			// Sent as is, it lands as a tile no one can open.
+			delete(data)
+			set_status(
+				ui,
+				strings.clone(tr("Couldn't read the copied image. Copy it again and try again.")),
+				.Error,
+			)
+			return
 		}
 	}
-	append(&ui.staged, f)
+	append(&ui.staged, Staged_File{name = strings.clone(base), media_type = media_type, data = data, tex = tex})
 }
 
 remove_staged :: proc(ui: ^Ui_State, index: int) {
