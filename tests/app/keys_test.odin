@@ -211,7 +211,7 @@ keys_public_layout :: proc(t: ^testing.T, ui: ^Ui_State) {
 	settings_open(ui, nil, .Account)
 	settings_flip(ui, nil, "SettingsShowNpub")
 	ui.account_ref = strings.clone(ui.account_ref)
-	finish_account_switch(ui, nil, "second-account")
+	finish_account_switch(ui, "second-account", nil)
 	defer {
 		devices_stop(ui)
 		delete(ui.account_ref)

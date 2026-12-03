@@ -53,12 +53,6 @@ chat_read_row_apply :: proc(
 }
 
 @(private)
-chat_read_invalidate :: proc(ui: ^Ui_State) {
-	chat_list_revision += 1
-	ui.chat_read_dirty = true
-}
-
-@(private)
 chat_read_apply :: proc(
 	ui: ^Ui_State,
 	row: ^marmot.Chat_List_Row,
@@ -84,7 +78,7 @@ chat_read_apply :: proc(
 		}
 	}
 	if explicit || advanced || (!known && row.last_read_message_id_hex != nil) {
-		chat_read_invalidate(ui)
+		chat_list_request(ui)
 	}
 }
 

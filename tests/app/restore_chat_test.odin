@@ -22,6 +22,21 @@ foreign _ {
 	restore_test_identity_free :: proc(result: rawptr) ---
 }
 
+// The rail read drain_live runs on a worker, run in place so a test can
+// assert on the rows it lands.
+chat_list_now :: proc(client: ^marmot.Client, account: string, ui: ^Ui_State) -> bool {
+	chat_list_revision += 1
+	job := Chat_List_Work {
+		client  = client,
+		account = strings.clone_to_cstring(account),
+	}
+	defer chat_list_free(&job)
+	chat_list_snapshot(&job, ui)
+	chat_list_read(&job)
+	chat_list_apply(ui, &job)
+	return job.err == "" && job.rows != nil
+}
+
 @(test)
 restore_chat_dispatch :: proc(t: ^testing.T) {
 	if !test_isolated("restore_chat_dispatch") {return}
@@ -305,7 +320,7 @@ restore_chat_dispatch :: proc(t: ^testing.T) {
 		// success must explicitly rearm the banner, even after intervening frames.
 		ui.banner = ""
 		ui.chat_folder = "Unread"
-		load_chat_list(client, account, &ui)
+		chat_list_now(client, account, &ui)
 		load_archived(client, &ui)
 		for job in account_jobs {thread.join(job.worker)}
 		account_job_drain(&ui)
@@ -386,7 +401,7 @@ restore_chat_dispatch :: proc(t: ^testing.T) {
 		account_job_drain(&ui, &live)
 		if other_selected {
 			testing.expect(t, live.refresh_dirty)
-			testing.expect(t, load_chat_list(client, account, &ui))
+			testing.expect(t, chat_list_now(client, account, &ui))
 			load_archived(client, &ui)
 			for job in account_jobs {thread.join(job.worker)}
 			account_job_drain(&ui)
@@ -437,7 +452,7 @@ restore_chat_dispatch :: proc(t: ^testing.T) {
 	staged := raw_data(ui.staged)
 	ui.page = .Archived
 	ui.account_ref = "missing-offline-account"
-	testing.expect(t, !refresh_after_action(&ui, client))
+	testing.expect(t, !chat_list_now(client, ui.account_ref, &ui))
 	testing.expect_value(t, raw_data(ui.chats), rows)
 	testing.expect_value(t, len(ui.chats), count)
 	testing.expect_value(t, ui.selected, selected)
@@ -551,7 +566,7 @@ restore_chat_dispatch :: proc(t: ^testing.T) {
 	ed_set(&ui, &ui.compose, "Park this draft")
 	if !testing.expect(t, start_archive_job(&ui, client, target, .Archive_Chat)) {return}
 	for job in account_jobs {thread.join(job.worker)}
-	testing.expect(t, load_chat_list(client, account, &ui))
+	testing.expect(t, chat_list_now(client, account, &ui))
 	account_job_drain(&ui)
 	testing.expect_value(t, ui.selected, -1)
 	testing.expect_value(t, ui.row_menu, -1)
@@ -651,14 +666,14 @@ restore_chat_dispatch :: proc(t: ^testing.T) {
 	account_job_drain(&ui)
 	for job in account_jobs {thread.join(job.worker)}
 	// A background read can adopt the storage deletion before the account job drains.
-	testing.expect(t, refresh_after_action(&ui, client))
+	testing.expect(t, chat_list_now(client, ui.account_ref, &ui))
 	testing.expect_value(t, ui.selected, -1)
 	account_job_drain(&ui)
 
 	testing.expect_value(t, ui.client_status, "")
 	testing.expect_value(t, ui.selected, -1)
 	testing.expect_value(t, len(ui.staged), 0)
-	testing.expect(t, load_chat_list(client, account, &ui))
+	testing.expect(t, chat_list_now(client, account, &ui))
 	testing.expect_value(t, len(ui.chats), 1)
 	if len(ui.chats) == 1 {testing.expect_value(t, ui.chats[0].group_id, other)}
 	if testing.expect_value(

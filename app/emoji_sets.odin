@@ -222,14 +222,10 @@ emoji_set_merge :: proc(sets: ^[dynamic]Nostr_Emoji_Set, set: Nostr_Emoji_Set) {
 @(private)
 emoji_sets_fetch :: proc(job: ^Emoji_Set_Job) {
 	if job.op == .Browse {
-		snapshot := Ui_State {
-			account_ref = job.account,
-		}
-		if !load_contacts(job.client, &snapshot, .Picker) {
+		if !contacts_read(job.client, job.account, nil, &job.contacts) {
 			job.error = N_("Couldn't load your contacts. Please try again.")
 			return
 		}
-		job.contacts = snapshot.contacts
 	}
 	request :=
 		job.address == "" ? `["REQ","wn",{"kinds":[30030],"limit":60}]` : nev_request(job.address)
@@ -706,18 +702,7 @@ emoji_sets_drain :: proc(ui: ^Ui_State) {
 	case .Add:
 		emoji_set_add_finish(ui, job)
 	case .Browse:
-		if ui.account_ref == job.account && job.error == "" {
-			selected_hex: string
-			if ui.selected_contact >= 0 &&
-			   ui.selected_contact <
-				   len(
-					   ui.contacts,
-				   ) {selected_hex = strings.clone(ui.contacts[ui.selected_contact].id_hex, context.temp_allocator)}
-			nc_contacts_free(&ui.contacts)
-			ui.contacts, job.contacts = job.contacts, nil
-			ui.selected_contact = -1
-			for contact, i in ui.contacts {if contact.id_hex == selected_hex {ui.selected_contact = i; break}}
-		}
+		if ui.account_ref == job.account && job.error == "" {contacts_replace(ui, &job.contacts)}
 		for set in ui.emoji_sets {emoji_set_free(set)}
 		delete(ui.emoji_sets)
 		ui.emoji_sets, job.sets = job.sets, nil

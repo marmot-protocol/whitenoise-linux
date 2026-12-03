@@ -117,7 +117,7 @@ folder_state_read_fences_live_mentions :: proc(t: ^testing.T) {
 	testing.expect_value(t, chat_folder_slot(&ui, &ui.chats[0], lookup), 0)
 	chat_read_apply(&ui, &rows[0].row, &ui.chats[0])
 	testing.expect_value(t, chat_list_revision, adopted_revision)
-	testing.expect(t, !ui.chat_read_dirty)
+	testing.expect(t, !ui.chat_list_stale)
 	testing.expect_value(t, chat_folder_slot(&ui, &ui.chats[0], lookup), 0)
 
 	read := rows[0].row
@@ -192,13 +192,13 @@ folder_state_read_results_cannot_rewind_cursor :: proc(t: ^testing.T) {
 		chat_read_apply(&ui, &newer, chat, explicit = true)
 		committed_revision := chat_list_revision
 		testing.expect(t, committed_revision != request_revision)
-		ui.chat_read_dirty = false
+		ui.chat_list_stale = false
 		timeline_read_apply(&ui, &older, read_chat, request_revision)
 		testing.expect_value(t, chat.last_read, "newest")
 		testing.expect_value(t, chat.first_unread, "")
 		testing.expect_value(t, chat.unread, 0)
 		testing.expect(t, !chat.unread_mention)
-		testing.expect(t, ui.chat_read_dirty && chat_list_revision != committed_revision)
+		testing.expect(t, ui.chat_list_stale && chat_list_revision != committed_revision)
 	}
 }
 
@@ -263,7 +263,7 @@ folder_state_snapshot_cursors_fence_pending_reads :: proc(t: ^testing.T) {
 		testing.expect_value(t, cache^[0].last_read, "newest")
 		testing.expect_value(t, cache^[0].first_unread, "")
 		testing.expect_value(t, cache^[0].unread, 0)
-		testing.expect(t, ui.chat_read_dirty && chat_list_revision != adopted_revision)
+		testing.expect(t, ui.chat_list_stale && chat_list_revision != adopted_revision)
 	}
 }
 

@@ -233,7 +233,11 @@ rail_content :: proc(ui: ^Ui_State, page: Page) {
 		compact_empty_contacts := page == .Contacts && single_pane() && len(ui.contacts) == 0
 		if page == .Contacts && logged_in && !rail_narrow(ui) {
 			empty := contacts_empty(len(ui.contacts), len(contact_rows), len(ui.sidebar_filter))
-			if empty != .None {
+			loading := empty == .No_Contacts && contacts_job != nil
+			if loading {
+				nendo.text(tr("Loading your contacts"), {font = FONT_BODY, size = 13, color = TEXT_DIM})
+				busy_bar("ContactsRailBusy")
+			} else if empty != .None {
 				nendo.text(
 					empty == .No_Matches ? tr("No matching contacts") : tr("No contacts yet"),
 					{font = FONT_BODY, size = 13, color = TEXT_DIM},
@@ -244,7 +248,7 @@ rail_content :: proc(ui: ^Ui_State, page: Page) {
 					micro_button("ContactsClearSearch", tr("Clear search"))
 				}
 			}
-			if empty == .No_Contacts && !compact_empty_contacts {
+			if empty == .No_Contacts && !loading && !compact_empty_contacts {
 				nendo.text(
 					tr(
 						"Add someone from their profile or paste their npub above. You can also import a contacts CSV or JSON export.",

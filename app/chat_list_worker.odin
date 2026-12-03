@@ -29,6 +29,15 @@ Chat_List_Work :: struct {
 @(private)
 chat_list_revision: u64
 
+// Asks for a fresh chat list. drain_live reads it on a worker, and reads
+// started before the request cannot replace it. The rail keeps its rows
+// until the read lands; an empty rail shows it loading.
+@(private)
+chat_list_request :: proc(ui: ^Ui_State) {
+	chat_list_revision += 1
+	ui.chat_list_stale, ui.chat_list_pending = true, true
+}
+
 @(private)
 folder_draft_reads :: proc(ui: ^Ui_State) -> (members: bool, facts: Folder_Async_Facts) {
 	if !ui.folder_open || ui.folder_mode == .Move {return}

@@ -663,7 +663,7 @@ devices_account_fence :: proc(t: ^testing.T) {
 	testing.expect_value(t, ui.selected, 0)
 	testing.expect_value(t, string(ui.compose[:]), "a draft")
 	testing.expect(t, !pending_send_allowed(&ui, b))
-	finish_account_switch(&ui, nil, "account-b")
+	finish_account_switch(&ui, "account-b", nil)
 	testing.expect_value(t, ui.account_ref, "account-a")
 
 	profile_a := ui.devices.profiles["account-a"]

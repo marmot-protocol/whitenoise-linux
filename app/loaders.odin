@@ -747,30 +747,30 @@ npub_tail :: proc(npub: string) -> string {
 	return fmt.tprintf("%s...%s", npub[:10], npub[len(npub) - 6:])
 }
 
+// The account's contacts (its saved NIP-02 follows) and, for each, the
+// chats in `chats` they share with the account. Touches no UI state, so
+// it runs on workers.
 @(private)
-Contact_Load :: enum {
-	Details,
-	Picker,
-}
-
-load_contacts :: proc(client: ^marmot.Client, ui: ^Ui_State, mode: Contact_Load) -> bool {
+contacts_read :: proc(
+	client: ^marmot.Client,
+	account: string,
+	chats: []Common_Group,
+	out: ^[dynamic]Contact_Ui,
+) -> bool {
 	timing_start := time.tick_now()
 	defer local_timing_end(.contacts_load, timing_start)
-	clear(&ui.contacts)
 	indices := make(map[string]int, allocator = context.temp_allocator)
-	if !load_follows(client, ui, &indices, mode) {return false}
-	if mode == .Picker {return true}
-	account := strings.clone_to_cstring(ui.account_ref, context.temp_allocator)
-
-	for chat in ui.chats {
+	if !load_follows(client, account, out, &indices) {return false}
+	account_c := strings.clone_to_cstring(account, context.temp_allocator)
+	for chat in chats {
 		members: ^marmot.Group_Member_Record_List
-		group := strings.clone_to_cstring(chat.group_id, context.temp_allocator)
-		if marmot.group_members(client, account, group, &members) != .OK {
+		group := strings.clone_to_cstring(chat.id, context.temp_allocator)
+		if marmot.group_members(client, account_c, group, &members) != .OK {
 			continue
 		}
 		defer marmot.app_group_member_record_list_free(members)
 
-		contact_groups(ui, chat, members.items[:members.len], indices)
+		contact_groups(out^[:], account, chat, members.items[:members.len], indices)
 	}
 	return true
 }
@@ -778,8 +778,9 @@ load_contacts :: proc(client: ^marmot.Client, ui: ^Ui_State, mode: Contact_Load)
 // Shared membership enriches saved contacts without creating new ones.
 @(private)
 contact_groups :: proc(
-	ui: ^Ui_State,
-	chat: Chat_Row_Ui,
+	contacts: []Contact_Ui,
+	account: string,
+	chat: Common_Group,
 	members: []marmot.Group_Member_Record,
 	indices: map[string]int,
 ) {
@@ -788,15 +789,11 @@ contact_groups :: proc(
 			continue
 		}
 		id := string(member.member_id_hex)
-		if id == "" || strings.equal_fold(id, ui.account_ref) {continue}
+		if id == "" || strings.equal_fold(id, account) {continue}
 		if index, ok := indices[id]; ok {
 			append(
-				&ui.contacts[index].groups,
-				Common_Group {
-					strings.clone(chat.group_id),
-					strings.clone(chat.title),
-					len(members),
-				},
+				&contacts[index].groups,
+				Common_Group{strings.clone(chat.id), strings.clone(chat.title), len(members)},
 			)
 		}
 	}
@@ -806,13 +803,13 @@ contact_groups :: proc(
 @(private = "file")
 load_follows :: proc(
 	client: ^marmot.Client,
-	ui: ^Ui_State,
+	account: string,
+	out: ^[dynamic]Contact_Ui,
 	indices: ^map[string]int,
-	mode: Contact_Load,
 ) -> bool {
 	follows: ^marmot.String_List
-	account := strings.clone_to_cstring(ui.account_ref, context.temp_allocator)
-	if marmot.account_follows(client, account, &follows) != .OK {return false}
+	account_c := strings.clone_to_cstring(account, context.temp_allocator)
+	if marmot.account_follows(client, account_c, &follows) != .OK {return false}
 	if follows == nil {return true}
 	defer marmot.string_list_free(follows)
 
@@ -821,13 +818,13 @@ load_follows :: proc(
 			continue
 		}
 		id := string(follows.items[i])
-		if id == ui.account_ref {
+		if id == account {
 			continue // following yourself is not a contact
 		}
 		if _, exists := indices[id]; exists {
 			continue
 		}
-		indices[strings.clone(id, context.temp_allocator)] = len(ui.contacts)
+		indices[strings.clone(id, context.temp_allocator)] = len(out^)
 
 		name := profile_fallback(id)
 		resolved: cstring
@@ -842,19 +839,15 @@ load_follows :: proc(
 			npub_str = strings.clone(string(npub_c))
 			marmot.string_free(npub_c)
 		}
+		// Workers must not touch the UI-owned profile cache or its queue.
 		picture: string
-		if mode == .Picker {
-			// Workers must not touch the UI-owned profile cache or its queue.
-			meta: ^marmot.User_Profile_Metadata
-			if marmot.user_profile(client, follows.items[i], &meta) == .OK && meta != nil {
-				if meta.picture != nil {picture = strings.clone(string(meta.picture))}
-				marmot.user_profile_metadata_free(meta)
-			}
-		} else {
-			picture = strings.clone(profile_info(client, id).pic_url)
+		meta: ^marmot.User_Profile_Metadata
+		if marmot.user_profile(client, follows.items[i], &meta) == .OK && meta != nil {
+			if meta.picture != nil {picture = strings.clone(string(meta.picture))}
+			marmot.user_profile_metadata_free(meta)
 		}
 		append(
-			&ui.contacts,
+			out,
 			Contact_Ui {
 				id_hex = strings.clone(id),
 				name = strings.clone(name),

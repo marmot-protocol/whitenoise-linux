@@ -210,7 +210,7 @@ notify_mode_sync :: proc(t: ^testing.T) {
 		ui: ^Ui_State,
 		group: string,
 	) -> ^Chat_Row_Ui {
-		if !testing.expect(t, load_chat_list(client, ui.account_ref, ui)) {return nil}
+		if !testing.expect(t, chat_list_now(client, ui.account_ref, ui)) {return nil}
 		for &chat in ui.chats {
 			if chat.group_id == group {return &chat}
 		}

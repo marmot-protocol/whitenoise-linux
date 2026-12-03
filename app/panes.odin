@@ -158,6 +158,9 @@ chat_rail :: proc(ui: ^Ui_State, ordered: []Inbox_Row, total: int) {
 @(private = "file")
 chat_rail_empty_note :: proc(ui: ^Ui_State, total: int) {
 	switch {
+	case ui.chat_list_pending && len(ui.chats) == 0:
+		nendo.text(tr("Loading your chats"), {font = FONT_BODY, size = 13, color = TEXT_DIM})
+		busy_bar("ChatListBusy")
 	case len(ui.sidebar_filter) > 0:
 		chat_rail_hint(
 			"ChatListNoMatch",
@@ -668,7 +671,7 @@ open_peer :: proc(
 	ui.peer_pic = strings.clone(pic_url)
 	ui.peer_npub = hex_npub(hex_id)
 	if len(ui.contacts) == 0 {
-		load_contacts(client, ui, .Details)
+		contacts_load(ui, client)
 	}
 	ui.peer_open = true
 }

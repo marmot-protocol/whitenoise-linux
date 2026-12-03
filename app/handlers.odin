@@ -901,7 +901,7 @@ handle_chat :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 
 	if blocked_dm != "" && clicked("BlockedUnblock") {
-		unblock_account(ui, client, blocked_dm)
+		unblock_account(ui, blocked_dm)
 		return
 	}
 
@@ -2192,12 +2192,6 @@ park_conversation :: proc(ui: ^Ui_State) {
 	ui.selected = -1
 	ui.group_files_open = false
 	close_group_info(ui)
-}
-
-refresh_after_action :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
-	if !load_chat_list(client, ui.account_ref, ui) {return false}
-	if ui.location_open && ui.selected < 0 {geo_picker_close(ui)}
-	return true
 }
 
 NOTES_TITLE :: "Notes to self"

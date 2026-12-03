@@ -1048,7 +1048,7 @@ app_main :: proc() {
 				)
 			} else {
 				marmot.group_creation_free(created)
-				load_chat_list(client, ui.account_ref, &ui)
+				chat_list_request(&ui)
 			}
 		}
 		// WN_TEST_SEND fires inside the frame loop (after the subscription
@@ -1076,7 +1076,7 @@ app_main :: proc() {
 			switch os.get_env("WN_TEST_PAGE", context.allocator) {
 			case "contacts":
 				ui.page = .Contacts
-				load_contacts(client, &ui, .Details)
+				contacts_load(&ui, client)
 			case "archived":
 				ui.page = .Archived
 				load_archived(client, &ui)
@@ -1333,6 +1333,7 @@ app_main :: proc() {
 			}
 			export_drain(&ui, client)
 			contacts_import_drain(&ui, client)
+			contacts_drain(&ui, client)
 			search_drain(&ui, client)
 			people_search_drain(&ui, client)
 			media_drain(&ui)
@@ -1647,7 +1648,7 @@ app_main :: proc() {
 			drain_relays(&ui, client)
 			update_title(&ui)
 			drain_refresh(client, &ui)
-			drain_gimg(&ui, client)
+			drain_gimg(&ui)
 			drain_ppic(&ui)
 			drain_ov()
 			drain_gh()

@@ -588,7 +588,7 @@ restore_workspace :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	case .Chats:
 		if folder_needs_archive(ui.prefs, ui.chat_folder) {load_archived(client, ui)}
 	case .Contacts:
-		load_contacts(client, ui, .Details)
+		contacts_load(ui, client)
 	case .Archived:
 		load_archived(client, ui)
 	case .Profile:

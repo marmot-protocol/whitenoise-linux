@@ -350,7 +350,7 @@ run_command :: proc(ui: ^Ui_State, client: ^marmot.Client, cmd: Cmd) {
 		ui.page = page
 		#partial switch page {
 		case .Contacts:
-			load_contacts(client, ui, .Details)
+			contacts_load(ui, client)
 		case .Archived:
 			load_archived(client, ui)
 		case .Profile:

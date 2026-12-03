@@ -327,7 +327,7 @@ timeline_read_apply :: proc(
 	if revision != chat_list_revision {
 		// The write may have committed after the revision changed. Refresh
 		// from storage without copying a row that could predate the current cursor.
-		chat_read_invalidate(ui)
+		chat_list_request(ui)
 		return
 	}
 	chat_read_apply(ui, row, chat)

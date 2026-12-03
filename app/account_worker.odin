@@ -149,6 +149,13 @@ account_job_new :: proc(
 	if kind == .Open_DM || kind == .Open_Chat || kind == .Create_Chat {
 		for hex in ui.blocked {job.chat_list.blocked[strings.clone(hex)] = true}
 	}
+	// The worker reads the account's chat list after signing in, so the
+	// switch lands with its rail in one frame.
+	if kind == .Switch || kind == .Sign_In {
+		job.chat_list.client = client
+		job.chat_list.account = strings.clone_to_cstring(owner)
+		chat_list_snapshot(&job.chat_list, ui)
+	}
 	if account_wiping(kind) {
 		label: string
 		if profile := ui.devices.profiles[owner]; profile != nil {label = profile.unlink_label}
@@ -235,6 +242,7 @@ account_worker :: proc(t: ^thread.Thread) {
 		out: ^marmot.Account_Summary
 		status = marmot.sign_in_account(job.client, account, &out)
 		if out != nil {marmot.account_summary_free(out)}
+		if status == .OK {chat_list_read(&job.chat_list)}
 	case .Sign_Out, .Remove, .Wipe, .Wipe_Unlinked:
 		account_exit_worker(job, account)
 	case .Profile:
@@ -308,13 +316,9 @@ account_worker :: proc(t: ^thread.Thread) {
 		if out != nil {marmot.string_list_free(out)}
 	case .Read_Contacts:
 		// The chat picker includes both followed people and conversation peers.
-		snapshot := Ui_State {
-			account_ref = job.account,
-		}
-		if !load_contacts(job.client, &snapshot, .Picker) {
+		if !contacts_read(job.client, job.account, nil, &job.contacts) {
 			job.error = strings.clone(tr("Couldn't load your contacts. Please try again."))
 		}
-		job.contacts = snapshot.contacts
 		if marmot.presented_chat_list(job.client, account, true, &job.chat_list.rows) == .OK {
 			chat_members_fetch(job.client, account, job.chat_list.rows, &job.chat_list.members)
 		}
@@ -966,10 +970,10 @@ account_job_drain :: proc(ui: ^Ui_State, live: ^Live = nil) {
 		}
 		if job.error == "" {
 			if job.kind == .Switch {
-				finish_account_switch(ui, job.client, job.account)
+				finish_account_switch(ui, job.account, &job.chat_list)
 				if ui.page == .Profile || ui.page == .Settings {load_profile(job.client, ui)}
 			} else if job.kind == .Sign_In {
-				finish_auth(ui, job.client, job.account)
+				finish_auth(ui, job.client, job.account, &job.chat_list)
 			} else if ui.account_ref == job.account {
 				switch job.kind {
 				case .Profile:
@@ -989,8 +993,8 @@ account_job_drain :: proc(ui: ^Ui_State, live: ^Live = nil) {
 				case .Relays:
 					set_status(ui, tr("Relay lists republished."), .Info)
 				case .Follow, .Unfollow:
-					load_contacts(job.client, ui, .Details)
 					if job.kind == .Unfollow {
+						contacts_load(ui, job.client)
 						key, nick := delete_key(&ui.nicknames, job.target)
 						delete(key); delete(nick)
 						save_settings(ui)
@@ -998,12 +1002,10 @@ account_job_drain :: proc(ui: ^Ui_State, live: ^Live = nil) {
 						reset_profile_view(ui)
 						ui.selected_contact = -1
 					} else {
+						// The new row selects itself once the read lands.
+						contacts_load(ui, job.client, job.target)
 						clear(&ui.sidebar_filter)
 						set_status(ui, tr("Contact added."), .Info)
-						if ui.profile_contact.id_hex == job.target {
-							for contact, n in ui.contacts {if contact.id_hex == job.target {ui.selected_contact = n; break}}
-							reset_profile_view(ui)
-						}
 					}
 				case .Read_Contacts:
 					nc_contacts_free(&ui.nc_contacts)
@@ -1031,7 +1033,7 @@ account_job_drain :: proc(ui: ^Ui_State, live: ^Live = nil) {
 						ui.prefs.notes_group = strings.clone(job.result)
 						ui.prefs.pinned[strings.clone(job.result)] = true
 						save_settings(ui)
-						load_chat_list(job.client, job.account, ui)
+						chat_list_request(ui)
 					}
 					if job.open_chat && (job.form == nil || form_active) {
 						if ui.new_chat_open {close_new_chat(ui)}
@@ -1077,9 +1079,10 @@ account_job_drain :: proc(ui: ^Ui_State, live: ^Live = nil) {
 					if ui.selected >= 0 &&
 					   ui.chats[ui.selected].group_id ==
 						   job.group {ui.selected = -1; ui.show_members = false}
-					refresh_after_action(ui, job.client)
+					if ui.location_open && ui.selected < 0 {geo_picker_close(ui)}
+					chat_list_request(ui)
 				case .Accept:
-					refresh_after_action(ui, job.client)
+					chat_list_request(ui)
 				case .Description:
 					if ui.selected >= 0 &&
 					   ui.chats[ui.selected].group_id ==
@@ -1089,7 +1092,7 @@ account_job_drain :: proc(ui: ^Ui_State, live: ^Live = nil) {
 					   ok {delete(local); delete_key(&gpic_local, job.group)}
 					ui.ov_open = false
 					ui.focus = .Invite
-					refresh_after_action(ui, job.client)
+					chat_list_request(ui)
 				case .Switch,
 				     .Sign_In,
 				     .Sign_Out,

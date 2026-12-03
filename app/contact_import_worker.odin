@@ -179,9 +179,9 @@ contacts_import_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			} else if added.blocked {ui.blocked[strings.clone(id)] = true}
 		}
 		if len(job.imported) > 0 {
-			// The batch carries keys and local labels, not shared groups or photos.
-			nc_contacts_free(&ui.contacts)
-			load_contacts(client, ui, .Details)
+			// The batch carries keys and local labels, not shared groups or
+			// photos; the rows show as imported until the read fills them in.
+			contacts_load(ui, client)
 			save_settings(ui, background = true)
 		}
 		if job.error != "" {

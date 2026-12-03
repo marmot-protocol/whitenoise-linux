@@ -115,7 +115,20 @@ contacts_pane :: proc(ui: ^Ui_State) {
 	contact, found := shown_contact(ui)
 	if !found {
 		note := contact_note(len(ui.contacts), !single_pane() && rail_narrow(ui))
-		if note == .Pick {
+		if note == .No_Contacts && contacts_job != nil {
+			if nendo.box(nendo.id("ContactsLoading"))(
+			{
+				width = nendo.grow(),
+				height = nendo.grow(),
+				direction = .Column,
+				align = {x = .Center, y = .Center},
+				gap = 10,
+			},
+			) {
+				nendo.text(tr("Loading your contacts"), {font = FONT_TITLE, size = 24, color = TEXT_DIM})
+				busy_bar("ContactsPaneBusy")
+			}
+		} else if note == .Pick {
 			centered_note("PickContact", tr("Contact"), tr("Select a contact from the list."))
 		} else {
 			contact_action_note(note == .No_Contacts)

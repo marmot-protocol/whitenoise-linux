@@ -2,6 +2,7 @@ package main
 
 import marmot "../marmot"
 import "base:runtime"
+import "core:strings"
 import "core:sync"
 import "core:testing"
 
@@ -136,7 +137,7 @@ groups_do_not_add_contacts :: proc(t: ^testing.T) {
 		{member_id_hex = "acquaintance"},
 		{},
 	}
-	contact_groups(&ui, Chat_Row_Ui{group_id = "group", title = "Shared"}, members, indices)
+	contact_groups(ui.contacts[:], "", Common_Group{id = "group", title = "Shared"}, members, indices)
 	testing.expect_value(t, len(ui.contacts), 2)
 	testing.expect_value(t, len(ui.contacts[0].groups), 1)
 	testing.expect_value(t, ui.contacts[0].groups[0].title, "Shared")
@@ -144,12 +145,35 @@ groups_do_not_add_contacts :: proc(t: ^testing.T) {
 
 	// A direct chat must not make its unsaved peer a contact either.
 	direct := []marmot.Group_Member_Record{members[0], members[2]}
-	contact_groups(&ui, Chat_Row_Ui{group_id = "dm", conversation_kind = .DIRECT}, direct, indices)
+	contact_groups(ui.contacts[:], "", Common_Group{id = "dm"}, direct, indices)
 	testing.expect_value(t, len(ui.contacts), 2)
 
 	// Removing a follow must not recreate it from a shared group.
 	clear(&ui.contacts)
 	clear(&indices)
-	contact_groups(&ui, Chat_Row_Ui{group_id = "group"}, members, indices)
+	contact_groups(ui.contacts[:], "", Common_Group{id = "group"}, members, indices)
 	testing.expect_value(t, len(ui.contacts), 0)
+}
+
+// A reload that reorders the list must keep showing the contact the user
+// picked, not whoever now sits at that index.
+@(test)
+contacts_reload_keeps_selection :: proc(t: ^testing.T) {
+	ui := Ui_State {
+		selected_contact = 1,
+	}
+	defer nc_contacts_free(&ui.contacts)
+	for id in ([]string{"alice", "bob"}) {append(&ui.contacts, Contact_Ui{id_hex = strings.clone(id)})}
+	fresh: [dynamic]Contact_Ui
+	for id in ([]string{"bob", "carol", "alice"}) {append(&fresh, Contact_Ui{id_hex = strings.clone(id)})}
+	contacts_replace(&ui, &fresh)
+	testing.expect_value(t, len(fresh), 0)
+	testing.expect_value(t, len(ui.contacts), 3)
+	testing.expect_value(t, ui.selected_contact, 0)
+
+	// An unfollowed contact leaves nothing selected.
+	gone: [dynamic]Contact_Ui
+	append(&gone, Contact_Ui{id_hex = strings.clone("carol")})
+	contacts_replace(&ui, &gone)
+	testing.expect_value(t, ui.selected_contact, -1)
 }

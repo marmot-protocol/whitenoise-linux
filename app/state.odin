@@ -690,7 +690,8 @@ Ui_State :: struct {
 	chats:                               [dynamic]Chat_Row_Ui,
 	chat_members:                        map[string][]string, // group id → member pubkey hex, for folder rules
 	chat_folder_reads:                   Folder_Reads,
-	chat_read_dirty:                     bool,
+	chat_list_stale:                     bool, // drain_live owes a worker read (chat_list_request)
+	chat_list_pending:                   bool, // a requested read has not landed; an empty rail shows it loading
 	archive_members:                     map[string][]string,
 	archive_folder_reads:                Folder_Reads,
 	archived:                            [dynamic]Chat_Row_Ui,

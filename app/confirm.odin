@@ -415,7 +415,7 @@ run_confirm :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	case .Block:
 		ui.blocked[strings.clone(c.arg)] = true
 		save_settings(ui)
-		refresh_after_action(ui, client) // re-phrase rail previews without them
+		chat_list_request(ui) // re-phrase rail previews without them
 	case .Delete_Theme:
 		delete_theme(ui, c.idx)
 	case .Discard_Theme_Edit:

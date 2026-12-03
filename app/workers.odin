@@ -373,7 +373,7 @@ retention_apply :: proc(ui: ^Ui_State, client: ^marmot.Client, job: ^Retention_J
 		pruned_open |= string(outcome.group_id_hex) == open_group
 	}
 	if pruned_any {
-		refresh_after_action(ui, client)
+		chat_list_request(ui)
 		if pruned_open {
 			load_timeline(client, ui)
 			if thread_cur(ui) != "" {thread_check_placement(ui)}
@@ -419,8 +419,8 @@ drain_live :: proc(live: ^Live, ui: ^Ui_State, client: ^marmot.Client) {
 	}
 	if refresh_members {load_members(client, ui)}
 
-	live.refresh_dirty ||= dirty || ui.chat_read_dirty
-	ui.chat_read_dirty = false
+	live.refresh_dirty ||= dirty || ui.chat_list_stale
+	ui.chat_list_stale = false
 	if len(groups) > 0 {
 		clear(&groups)
 		sync.lock(&live.mutex)
@@ -1965,7 +1965,7 @@ drain_ops :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			// and for a rename the rail row's title.
 			#partial switch d.op {
 			case .Rename:
-				refresh_after_action(ui, client)
+				chat_list_request(ui)
 			case .Invite, .Remove, .Promote, .Demote:
 				load_members(client, ui)
 			}
@@ -1986,7 +1986,7 @@ drain_ops :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		case .Retention:
 			load_members(client, ui) // undo the optimistic chip flip
 		case .Rename:
-			refresh_after_action(ui, client) // undo the optimistic title
+			chat_list_request(ui) // undo the optimistic title
 		}
 		// d.err is marmot's error text or an N_ msgid from the worker.
 		set_status(ui, fmt.aprintf(tr("Action failed: %s"), tr(d.err)), .Error)

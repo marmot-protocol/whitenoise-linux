@@ -232,7 +232,7 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			ui.page = page
 			#partial switch page {
 			case .Contacts:
-				load_contacts(client, ui, .Details)
+				contacts_load(ui, client)
 			case .Archived:
 				load_archived(client, ui)
 			case .Profile:
@@ -345,7 +345,7 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				// Unblocking restores what block hid, so it goes through
 				// without asking; blocking is the destructive direction.
 				if ui.blocked[contact.id_hex] {
-					unblock_account(ui, client, contact.id_hex)
+					unblock_account(ui, contact.id_hex)
 				} else {
 					confirm_ask(ui, .Block, contact.id_hex, contact_label(ui, contact))
 				}
@@ -358,11 +358,11 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 // Unblocking restores what block hid: their messages show inline again
 // and in rail previews, and a DM with them gets its composer back.
 @(private)
-unblock_account :: proc(ui: ^Ui_State, client: ^marmot.Client, hex: string) {
+unblock_account :: proc(ui: ^Ui_State, hex: string) {
 	key, _ := delete_key(&ui.blocked, hex)
 	delete(key)
 	save_settings(ui)
-	refresh_after_action(ui, client)
+	chat_list_request(ui)
 }
 
 @(private)
@@ -887,8 +887,15 @@ import_identity_blocking :: proc(
 	return strings.clone(string(summary.account_id_hex)), status, ""
 }
 
-finish_auth :: proc(ui: ^Ui_State, client: ^marmot.Client, hex: string) {
-	after_login(ui, client, hex)
+// list: the account's chat list, read on the sign-in worker, or nil to
+// request one.
+finish_auth :: proc(
+	ui: ^Ui_State,
+	client: ^marmot.Client,
+	hex: string,
+	list: ^Chat_List_Work = nil,
+) {
+	after_login(ui, client, hex, list)
 	remember_account(ui, ui.account_ref)
 }
 
@@ -1057,7 +1064,12 @@ account_departed :: proc(ui: ^Ui_State, client: ^marmot.Client, account: string)
 }
 
 // Land on the signed-in profile selected by boot or authentication.
-after_login :: proc(ui: ^Ui_State, client: ^marmot.Client, active := "") {
+after_login :: proc(
+	ui: ^Ui_State,
+	client: ^marmot.Client,
+	active := "",
+	list: ^Chat_List_Work = nil,
+) {
 	// Discard the empty-pool snapshot taken while account setup was running.
 	ui.health_ok = false
 	health_refresh(ui, client)
@@ -1076,7 +1088,7 @@ after_login :: proc(ui: ^Ui_State, client: ^marmot.Client, active := "") {
 	if marmot.list_accounts(client, &accounts) == .OK {
 		accounts_adopt(ui, client, accounts)
 		marmot.account_summary_list_free(accounts)
-		account_land(ui, client, active)
+		account_land(ui, active, list)
 	}
 	ui.add_account_open = false
 	ui.settings_profile_return = false
@@ -1084,9 +1096,9 @@ after_login :: proc(ui: ^Ui_State, client: ^marmot.Client, active := "") {
 }
 
 @(private = "file")
-account_land :: proc(ui: ^Ui_State, client: ^marmot.Client, active: string) {
+account_land :: proc(ui: ^Ui_State, active: string, list: ^Chat_List_Work) {
 	if account_signed_in(ui, active) {
-		finish_account_switch(ui, client, active)
+		finish_account_switch(ui, active, list)
 		ui.accounts_open = false
 	} else if ui.account_ref == "" {
 		ui.accounts_open = len(ui.accounts) != 0 && !accounts_have_tombstones(ui)
@@ -1162,8 +1174,11 @@ switch_account :: proc(ui: ^Ui_State, client: ^marmot.Client, account_id: string
 	return true
 }
 
+// Lands on account_id with the chat list its worker read, so the rail
+// never shows another account's rows or an empty frame. A nil list asks
+// drain_live for one.
 @(private)
-finish_account_switch :: proc(ui: ^Ui_State, client: ^marmot.Client, account_id: string) {
+finish_account_switch :: proc(ui: ^Ui_State, account_id: string, list: ^Chat_List_Work) {
 	if profile := ui.devices.profiles[account_id];
 	   profile != nil && (profile.revoked || profile.unlink_check) {return}
 	selected := strings.clone(account_id)
@@ -1174,7 +1189,7 @@ finish_account_switch :: proc(ui: ^Ui_State, client: ^marmot.Client, account_id:
 	devices_refresh_reads(ui)
 	remember_account(ui, selected)
 	gs_check_account(ui)
-	if client != nil {load_chat_list(client, selected, ui)}
+	if list != nil {chat_list_apply(ui, list)} else {chat_list_request(ui)}
 }
 
 @(private = "file")
@@ -1207,7 +1222,7 @@ account_workspace_clear :: proc(ui: ^Ui_State) {
 	chat_members_free(&ui.chat_members)
 	chat_members_free(&ui.archive_members)
 	ui.chat_folder_reads, ui.archive_folder_reads = {}, {}
-	ui.chat_read_dirty = false
+	ui.chat_list_stale, ui.chat_list_pending = false, false
 	members_clear(ui)
 	ui.selected, ui.row_menu, ui.member_menu, ui.selected_contact = -1, -1, -1, -1
 	ui.show_members, ui.group_files_open, ui.search_open, ui.chat_head_menu =
@@ -1757,7 +1772,16 @@ boot_marmot :: proc(home: string, ui: ^Ui_State) -> ^marmot.Client {
 		}
 		accounts_adopt(ui, client, accounts)
 		marmot.account_summary_list_free(accounts)
-		account_land(ui, client, boot_active)
+		// Boot reads the rail in place, behind the splash, so the last chat
+		// can reopen before the first frame. Later reads run on workers.
+		list: Chat_List_Work
+		defer chat_list_free(&list)
+		if account_signed_in(ui, boot_active) {
+			list.client, list.account = client, strings.clone_to_cstring(boot_active)
+			chat_list_snapshot(&list, ui)
+			chat_list_read(&list)
+		}
+		account_land(ui, boot_active, &list)
 	}
 	ui.health_ok = false
 	health_refresh(ui, client)
@@ -1824,7 +1848,7 @@ chat_row_identity :: proc(
 }
 
 // One marmot chat-list row into a UI row; shared by the rail
-// (load_chat_list) and the archive page (load_archived) so both render
+// (chat_list_apply) and the archive page (load_archived) so both render
 // identically (avatar, time, "You:" prefix, delivery tick).
 row_to_ui :: proc(
 	client: ^marmot.Client,
@@ -1982,28 +2006,9 @@ chat_work_row_to_ui :: proc(
 	return chat
 }
 
-load_chat_list :: proc(client: ^marmot.Client, account_ref: string, ui: ^Ui_State) -> bool {
-	chat_list_revision += 1 // an older background read cannot replace this explicit refresh
-	job := Chat_List_Work {
-		client  = client,
-		account = strings.clone_to_cstring(account_ref),
-	}
-	defer chat_list_free(&job)
-	chat_list_snapshot(&job, ui)
-	// Keep the current facts until the live worker can refresh them.
-	deferred_facts := job.read_facts
-	job.read_facts = {}
-	chat_list_read(&job)
-	chat_list_apply(ui, &job, deferred_facts)
-	return job.err == "" && job.rows != nil
-}
-
 @(private)
-chat_list_apply :: proc(
-	ui: ^Ui_State,
-	job: ^Chat_List_Work,
-	deferred_facts: Folder_Async_Facts = {},
-) {
+chat_list_apply :: proc(ui: ^Ui_State, job: ^Chat_List_Work) {
+	ui.chat_list_pending = false
 	// Adopt the job's member lists even on failure: the flag records that
 	// they were asked for, so a failing read isn't retried every frame.
 	if job.include_archived && job.err == "" {archived_apply(ui, job)}
@@ -2030,7 +2035,7 @@ chat_list_apply :: proc(
 		selected_group = selected.group_id
 		search_only = selected.search_only
 	}
-	previous := chat_facts_previous(ui.chats[:], job.failed_facts + deferred_facts)
+	previous := chat_facts_previous(ui.chats[:], job.failed_facts)
 	fresh := make([dynamic]Chat_Row_Ui, 0, int(rows.rows_len))
 	selected_index := -1
 	for i in 0 ..< rows.rows_len {

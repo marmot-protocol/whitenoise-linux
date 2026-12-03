@@ -116,7 +116,7 @@ chat_notify_mode_choose :: proc(
 			}
 		}
 		marmot.chat_notification_settings_free(settings)
-		chat_read_invalidate(ui)
+		chat_list_request(ui)
 	}
 	chat_notify_mode_store(ui, chat.group_id, mode)
 }

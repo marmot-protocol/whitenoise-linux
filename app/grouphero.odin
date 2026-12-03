@@ -454,7 +454,7 @@ stop_gimg_worker :: proc() {
 
 // Frame-loop drain: decode downloaded avatars into round textures and
 // report a failed upload.
-drain_gimg :: proc(ui: ^Ui_State, client: ^marmot.Client) {
+drain_gimg :: proc(ui: ^Ui_State) {
 	sync.lock(&gimg_mutex)
 	done := gimg_done
 	gimg_done = {}
@@ -484,7 +484,5 @@ drain_gimg :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 	delete(done)
 
-	if reload && client != nil {
-		load_chat_list(client, ui.account_ref, ui)
-	}
+	if reload {chat_list_request(ui)}
 }
