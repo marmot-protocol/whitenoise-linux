@@ -167,6 +167,24 @@ Nip46_Session :: struct {}
 Deployment :: struct {}
 Chat_List_Draft_Version :: struct {}
 
+// A NIP-5F signer daemon on this machine (Din's nostrd, Amber Desktop).
+// The strings are borrowed for the call; secret is nil unless the signer
+// issued one at an earlier approval.
+Local_Signer_Config :: struct {
+	socket_path: cstring,
+	client_name: cstring,
+	secret:      cstring,
+}
+#assert(size_of(Local_Signer_Config) == 24)
+
+// The account a local signer approved. secret is nil unless the signer
+// issued a new one. Free with local_signer_identity_free.
+Local_Signer_Identity :: struct {
+	public_key_hex: cstring,
+	secret:         cstring,
+}
+#assert(size_of(Local_Signer_Identity) == 16)
+
 // Host-supplied storage for account signing keys, passed to
 // Client_Options.store instead of letting marmot use the
 // platform keychain. The signing key crosses as secret-key hex; an
@@ -1916,6 +1934,17 @@ foreign lib {
 	nip46_cancel :: proc(session: ^Nip46_Session) ---
 	nip46_logout :: proc(session: ^Nip46_Session) -> Status ---
 	nip46_free :: proc(session: ^Nip46_Session) ---
+	// Local signer accounts keep their key in a signer daemon on this
+	// machine. probe reads its handshake only (2 s at most, never prompts).
+	local_signer_probe :: proc(socket_path: cstring, out_name: ^cstring) -> Status ---
+	// Blocks until the signer's prompt is answered; cancel_all ends it.
+	local_signer_public_key :: proc(config: ^Local_Signer_Config, out: ^^Local_Signer_Identity) -> Status ---
+	local_signer_identity_free :: proc(value: ^Local_Signer_Identity) ---
+	local_signer_login :: proc(client: ^Client, config: ^Local_Signer_Config, public_key: cstring, default_relays: [^]cstring, default_len: uint, bootstrap_relays: [^]cstring, bootstrap_len: uint, inbox_relays: [^]cstring, inbox_len: uint, out: ^^Account_Summary) -> Status ---
+	// Attaches the signer after a restart, without contacting it.
+	local_signer_register :: proc(client: ^Client, config: ^Local_Signer_Config, public_key: cstring) -> Status ---
+	// Ends every local signer request in flight in this process.
+	local_signer_cancel_all :: proc() ---
 
 	// Thread-local detail for the most recent failure; free with string_free.
 	last_error_message :: proc() -> cstring ---

@@ -1,0 +1,875 @@
+diff --git a/crates/marmot-c/src/lib.rs b/crates/marmot-c/src/lib.rs
+index 08583c97..4bd25039 100644
+--- a/crates/marmot-c/src/lib.rs
++++ b/crates/marmot-c/src/lib.rs
+@@ -30,6 +30,7 @@ pub mod commands;
+ pub mod deployment;
+ pub mod emoji_set_install;
+ pub mod file_media;
++pub mod local_signer;
+ pub(crate) mod macros;
+ pub mod memory;
+ pub mod nip46;
+diff --git a/crates/marmot-c/src/local_signer.rs b/crates/marmot-c/src/local_signer.rs
+new file mode 100644
+index 00000000..9ce3db39
+--- /dev/null
++++ b/crates/marmot-c/src/local_signer.rs
+@@ -0,0 +1,857 @@
++//! Accounts whose key stays in a signer daemon on the same machine, reached
++//! over its NIP-5F Unix socket (Din's nostrd, Amber Desktop).
++//!
++//! The signer holds the key and asks its user before it signs for a program
++//! it doesn't know; the host never sees an nsec. Each signer call is one
++//! short connection:
++//!
++//! ```text
++//!   marmot                                  signer
++//!     | connect                               |
++//!     |<-- {"name":…,"supported_methods":[…]} |  handshake
++//!     |--> {"client":"White Noise","secret":…}|  hello (secret only if issued)
++//!     |--> {"id":"1","method":"sign_event","params":[event, account]}
++//!     |                                       |  may prompt the user
++//!     |<-- {"id":"1","result":{…},"error":null}
++//!     | close                                 |
++//! ```
++//!
++//! A connection per call needs no reconnect logic when the daemon restarts,
++//! and a call waiting on a prompt never holds up another one. Every request
++//! names the account as its last param, so a signer holding several keys
++//! signs with the one this account is.
++//!
++//! The runtime calls [`ExternalAccountSignerFfi`] methods on blocking
++//! threads, so the socket I/O here is plain blocking std I/O.
++
++use std::ffi::c_char;
++use std::io::{BufRead, BufReader, Read, Write};
++use std::path::{Path, PathBuf};
++use std::sync::atomic::{AtomicU64, Ordering};
++use std::sync::{Arc, Mutex};
++use std::time::Duration;
++
++use marmot_uniffi::{ExternalAccountSignerFfi, MarmotKitError};
++use nostr::prelude::PublicKey;
++use serde_json::{Map, Value, json};
++use zeroize::Zeroizing;
++
++use crate::memory::{self, CFree, owned_c_string, required_str, str_array};
++use crate::status::{MarmotStatus, set_last_error, status_from_error};
++use crate::types::account::MarmotAccountSummary;
++use crate::{client_ref, ffi_guard, preflight_out_ptr};
++
++/// How long a probe waits for the handshake. A live signer answers at once.
++const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
++/// How long a request waits for its answer, prompt included. Amber expires
++/// an unanswered prompt after 10 minutes and says so; waiting a little
++/// longer lets that answer arrive instead of a local timeout.
++const REQUEST_TIMEOUT: Duration = Duration::from_secs(11 * 60);
++/// NIP-5F caps a message at 1 MiB.
++const MAX_LINE: u64 = 1 << 20;
++
++/// Borrowed settings for one local signer. Every string is borrowed for the
++/// call only.
++#[repr(C)]
++pub struct MarmotLocalSignerConfig {
++    /// Path of the signer's socket. Required.
++    pub socket_path: *const c_char,
++    /// Name the signer shows in its prompts. Required.
++    pub client_name: *const c_char,
++    /// Secret the signer issued with an earlier approval, or NULL. Amber
++    /// issues one; nostrd identifies the program itself and issues none.
++    pub secret: *const c_char,
++}
++
++/// The account a local signer approved. `secret` is NULL unless the signer
++/// issued a new one: store it and pass it in later configs. Free with
++/// `marmot_local_signer_identity_free`.
++#[repr(C)]
++pub struct MarmotLocalSignerIdentity {
++    pub public_key_hex: *mut c_char,
++    pub secret: *mut c_char,
++}
++
++impl CFree for MarmotLocalSignerIdentity {
++    unsafe fn free_in_place(&mut self) {
++        unsafe { memory::free_c_string(self.public_key_hex) };
++        drop(unsafe { memory::take_erased_c_string(self.secret) });
++        self.public_key_hex = std::ptr::null_mut();
++        self.secret = std::ptr::null_mut();
++    }
++}
++
++/// Owned copy of a [`MarmotLocalSignerConfig`].
++#[derive(Clone)]
++struct Endpoint {
++    path: PathBuf,
++    client: String,
++    secret: Option<Zeroizing<String>>,
++}
++
++impl Endpoint {
++    /// # Safety
++    /// `config` must be NULL or point to a live config whose strings are
++    /// NULL or NUL-terminated.
++    unsafe fn from_c(config: *const MarmotLocalSignerConfig) -> Result<Self, MarmotStatus> {
++        let Some(config) = (unsafe { config.as_ref() }) else {
++            set_last_error("local signer config was NULL");
++            return Err(MarmotStatus::NullPointer);
++        };
++        let path = unsafe { required_str(config.socket_path) }?;
++        let client = unsafe { required_str(config.client_name) }?;
++        let secret = unsafe { memory::optional_str(config.secret) }?;
++        Ok(Self {
++            path: PathBuf::from(path),
++            client,
++            secret: secret.map(Zeroizing::new),
++        })
++    }
++}
++
++#[derive(Debug)]
++enum SignerError {
++    /// Not running, locked, gone mid-call, or doesn't hold the account.
++    Unavailable(String),
++    /// The user declined, or a stored rule denies it.
++    Rejected,
++    /// The signer answered something this client can't use.
++    Protocol(String),
++}
++
++impl SignerError {
++    fn status(&self) -> MarmotStatus {
++        match self {
++            Self::Unavailable(detail) => {
++                set_last_error(format!("local signer unavailable: {detail}"));
++                MarmotStatus::ExternalSignerUnavailable
++            }
++            Self::Rejected => {
++                set_last_error("local signer declined the request");
++                MarmotStatus::ExternalSignerRejected
++            }
++            Self::Protocol(detail) => {
++                set_last_error(format!("local signer protocol error: {detail}"));
++                MarmotStatus::Runtime
++            }
++        }
++    }
++
++    fn into_kit(self, account: &PublicKey) -> MarmotKitError {
++        match self {
++            Self::Unavailable(_) => MarmotKitError::ExternalSignerUnavailable {
++                account: account.to_hex(),
++            },
++            Self::Rejected => MarmotKitError::ExternalSignerRejected,
++            Self::Protocol(details) => MarmotKitError::Runtime {
++                details: format!("local signer protocol error: {details}"),
++            },
++        }
++    }
++}
++
++fn io_error(error: std::io::Error) -> SignerError {
++    match error.kind() {
++        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
++            SignerError::Unavailable("the signer did not answer in time".into())
++        }
++        _ => SignerError::Unavailable(error.to_string()),
++    }
++}
++
++/// Connections waiting on a signer, so `marmot_local_signer_cancel_all` can
++/// end them: a prompt can keep one open for minutes, and a host closing or
++/// a user backing out shouldn't wait for it.
++#[cfg(unix)]
++static IN_FLIGHT: Mutex<Vec<(u64, std::os::unix::net::UnixStream)>> = Mutex::new(Vec::new());
++#[cfg(unix)]
++static NEXT_CONNECTION: AtomicU64 = AtomicU64::new(0);
++/// Bumped by every cancel, so a connection registered just after one still
++/// sees it.
++static CANCELS: AtomicU64 = AtomicU64::new(0);
++
++/// A connection's place in [`IN_FLIGHT`], dropped with the connection.
++struct InFlight(#[cfg(unix)] u64);
++
++impl Drop for InFlight {
++    fn drop(&mut self) {
++        #[cfg(unix)]
++        {
++            let mut open = IN_FLIGHT
++                .lock()
++                .unwrap_or_else(|poisoned| poisoned.into_inner());
++            open.retain(|(id, _)| *id != self.0);
++        }
++    }
++}
++
++/// A connection's read and write halves, and its place in [`IN_FLIGHT`].
++type Halves = (Box<dyn Read>, Box<dyn Write>, InFlight);
++
++#[cfg(unix)]
++fn connect(path: &Path, timeout: Duration) -> Result<Halves, SignerError> {
++    let cancels = CANCELS.load(Ordering::SeqCst);
++    let stream = std::os::unix::net::UnixStream::connect(path).map_err(io_error)?;
++    stream.set_read_timeout(Some(timeout)).map_err(io_error)?;
++    stream
++        .set_write_timeout(Some(PROBE_TIMEOUT))
++        .map_err(io_error)?;
++    let writer = stream.try_clone().map_err(io_error)?;
++    let id = NEXT_CONNECTION.fetch_add(1, Ordering::Relaxed);
++    let registered = stream.try_clone().map_err(io_error)?;
++    IN_FLIGHT
++        .lock()
++        .unwrap_or_else(|poisoned| poisoned.into_inner())
++        .push((id, registered));
++    let in_flight = InFlight(id);
++    if CANCELS.load(Ordering::SeqCst) != cancels {
++        return Err(SignerError::Unavailable("the request was cancelled".into()));
++    }
++    Ok((Box::new(stream), Box::new(writer), in_flight))
++}
++
++#[cfg(not(unix))]
++fn connect(_: &Path, _: Duration) -> Result<Halves, SignerError> {
++    Err(SignerError::Unavailable(
++        "local signer sockets need a Unix platform".into(),
++    ))
++}
++
++/// End every connection in [`IN_FLIGHT`].
++fn cancel_all() {
++    CANCELS.fetch_add(1, Ordering::SeqCst);
++    #[cfg(unix)]
++    for (_, stream) in IN_FLIGHT
++        .lock()
++        .unwrap_or_else(|poisoned| poisoned.into_inner())
++        .iter()
++    {
++        let _ = stream.shutdown(std::net::Shutdown::Both);
++    }
++}
++
++/// One connection, past the signer's handshake.
++struct Session {
++    reader: BufReader<Box<dyn Read>>,
++    writer: Box<dyn Write>,
++    handshake: Map<String, Value>,
++    _in_flight: InFlight,
++}
++
++impl Session {
++    fn open(path: &Path, timeout: Duration) -> Result<Self, SignerError> {
++        let (reader, writer, in_flight) = connect(path, timeout)?;
++        let mut session = Self {
++            reader: BufReader::new(reader),
++            writer,
++            handshake: Map::new(),
++            _in_flight: in_flight,
++        };
++        session.handshake = session.read_message()?;
++        Ok(session)
++    }
++
++    /// Open a connection, then introduce this client.
++    fn hello(endpoint: &Endpoint) -> Result<Self, SignerError> {
++        let mut session = Self::open(&endpoint.path, REQUEST_TIMEOUT)?;
++        let mut hello = json!({ "client": endpoint.client });
++        if let Some(secret) = &endpoint.secret {
++            hello["secret"] = Value::String(secret.as_str().to_owned());
++        }
++        session.write_message(&hello)?;
++        Ok(session)
++    }
++
++    fn write_message(&mut self, message: &Value) -> Result<(), SignerError> {
++        let mut line = Zeroizing::new(message.to_string().into_bytes());
++        line.push(b'\n');
++        self.writer.write_all(&line).map_err(io_error)?;
++        self.writer.flush().map_err(io_error)
++    }
++
++    fn read_message(&mut self) -> Result<Map<String, Value>, SignerError> {
++        let mut line = Zeroizing::new(Vec::new());
++        let read = (&mut self.reader)
++            .take(MAX_LINE + 1)
++            .read_until(b'\n', &mut line)
++            .map_err(io_error)?;
++        if read == 0 {
++            return Err(SignerError::Unavailable(
++                "the signer closed the connection".into(),
++            ));
++        }
++        if line.last() != Some(&b'\n') {
++            return Err(if read as u64 > MAX_LINE {
++                SignerError::Protocol("message over 1 MiB".into())
++            } else {
++                SignerError::Unavailable("the signer closed the connection".into())
++            });
++        }
++        match serde_json::from_slice(&line) {
++            Ok(Value::Object(message)) => Ok(message),
++            _ => Err(SignerError::Protocol(
++                "message was not a JSON object".into(),
++            )),
++        }
++    }
++
++    /// Send one request and wait for its answer, skipping any other line
++    /// (a signer may push events). Returns the whole answer object.
++    fn request(
++        &mut self,
++        method: &str,
++        params: Vec<Value>,
++    ) -> Result<Map<String, Value>, SignerError> {
++        self.write_message(&json!({ "id": "1", "method": method, "params": params }))?;
++        loop {
++            let message = self.read_message()?;
++            let ours = match message.get("id") {
++                Some(Value::String(id)) => id == "1",
++                Some(Value::Number(id)) => id.as_u64() == Some(1),
++                _ => false,
++            };
++            if !ours {
++                continue;
++            }
++            return match message.get("error") {
++                None | Some(Value::Null) => Ok(message),
++                Some(error) => {
++                    let code = error.get("code").and_then(Value::as_i64);
++                    let text = error
++                        .get("message")
++                        .and_then(Value::as_str)
++                        .unwrap_or("no message");
++                    Err(match code {
++                        // NIP-5F: 4 key not found, 5 user declined, 10 locked,
++                        // expired or otherwise unable to answer now.
++                        Some(5) => SignerError::Rejected,
++                        Some(4) | Some(10) => SignerError::Unavailable(text.to_owned()),
++                        _ => SignerError::Protocol(format!("error {}: {text}", code.unwrap_or(-1))),
++                    })
++                }
++            };
++        }
++    }
++}
++
++/// The signer's name from a handshake, empty when it gives none.
++fn probe(path: &Path) -> Result<String, SignerError> {
++    let session = Session::open(path, PROBE_TIMEOUT)?;
++    Ok(session
++        .handshake
++        .get("name")
++        .and_then(Value::as_str)
++        .unwrap_or_default()
++        .to_owned())
++}
++
++/// Ask which account to use; the signer may prompt. Returns the account and
++/// the secret the signer issued for this client, if it issued a new one.
++fn approve(endpoint: &Endpoint) -> Result<(PublicKey, Option<Zeroizing<String>>), SignerError> {
++    let mut answer = Session::hello(endpoint)?.request("get_public_key", Vec::new())?;
++    let public_key = answer
++        .get("result")
++        .and_then(Value::as_str)
++        .and_then(|key| PublicKey::parse(key).ok())
++        .ok_or_else(|| {
++            SignerError::Protocol("get_public_key did not return a public key".into())
++        })?;
++    let secret = match answer.remove("secret") {
++        Some(Value::String(secret)) => Some(Zeroizing::new(secret)),
++        _ => None,
++    }
++    .filter(|issued| endpoint.secret.as_ref().is_none_or(|known| known != issued));
++    Ok((public_key, secret))
++}
++
++/// A local signer acting as one account.
++struct LocalSigner {
++    endpoint: Endpoint,
++    account: PublicKey,
++}
++
++impl LocalSigner {
++    fn call(&self, method: &str, mut params: Vec<Value>) -> Result<Value, MarmotKitError> {
++        params.push(Value::String(self.account.to_hex()));
++        Session::hello(&self.endpoint)
++            .and_then(|mut session| session.request(method, params))
++            .map(|mut answer| answer.remove("result").unwrap_or(Value::Null))
++            .map_err(|error| error.into_kit(&self.account))
++    }
++
++    fn crypt(&self, method: &str, peer: String, payload: String) -> Result<String, MarmotKitError> {
++        match self.call(method, vec![Value::String(peer), Value::String(payload)])? {
++            Value::String(result) => Ok(result),
++            _ => Err(
++                SignerError::Protocol(format!("{method} did not return a string"))
++                    .into_kit(&self.account),
++            ),
++        }
++    }
++}
++
++impl ExternalAccountSignerFfi for LocalSigner {
++    fn public_key(&self) -> Result<String, MarmotKitError> {
++        // The account is fixed at login. Every request names it, so a signer
++        // that no longer holds it answers "key not found" when asked to sign.
++        Ok(self.account.to_hex())
++    }
++
++    fn sign_event(&self, unsigned_event_json: String) -> Result<String, MarmotKitError> {
++        let event: Value = serde_json::from_str(&unsigned_event_json).map_err(|error| {
++            MarmotKitError::Runtime {
++                details: format!("unsigned event was not JSON: {error}"),
++            }
++        })?;
++        // The runtime checks the signed event's id, pubkey and signature.
++        match self.call("sign_event", vec![event])? {
++            Value::String(signed) => Ok(signed),
++            signed @ Value::Object(_) => Ok(signed.to_string()),
++            _ => Err(
++                SignerError::Protocol("sign_event did not return an event".into())
++                    .into_kit(&self.account),
++            ),
++        }
++    }
++
++    fn nip04_encrypt(&self, public_key: String, content: String) -> Result<String, MarmotKitError> {
++        self.crypt("nip04_encrypt", public_key, content)
++    }
++
++    fn nip04_decrypt(
++        &self,
++        public_key: String,
++        encrypted_content: String,
++    ) -> Result<String, MarmotKitError> {
++        self.crypt("nip04_decrypt", public_key, encrypted_content)
++    }
++
++    fn nip44_encrypt(&self, public_key: String, content: String) -> Result<String, MarmotKitError> {
++        self.crypt("nip44_encrypt", public_key, content)
++    }
++
++    fn nip44_decrypt(&self, public_key: String, payload: String) -> Result<String, MarmotKitError> {
++        self.crypt("nip44_decrypt", public_key, payload)
++    }
++}
++
++/// # Safety
++/// `public_key` must be NULL or a NUL-terminated string.
++unsafe fn read_public_key(public_key: *const c_char) -> Result<PublicKey, MarmotStatus> {
++    let text = unsafe { required_str(public_key) }?;
++    PublicKey::parse(&text).map_err(|_| {
++        set_last_error("public key was not hex or npub");
++        MarmotStatus::InvalidIdentity
++    })
++}
++
++/// Check that a local signer answers at `socket_path`, and return its name
++/// (empty when it gives none). Reads only the handshake: never prompts, and
++/// gives up after 2 seconds. `EXTERNAL_SIGNER_UNAVAILABLE` when nothing
++/// answers there.
++/// # Safety
++/// `socket_path` must be a NUL-terminated string; `out_name` writable.
++/// Free `*out_name` with `marmot_string_free`.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn marmot_local_signer_probe(
++    socket_path: *const c_char,
++    out_name: *mut *mut c_char,
++) -> MarmotStatus {
++    ffi_guard(|| {
++        if let Err(status) = unsafe { preflight_out_ptr(out_name) } {
++            return status;
++        }
++        let path = match unsafe { required_str(socket_path) } {
++            Ok(path) => path,
++            Err(status) => return status,
++        };
++        match probe(Path::new(&path)) {
++            Ok(name) => {
++                unsafe { out_name.write(owned_c_string(name)) };
++                MarmotStatus::Ok
++            }
++            Err(error) => error.status(),
++        }
++    })
++}
++
++/// Ask a local signer which account to use. The signer may prompt its user
++/// first: this blocks until the prompt is answered, up to 11 minutes, so call
++/// it off the UI thread. A declined prompt is `EXTERNAL_SIGNER_REJECTED`;
++/// a signer that is missing, locked or gave up is
++/// `EXTERNAL_SIGNER_UNAVAILABLE`. Creates no account.
++/// # Safety
++/// `config` must point to a live config; `out` writable. Free `*out` with
++/// `marmot_local_signer_identity_free`.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn marmot_local_signer_public_key(
++    config: *const MarmotLocalSignerConfig,
++    out: *mut *mut MarmotLocalSignerIdentity,
++) -> MarmotStatus {
++    ffi_guard(|| {
++        if let Err(status) = unsafe { preflight_out_ptr(out) } {
++            return status;
++        }
++        let endpoint = match unsafe { Endpoint::from_c(config) } {
++            Ok(endpoint) => endpoint,
++            Err(status) => return status,
++        };
++        match approve(&endpoint) {
++            Ok((public_key, secret)) => {
++                let identity = MarmotLocalSignerIdentity {
++                    public_key_hex: owned_c_string(public_key.to_hex()),
++                    secret: memory::owned_opt_c_string(
++                        secret.map(|secret| secret.as_str().to_owned()),
++                    ),
++                };
++                unsafe { out.write(memory::boxed(identity)) };
++                MarmotStatus::Ok
++            }
++            Err(error) => error.status(),
++        }
++    })
++}
++
++/// Free an identity from `marmot_local_signer_public_key`, erasing its
++/// secret. NULL is a no-op.
++/// # Safety
++/// `value` must be NULL or an unfreed identity from this library.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn marmot_local_signer_identity_free(value: *mut MarmotLocalSignerIdentity) {
++    memory::free_guard(|| unsafe { memory::free_boxed(value) });
++}
++
++/// End every local signer request in flight in this process: a
++/// `marmot_local_signer_public_key` waiting on a prompt, and signatures the
++/// runtime waits for. They fail with `EXTERNAL_SIGNER_UNAVAILABLE`. Call it
++/// when the user backs out of a sign-in, and before
++/// `marmot_client_shutdown`, so neither waits on an open prompt.
++#[unsafe(no_mangle)]
++pub extern "C" fn marmot_local_signer_cancel_all() {
++    memory::free_guard(cancel_all);
++}
++
++/// Log in as `public_key` (hex or npub, from
++/// `marmot_local_signer_public_key`) with its key kept in the local signer.
++/// Publishes the relay lists and key package the account lacks, signing
++/// through the signer, so it can prompt. The signer is attached only for
++/// this client's lifetime: call `marmot_local_signer_register` after each
++/// restart. NULL/0 inbox relays use the default relays.
++/// # Safety
++/// All pointers must be valid for the call. Free out with
++/// marmot_account_summary_free.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn marmot_local_signer_login(
++    client: *const crate::MarmotClient,
++    config: *const MarmotLocalSignerConfig,
++    public_key: *const c_char,
++    default_relays: *const *const c_char,
++    default_len: usize,
++    bootstrap_relays: *const *const c_char,
++    bootstrap_len: usize,
++    inbox_relays: *const *const c_char,
++    inbox_len: usize,
++    out: *mut *mut MarmotAccountSummary,
++) -> MarmotStatus {
++    ffi_guard(|| {
++        if let Err(status) = unsafe { preflight_out_ptr(out) } {
++            return status;
++        }
++        let client = match unsafe { client_ref(client) } {
++            Ok(client) => client,
++            Err(status) => return status,
++        };
++        let endpoint = match unsafe { Endpoint::from_c(config) } {
++            Ok(endpoint) => endpoint,
++            Err(status) => return status,
++        };
++        let account = match unsafe { read_public_key(public_key) } {
++            Ok(account) => account,
++            Err(status) => return status,
++        };
++        let relays = unsafe {
++            str_array(default_relays, default_len).and_then(|defaults| {
++                Ok((
++                    defaults,
++                    str_array(bootstrap_relays, bootstrap_len)?,
++                    str_array(inbox_relays, inbox_len)?,
++                ))
++            })
++        };
++        let (defaults, bootstrap, inbox) = match relays {
++            Ok(relays) => relays,
++            Err(status) => return status,
++        };
++        let signer = Arc::new(LocalSigner { endpoint, account });
++        match client.block_on(client.marmot.login_external_signer(
++            account.to_hex(),
++            signer,
++            defaults,
++            bootstrap,
++            inbox,
++        )) {
++            Ok(summary) => {
++                unsafe { out.write(memory::boxed(MarmotAccountSummary::from(summary))) };
++                MarmotStatus::Ok
++            }
++            Err(error) => status_from_error(&error),
++        }
++    })
++}
++
++/// Attach the local signer to `public_key`'s existing account after a
++/// restart, so it can sign again. Does not contact the signer: a signer that
++/// is down or locked shows up as `EXTERNAL_SIGNER_UNAVAILABLE` on the
++/// account's next signature.
++/// # Safety
++/// `client` and `config` must be live; `public_key` NUL-terminated.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn marmot_local_signer_register(
++    client: *const crate::MarmotClient,
++    config: *const MarmotLocalSignerConfig,
++    public_key: *const c_char,
++) -> MarmotStatus {
++    ffi_guard(|| {
++        let client = match unsafe { client_ref(client) } {
++            Ok(client) => client,
++            Err(status) => return status,
++        };
++        let endpoint = match unsafe { Endpoint::from_c(config) } {
++            Ok(endpoint) => endpoint,
++            Err(status) => return status,
++        };
++        let account = match unsafe { read_public_key(public_key) } {
++            Ok(account) => account,
++            Err(status) => return status,
++        };
++        let signer = Arc::new(LocalSigner { endpoint, account });
++        match client.block_on(
++            client
++                .marmot
++                .register_external_signer(account.to_hex(), signer),
++        ) {
++            Ok(()) => MarmotStatus::Ok,
++            Err(error) => status_from_error(&error),
++        }
++    })
++}
++
++#[cfg(all(test, unix))]
++mod tests {
++    use std::os::unix::net::UnixListener;
++    use std::sync::MutexGuard;
++
++    use nostr::prelude::{
++        Event, EventBuilder, FinalizeEvent, FinalizeUnsignedEvent, Keys, Kind, UnsignedEvent,
++    };
++
++    use super::*;
++
++    /// What the fake signer saw on one connection.
++    #[derive(Debug, Default, Clone)]
++    struct Seen {
++        hello: Value,
++        method: String,
++        params: Vec<Value>,
++    }
++
++    /// A NIP-5F signer on a temporary socket that answers each request with
++    /// `answer(method, params)`.
++    struct FakeSigner {
++        _dir: tempfile::TempDir,
++        path: PathBuf,
++        seen: Arc<Mutex<Vec<Seen>>>,
++    }
++
++    impl FakeSigner {
++        fn start(answer: impl Fn(&str, &[Value]) -> Value + Send + Sync + 'static) -> Self {
++            let dir = tempfile::tempdir().unwrap();
++            let path = dir.path().join("signer.sock");
++            let listener = UnixListener::bind(&path).unwrap();
++            let seen = Arc::new(Mutex::new(Vec::new()));
++            let log = seen.clone();
++            let answer = Arc::new(answer);
++            std::thread::spawn(move || {
++                for stream in listener.incoming() {
++                    let Ok(mut stream) = stream else { return };
++                    let log = log.clone();
++                    let answer = answer.clone();
++                    std::thread::spawn(move || {
++                        writeln!(stream, r#"{{"name":"Fake","supported_methods":["get_public_key","sign_event","nip44_encrypt"]}}"#).unwrap();
++                        let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
++                        let Some(Ok(hello)) = lines.next() else {
++                            return;
++                        };
++                        let Some(Ok(request)) = lines.next() else {
++                            return;
++                        };
++                        let request: Value = serde_json::from_str(&request).unwrap();
++                        let method = request["method"].as_str().unwrap().to_owned();
++                        let params = request["params"].as_array().unwrap().clone();
++                        log.lock().unwrap().push(Seen {
++                            hello: serde_json::from_str(&hello).unwrap(),
++                            method: method.clone(),
++                            params: params.clone(),
++                        });
++                        // An unrelated pushed event comes first; the client skips it.
++                        writeln!(stream, r#"{{"event":"unlocked"}}"#).unwrap();
++                        let mut reply = answer(&method, &params);
++                        reply["id"] = json!("1");
++                        writeln!(stream, "{reply}").unwrap();
++                    });
++                }
++            });
++            Self {
++                _dir: dir,
++                path,
++                seen,
++            }
++        }
++
++        fn endpoint(&self, secret: Option<&str>) -> Endpoint {
++            Endpoint {
++                path: self.path.clone(),
++                client: "White Noise".into(),
++                secret: secret.map(|secret| Zeroizing::new(secret.to_owned())),
++            }
++        }
++
++        fn seen(&self) -> Vec<Seen> {
++            self.seen.lock().unwrap().clone()
++        }
++    }
++
++    fn declined() -> Value {
++        json!({ "result": null, "error": { "code": 5, "message": "user rejected" } })
++    }
++
++    /// A cancel ends every connection in the process, so these run one at a time.
++    fn serial() -> MutexGuard<'static, ()> {
++        static SERIAL: Mutex<()> = Mutex::new(());
++        SERIAL
++            .lock()
++            .unwrap_or_else(|poisoned| poisoned.into_inner())
++    }
++
++    #[test]
++    fn cancel_ends_a_request_waiting_on_a_prompt() {
++        let _serial = serial();
++        let signer = FakeSigner::start(|_, _| {
++            std::thread::sleep(Duration::from_secs(60));
++            declined()
++        });
++        let endpoint = signer.endpoint(None);
++        let waiting = std::thread::spawn(move || approve(&endpoint));
++        while signer.seen().is_empty() {
++            std::thread::sleep(Duration::from_millis(5));
++        }
++        let started = std::time::Instant::now();
++        marmot_local_signer_cancel_all();
++        assert!(matches!(
++            waiting.join().unwrap(),
++            Err(SignerError::Unavailable(_))
++        ));
++        assert!(started.elapsed() < Duration::from_secs(5));
++    }
++
++    #[test]
++    fn probe_reads_the_name_and_reports_a_missing_signer() {
++        let _serial = serial();
++        let signer = FakeSigner::start(|_, _| declined());
++        assert_eq!(probe(&signer.path).unwrap(), "Fake");
++        assert!(signer.seen().is_empty(), "a probe never sends a request");
++
++        let missing = signer.path.with_file_name("absent.sock");
++        assert!(matches!(probe(&missing), Err(SignerError::Unavailable(_))));
++    }
++
++    #[test]
++    fn approval_returns_the_account_and_only_a_newly_issued_secret() {
++        let _serial = serial();
++        let keys = Keys::generate();
++        let npub = keys.public_key();
++        let signer = FakeSigner::start(
++            move |_, _| json!({ "result": npub.to_hex(), "secret": "s1", "error": null }),
++        );
++
++        let (account, secret) = approve(&signer.endpoint(None)).unwrap();
++        assert_eq!(account, keys.public_key());
++        assert_eq!(secret.as_deref().map(String::as_str), Some("s1"));
++
++        // The same secret coming back is not news to store.
++        let (_, secret) = approve(&signer.endpoint(Some("s1"))).unwrap();
++        assert!(secret.is_none());
++
++        let seen = signer.seen();
++        assert_eq!(seen[0].hello, json!({ "client": "White Noise" }));
++        assert_eq!(
++            seen[1].hello,
++            json!({ "client": "White Noise", "secret": "s1" })
++        );
++        assert_eq!(seen[0].method, "get_public_key");
++        assert!(seen[0].params.is_empty(), "the user picks the account");
++
++        let refused = FakeSigner::start(|_, _| declined());
++        assert!(matches!(
++            approve(&refused.endpoint(None)),
++            Err(SignerError::Rejected)
++        ));
++    }
++
++    #[test]
++    fn requests_name_the_account_and_map_signer_errors() {
++        let _serial = serial();
++        let keys = Keys::generate();
++        let signing = keys.clone();
++        let signer = FakeSigner::start(move |method, params| match method {
++            "sign_event" => {
++                let unsigned = UnsignedEvent::from_json(params[0].to_string()).unwrap();
++                let event: Event = unsigned.finalize(&signing).unwrap();
++                json!({ "result": serde_json::from_str::<Value>(&event.as_json()).unwrap(), "error": null })
++            }
++            "nip44_encrypt" => json!({ "result": "ciphertext", "error": null }),
++            _ => json!({ "result": null, "error": { "code": 10, "message": "signer locked" } }),
++        });
++        let local = LocalSigner {
++            endpoint: signer.endpoint(Some("s1")),
++            account: keys.public_key(),
++        };
++
++        let mut unsigned =
++            EventBuilder::new(Kind::TextNote, "hello").finalize_unsigned(keys.public_key());
++        unsigned.ensure_id();
++        let signed = Event::from_json(local.sign_event(unsigned.as_json()).unwrap()).unwrap();
++        assert_eq!(signed.id, unsigned.id.unwrap());
++        signed.verify().unwrap();
++
++        let peer = Keys::generate().public_key().to_hex();
++        assert_eq!(
++            local
++                .nip44_encrypt(peer.clone(), "secret words".into())
++                .unwrap(),
++            "ciphertext"
++        );
++        assert!(matches!(
++            local.nip44_decrypt(peer.clone(), "ciphertext".into()),
++            Err(MarmotKitError::ExternalSignerUnavailable { account }) if account == keys.public_key().to_hex()
++        ));
++
++        let seen = signer.seen();
++        let account = Value::String(keys.public_key().to_hex());
++        assert_eq!(seen[0].params.last(), Some(&account));
++        assert_eq!(
++            seen[1].params,
++            vec![Value::String(peer), json!("secret words"), account]
++        );
++
++        let refused = FakeSigner::start(|_, _| declined());
++        let local = LocalSigner {
++            endpoint: refused.endpoint(None),
++            account: keys.public_key(),
++        };
++        assert!(matches!(
++            local.sign_event(unsigned.as_json()),
++            Err(MarmotKitError::ExternalSignerRejected)
++        ));
++    }
++}

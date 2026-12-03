@@ -176,6 +176,10 @@ ABI_SIZE(WipeOutcome, 72);
 ABI_SIZE(LocalCleanupReport, 16);
 ABI_SIZE(GroupLeaveFailure, 16);
 ABI_SIZE(RelayFailure, 16);
+ABI_SIZE(LocalSignerConfig, 24);
+ABI_OFFSET(LocalSignerConfig, secret, 16);
+ABI_SIZE(LocalSignerIdentity, 16);
+ABI_OFFSET(LocalSignerIdentity, secret, 8);
 
 int main(void) {
     return 0;
