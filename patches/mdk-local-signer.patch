@@ -1,3 +1,16 @@
+diff --git a/crates/marmot-c/Cargo.toml b/crates/marmot-c/Cargo.toml
+index 6e0b59fc..de9d8998 100644
+--- a/crates/marmot-c/Cargo.toml
++++ b/crates/marmot-c/Cargo.toml
+@@ -20,6 +20,8 @@ default = []
+ alloc-audit = []
+ 
+ [dependencies]
++# The local signer asks for the grants MDK's NIP-46 sessions ask for.
++marmot-app.workspace = true
+ marmot-uniffi.workspace = true
+ tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread", "time"] }
+ transport-nostr-adapter = { workspace = true, features = ["sdk"] }
 diff --git a/crates/marmot-c/src/lib.rs b/crates/marmot-c/src/lib.rs
 index 08583c97..4bd25039 100644
 --- a/crates/marmot-c/src/lib.rs
@@ -12,12 +25,12 @@ index 08583c97..4bd25039 100644
  pub mod nip46;
 diff --git a/crates/marmot-c/src/local_signer.rs b/crates/marmot-c/src/local_signer.rs
 new file mode 100644
-index 00000000..9ce3db39
+index 00000000..b930b4eb
 --- /dev/null
 +++ b/crates/marmot-c/src/local_signer.rs
-@@ -0,0 +1,857 @@
+@@ -0,0 +1,1015 @@
 +//! Accounts whose key stays in a signer daemon on the same machine, reached
-+//! over its NIP-5F Unix socket (Din's nostrd, Amber Desktop).
++//! over its NIP-5F Unix socket (nostrd, Amber Desktop).
 +//!
 +//! The signer holds the key and asks its user before it signs for a program
 +//! it doesn't know; the host never sees an nsec. Each signer call is one
@@ -59,8 +72,9 @@ index 00000000..9ce3db39
 +use crate::types::account::MarmotAccountSummary;
 +use crate::{client_ref, ffi_guard, preflight_out_ptr};
 +
-+/// How long a probe waits for the handshake. A live signer answers at once.
-+const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
++/// How long a call that never prompts waits: a probe's handshake, a
++/// disconnect. A live signer answers at once.
++const QUICK_TIMEOUT: Duration = Duration::from_secs(2);
 +/// How long a request waits for its answer, prompt included. Amber expires
 +/// an unanswered prompt after 10 minutes and says so; waiting a little
 +/// longer lets that answer arrive instead of a local timeout.
@@ -212,7 +226,7 @@ index 00000000..9ce3db39
 +    let stream = std::os::unix::net::UnixStream::connect(path).map_err(io_error)?;
 +    stream.set_read_timeout(Some(timeout)).map_err(io_error)?;
 +    stream
-+        .set_write_timeout(Some(PROBE_TIMEOUT))
++        .set_write_timeout(Some(QUICK_TIMEOUT))
 +        .map_err(io_error)?;
 +    let writer = stream.try_clone().map_err(io_error)?;
 +    let id = NEXT_CONNECTION.fetch_add(1, Ordering::Relaxed);
@@ -270,8 +284,8 @@ index 00000000..9ce3db39
 +    }
 +
 +    /// Open a connection, then introduce this client.
-+    fn hello(endpoint: &Endpoint) -> Result<Self, SignerError> {
-+        let mut session = Self::open(&endpoint.path, REQUEST_TIMEOUT)?;
++    fn hello(endpoint: &Endpoint, timeout: Duration) -> Result<Self, SignerError> {
++        let mut session = Self::open(&endpoint.path, timeout)?;
 +        let mut hello = json!({ "client": endpoint.client });
 +        if let Some(secret) = &endpoint.secret {
 +            hello["secret"] = Value::String(secret.as_str().to_owned());
@@ -323,9 +337,12 @@ index 00000000..9ce3db39
 +        self.write_message(&json!({ "id": "1", "method": method, "params": params }))?;
 +        loop {
 +            let message = self.read_message()?;
++            // One request per connection, so an error the signer couldn't
++            // match to a request ("id":null) is this request's.
 +            let ours = match message.get("id") {
 +                Some(Value::String(id)) => id == "1",
 +                Some(Value::Number(id)) => id.as_u64() == Some(1),
++                Some(Value::Null) => message.get("error").is_some_and(|error| !error.is_null()),
 +                _ => false,
 +            };
 +            if !ours {
@@ -340,11 +357,17 @@ index 00000000..9ce3db39
 +                        .and_then(Value::as_str)
 +                        .unwrap_or("no message");
 +                    Err(match code {
-+                        // NIP-5F: 4 key not found, 5 user declined, 10 locked,
-+                        // expired or otherwise unable to answer now.
++                        // NIP-5F: 1-3 a malformed request, 4 not logged in to
++                        // the account, 5 declined or unanswered, 10 internal
++                        // error or locked. Unknown codes count as 10.
 +                        Some(5) => SignerError::Rejected,
-+                        Some(4) | Some(10) => SignerError::Unavailable(text.to_owned()),
-+                        _ => SignerError::Protocol(format!("error {}: {text}", code.unwrap_or(-1))),
++                        Some(code @ 1..=3) => {
++                            SignerError::Protocol(format!("error {code}: {text}"))
++                        }
++                        Some(4) => SignerError::Unavailable(format!(
++                            "not logged in to this account: {text}"
++                        )),
++                        _ => SignerError::Unavailable(text.to_owned()),
 +                    })
 +                }
 +            };
@@ -354,7 +377,7 @@ index 00000000..9ce3db39
 +
 +/// The signer's name from a handshake, empty when it gives none.
 +fn probe(path: &Path) -> Result<String, SignerError> {
-+    let session = Session::open(path, PROBE_TIMEOUT)?;
++    let session = Session::open(path, QUICK_TIMEOUT)?;
 +    Ok(session
 +        .handshake
 +        .get("name")
@@ -363,10 +386,44 @@ index 00000000..9ce3db39
 +        .to_owned())
 +}
 +
-+/// Ask which account to use; the signer may prompt. Returns the account and
++/// What login asks the signer to allow without prompting, in NIP-55's
++/// format. These are the grants MDK asks a NIP-46 signer for, since both
++/// sign the same events for the account.
++fn permissions() -> Value {
++    marmot_app::Nip46Session::permissions()
++        .grants
++        .iter()
++        .map(|grant| {
++            match grant
++                .split_once(':')
++                .and_then(|(method, kind)| Some((method, kind.parse::<u16>().ok()?)))
++            {
++                Some((method, kind)) => json!({ "type": method, "kind": kind }),
++                None => json!({ "type": grant }),
++            }
++        })
++        .collect()
++}
++
++/// The secret an answer carries, unless it is the one this client sent. A
++/// signer may issue one beside any result, usually the first login's.
++fn issued_secret(
++    answer: &mut Map<String, Value>,
++    sent: Option<&Zeroizing<String>>,
++) -> Option<Zeroizing<String>> {
++    match answer.remove("secret") {
++        Some(Value::String(secret)) => Some(Zeroizing::new(secret)),
++        _ => None,
++    }
++    .filter(|issued| sent.is_none_or(|known| known != issued))
++}
++
++/// Log in: the signer always asks its user which account to give this
++/// client, and may let them allow [`permissions`]. Returns the account and
 +/// the secret the signer issued for this client, if it issued a new one.
 +fn approve(endpoint: &Endpoint) -> Result<(PublicKey, Option<Zeroizing<String>>), SignerError> {
-+    let mut answer = Session::hello(endpoint)?.request("get_public_key", Vec::new())?;
++    let mut answer = Session::hello(endpoint, REQUEST_TIMEOUT)?
++        .request("get_public_key", vec![permissions()])?;
 +    let public_key = answer
 +        .get("result")
 +        .and_then(Value::as_str)
@@ -374,27 +431,54 @@ index 00000000..9ce3db39
 +        .ok_or_else(|| {
 +            SignerError::Protocol("get_public_key did not return a public key".into())
 +        })?;
-+    let secret = match answer.remove("secret") {
-+        Some(Value::String(secret)) => Some(Zeroizing::new(secret)),
-+        _ => None,
-+    }
-+    .filter(|issued| endpoint.secret.as_ref().is_none_or(|known| known != issued));
++    let secret = issued_secret(&mut answer, endpoint.secret.as_ref());
 +    Ok((public_key, secret))
++}
++
++/// Log this client out of `account`; the signer forgets what that login
++/// allowed without asking. Never prompts.
++fn disconnect(endpoint: &Endpoint, account: &PublicKey) -> Result<(), SignerError> {
++    Session::hello(endpoint, QUICK_TIMEOUT)?
++        .request("disconnect", vec![Value::String(account.to_hex())])?;
++    Ok(())
 +}
 +
 +/// A local signer acting as one account.
 +struct LocalSigner {
-+    endpoint: Endpoint,
++    /// Locked because a signer may issue a secret beside any answer, and
++    /// later hellos carry it.
++    endpoint: Mutex<Endpoint>,
 +    account: PublicKey,
 +}
 +
 +impl LocalSigner {
++    fn new(endpoint: Endpoint, account: PublicKey) -> Self {
++        Self {
++            endpoint: Mutex::new(endpoint),
++            account,
++        }
++    }
++
 +    fn call(&self, method: &str, mut params: Vec<Value>) -> Result<Value, MarmotKitError> {
 +        params.push(Value::String(self.account.to_hex()));
-+        Session::hello(&self.endpoint)
++        let endpoint = self
++            .endpoint
++            .lock()
++            .unwrap_or_else(|poisoned| poisoned.into_inner())
++            .clone();
++        let mut answer = Session::hello(&endpoint, REQUEST_TIMEOUT)
 +            .and_then(|mut session| session.request(method, params))
-+            .map(|mut answer| answer.remove("result").unwrap_or(Value::Null))
-+            .map_err(|error| error.into_kit(&self.account))
++            .map_err(|error| error.into_kit(&self.account))?;
++        // ponytail: a secret issued after login lasts until this client
++        // stops, so the next run sends the old one. Handing it to the host
++        // to store in the vault would keep it.
++        if let Some(secret) = issued_secret(&mut answer, endpoint.secret.as_ref()) {
++            self.endpoint
++                .lock()
++                .unwrap_or_else(|poisoned| poisoned.into_inner())
++                .secret = Some(secret);
++        }
++        Ok(answer.remove("result").unwrap_or(Value::Null))
 +    }
 +
 +    fn crypt(&self, method: &str, peer: String, payload: String) -> Result<String, MarmotKitError> {
@@ -411,7 +495,7 @@ index 00000000..9ce3db39
 +impl ExternalAccountSignerFfi for LocalSigner {
 +    fn public_key(&self) -> Result<String, MarmotKitError> {
 +        // The account is fixed at login. Every request names it, so a signer
-+        // that no longer holds it answers "key not found" when asked to sign.
++        // that logged this client out of it answers error 4 when asked to sign.
 +        Ok(self.account.to_hex())
 +    }
 +
@@ -421,9 +505,17 @@ index 00000000..9ce3db39
 +                details: format!("unsigned event was not JSON: {error}"),
 +            }
 +        })?;
++        // NIP-5F takes exactly these fields; the signer adds pubkey, id and
++        // sig, and refuses a template that carries them.
++        let template = ["kind", "content", "tags", "created_at"]
++            .into_iter()
++            .map(|field| event.get(field).map(|value| (field.to_owned(), value.clone())))
++            .collect::<Option<Map<String, Value>>>()
++            .ok_or_else(|| MarmotKitError::Runtime {
++                details: "unsigned event lacks kind, content, tags or created_at".into(),
++            })?;
 +        // The runtime checks the signed event's id, pubkey and signature.
-+        match self.call("sign_event", vec![event])? {
-+            Value::String(signed) => Ok(signed),
++        match self.call("sign_event", vec![Value::Object(template)])? {
 +            signed @ Value::Object(_) => Ok(signed.to_string()),
 +            _ => Err(
 +                SignerError::Protocol("sign_event did not return an event".into())
@@ -493,11 +585,11 @@ index 00000000..9ce3db39
 +    })
 +}
 +
-+/// Ask a local signer which account to use. The signer may prompt its user
-+/// first: this blocks until the prompt is answered, up to 11 minutes, so call
-+/// it off the UI thread. A declined prompt is `EXTERNAL_SIGNER_REJECTED`;
-+/// a signer that is missing, locked or gave up is
-+/// `EXTERNAL_SIGNER_UNAVAILABLE`. Creates no account.
++/// Log in to a local signer: it asks its user which account to give White
++/// Noise and what to allow without asking. This blocks until the prompt is
++/// answered, up to 11 minutes, so call it off the UI thread. A declined
++/// prompt is `EXTERNAL_SIGNER_REJECTED`; a signer that is missing, locked or
++/// gave up is `EXTERNAL_SIGNER_UNAVAILABLE`. Creates no account.
 +/// # Safety
 +/// `config` must point to a live config; `out` writable. Free `*out` with
 +/// `marmot_local_signer_identity_free`.
@@ -547,6 +639,32 @@ index 00000000..9ce3db39
 +#[unsafe(no_mangle)]
 +pub extern "C" fn marmot_local_signer_cancel_all() {
 +    memory::free_guard(cancel_all);
++}
++
++/// Log this client out of `public_key` (hex or npub) in the local signer,
++/// which also forgets what that login allowed without asking. Never prompts,
++/// and gives up after 2 seconds. Call it when the account leaves this device.
++/// # Safety
++/// `config` must point to a live config; `public_key` NUL-terminated.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn marmot_local_signer_disconnect(
++    config: *const MarmotLocalSignerConfig,
++    public_key: *const c_char,
++) -> MarmotStatus {
++    ffi_guard(|| {
++        let endpoint = match unsafe { Endpoint::from_c(config) } {
++            Ok(endpoint) => endpoint,
++            Err(status) => return status,
++        };
++        let account = match unsafe { read_public_key(public_key) } {
++            Ok(account) => account,
++            Err(status) => return status,
++        };
++        match disconnect(&endpoint, &account) {
++            Ok(()) => MarmotStatus::Ok,
++            Err(error) => error.status(),
++        }
++    })
 +}
 +
 +/// Log in as `public_key` (hex or npub, from
@@ -600,7 +718,7 @@ index 00000000..9ce3db39
 +            Ok(relays) => relays,
 +            Err(status) => return status,
 +        };
-+        let signer = Arc::new(LocalSigner { endpoint, account });
++        let signer = Arc::new(LocalSigner::new(endpoint, account));
 +        match client.block_on(client.marmot.login_external_signer(
 +            account.to_hex(),
 +            signer,
@@ -642,7 +760,7 @@ index 00000000..9ce3db39
 +            Ok(account) => account,
 +            Err(status) => return status,
 +        };
-+        let signer = Arc::new(LocalSigner { endpoint, account });
++        let signer = Arc::new(LocalSigner::new(endpoint, account));
 +        match client.block_on(
 +            client
 +                .marmot
@@ -695,7 +813,7 @@ index 00000000..9ce3db39
 +                    let log = log.clone();
 +                    let answer = answer.clone();
 +                    std::thread::spawn(move || {
-+                        writeln!(stream, r#"{{"name":"Fake","supported_methods":["get_public_key","sign_event","nip44_encrypt"]}}"#).unwrap();
++                        writeln!(stream, r#"{{"name":"Fake","supported_methods":["get_public_key","sign_event","nip44_encrypt","nip44_decrypt","ping","disconnect"]}}"#).unwrap();
 +                        let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
 +                        let Some(Ok(hello)) = lines.next() else {
 +                            return;
@@ -714,7 +832,9 @@ index 00000000..9ce3db39
 +                        // An unrelated pushed event comes first; the client skips it.
 +                        writeln!(stream, r#"{{"event":"unlocked"}}"#).unwrap();
 +                        let mut reply = answer(&method, &params);
-+                        reply["id"] = json!("1");
++                        if reply.get("id").is_none() {
++                            reply["id"] = json!("1");
++                        }
 +                        writeln!(stream, "{reply}").unwrap();
 +                    });
 +                }
@@ -807,7 +927,11 @@ index 00000000..9ce3db39
 +            json!({ "client": "White Noise", "secret": "s1" })
 +        );
 +        assert_eq!(seen[0].method, "get_public_key");
-+        assert!(seen[0].params.is_empty(), "the user picks the account");
++        // Login asks for what MDK signs, in NIP-55's format.
++        assert_eq!(seen[0].params, vec![permissions()]);
++        let asked = seen[0].params[0].as_array().unwrap();
++        assert!(asked.contains(&json!({ "type": "sign_event", "kind": 450 })));
++        assert!(asked.contains(&json!({ "type": "nip44_decrypt" })));
 +
 +        let refused = FakeSigner::start(|_, _| declined());
 +        assert!(matches!(
@@ -817,23 +941,27 @@ index 00000000..9ce3db39
 +    }
 +
 +    #[test]
-+    fn requests_name_the_account_and_map_signer_errors() {
++    fn requests_send_a_template_and_name_the_account() {
 +        let _serial = serial();
 +        let keys = Keys::generate();
 +        let signing = keys.clone();
 +        let signer = FakeSigner::start(move |method, params| match method {
 +            "sign_event" => {
-+                let unsigned = UnsignedEvent::from_json(params[0].to_string()).unwrap();
++                let mut template = params[0].as_object().unwrap().clone();
++                let mut fields: Vec<String> = template.keys().cloned().collect();
++                fields.sort_unstable();
++                assert_eq!(fields, ["content", "created_at", "kind", "tags"]);
++                template.insert("pubkey".into(), json!(signing.public_key().to_hex()));
++                let unsigned =
++                    UnsignedEvent::from_json(Value::Object(template).to_string()).unwrap();
 +                let event: Event = unsigned.finalize(&signing).unwrap();
 +                json!({ "result": serde_json::from_str::<Value>(&event.as_json()).unwrap(), "error": null })
 +            }
-+            "nip44_encrypt" => json!({ "result": "ciphertext", "error": null }),
++            // A signer may issue a secret beside any answer.
++            "nip44_encrypt" => json!({ "result": "ciphertext", "secret": "s2", "error": null }),
 +            _ => json!({ "result": null, "error": { "code": 10, "message": "signer locked" } }),
 +        });
-+        let local = LocalSigner {
-+            endpoint: signer.endpoint(Some("s1")),
-+            account: keys.public_key(),
-+        };
++        let local = LocalSigner::new(signer.endpoint(Some("s1")), keys.public_key());
 +
 +        let mut unsigned =
 +            EventBuilder::new(Kind::TextNote, "hello").finalize_unsigned(keys.public_key());
@@ -861,15 +989,58 @@ index 00000000..9ce3db39
 +            seen[1].params,
 +            vec![Value::String(peer), json!("secret words"), account]
 +        );
++        assert_eq!(seen[1].hello["secret"], "s1");
++        assert_eq!(seen[2].hello["secret"], "s2", "later hellos carry the issued secret");
 +
 +        let refused = FakeSigner::start(|_, _| declined());
-+        let local = LocalSigner {
-+            endpoint: refused.endpoint(None),
-+            account: keys.public_key(),
-+        };
++        let local = LocalSigner::new(refused.endpoint(None), keys.public_key());
 +        assert!(matches!(
 +            local.sign_event(unsigned.as_json()),
 +            Err(MarmotKitError::ExternalSignerRejected)
 +        ));
++    }
++
++    #[test]
++    fn signer_errors_map_to_what_the_host_should_do() {
++        let _serial = serial();
++        let keys = Keys::generate();
++        let signer = FakeSigner::start(|_, params| {
++            let code: i64 = params[1].as_str().unwrap().parse().unwrap();
++            let mut reply = json!({ "result": null, "error": { "code": code, "message": "no" } });
++            // A line the signer couldn't parse can't name its request.
++            if code == 1 {
++                reply["id"] = Value::Null;
++            }
++            reply
++        });
++        let local = LocalSigner::new(signer.endpoint(None), keys.public_key());
++        let peer = Keys::generate().public_key().to_hex();
++        let error = |code: &str| local.nip44_encrypt(peer.clone(), code.into()).unwrap_err();
++        for code in ["1", "3"] {
++            assert!(matches!(error(code), MarmotKitError::Runtime { .. }), "{code}");
++        }
++        // 4 (logged out), 10 (locked) and codes NIP-5F doesn't define.
++        for code in ["4", "10", "42"] {
++            assert!(
++                matches!(error(code), MarmotKitError::ExternalSignerUnavailable { .. }),
++                "{code}"
++            );
++        }
++        assert!(matches!(error("5"), MarmotKitError::ExternalSignerRejected));
++    }
++
++    #[test]
++    fn disconnect_names_the_account_and_sends_the_secret() {
++        let _serial = serial();
++        let keys = Keys::generate();
++        let signer = FakeSigner::start(|method, _| match method {
++            "disconnect" => json!({ "result": true, "error": null }),
++            _ => declined(),
++        });
++        disconnect(&signer.endpoint(Some("s1")), &keys.public_key()).unwrap();
++        let seen = signer.seen();
++        assert_eq!(seen[0].method, "disconnect");
++        assert_eq!(seen[0].params, vec![json!(keys.public_key().to_hex())]);
++        assert_eq!(seen[0].hello["secret"], "s1");
 +    }
 +}

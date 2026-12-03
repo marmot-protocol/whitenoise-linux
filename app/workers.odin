@@ -2592,10 +2592,15 @@ auth_connect :: proc(job: ^Auth_Job) {
 	job.hex = strings.clone(string(user)); marmot.string_free(user)
 }
 
-// The signer may prompt for the account, then again for what login signs.
+// The signer asks which account to give White Noise, then may prompt again
+// for what login signs. The hello carries the secret this signer issued
+// for an earlier account, so it knows White Noise.
 @(private = "file")
 auth_local :: proc(job: ^Auth_Job) {
-	config := local_signer_config(job.local_path, "")
+	known := local_signer_secret(job.local_path)
+	defer {mem.zero_slice(transmute([]u8)known); delete(known)}
+	config := local_signer_config(job.local_path, known)
+	defer local_signer_config_wipe(&config)
 	identity: ^marmot.Local_Signer_Identity
 	status := marmot.local_signer_public_key(&config, &identity)
 	if status != .OK {job.err = local_signer_error(status, job.local_name); return}
@@ -2605,9 +2610,11 @@ auth_local :: proc(job: ^Auth_Job) {
 	// user backed out creates nothing either.
 	if sync.atomic_load(&job.cancelled) {return}
 	sync.atomic_store(&job.local_step, Local_Step.Login)
-	secret := identity.secret != nil ? string(identity.secret) : ""
-	config = local_signer_config(job.local_path, secret)
-	defer local_signer_config_wipe(&config)
+	issued := identity.secret != nil ? string(identity.secret) : ""
+	if issued != "" {
+		local_signer_config_wipe(&config)
+		config = local_signer_config(job.local_path, issued)
+	}
 	summary: ^marmot.Account_Summary
 	status = marmot.local_signer_login(
 		job.client,
@@ -2628,7 +2635,7 @@ auth_local :: proc(job: ^Auth_Job) {
 	}
 	marmot.account_summary_free(summary)
 	sync.atomic_store(&job.local_step, Local_Step.Done)
-	job.local_saved = local_signer_save(job.hex, job.local_path, job.local_name, secret)
+	job.local_saved = local_signer_save(job.hex, job.local_path, job.local_name, issued)
 }
 
 start_auth :: proc(

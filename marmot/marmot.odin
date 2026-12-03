@@ -1943,6 +1943,9 @@ foreign lib {
 	local_signer_login :: proc(client: ^Client, config: ^Local_Signer_Config, public_key: cstring, default_relays: [^]cstring, default_len: uint, bootstrap_relays: [^]cstring, bootstrap_len: uint, inbox_relays: [^]cstring, inbox_len: uint, out: ^^Account_Summary) -> Status ---
 	// Attaches the signer after a restart, without contacting it.
 	local_signer_register :: proc(client: ^Client, config: ^Local_Signer_Config, public_key: cstring) -> Status ---
+	// Logs this client out of an account at the signer. Never prompts;
+	// gives up after 2 s.
+	local_signer_disconnect :: proc(config: ^Local_Signer_Config, public_key: cstring) -> Status ---
 	// Ends every local signer request in flight in this process.
 	local_signer_cancel_all :: proc() ---
 

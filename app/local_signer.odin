@@ -12,19 +12,21 @@ import marmot "../marmot"
 import "nendo"
 import rl "sdlrl"
 
-// Sign in as the account a signer daemon on this computer holds (Din's
-// nostrd, Amber Desktop), over its NIP-5F socket. The key never reaches
-// White Noise; the signer asks its user before it signs for us.
+// Sign in as the account a signer daemon on this computer holds (nostrd,
+// Amber Desktop), over its NIP-5F socket. The key never reaches White
+// Noise; the signer asks its user before it signs for us.
 //
-//   login menu ─► probe every 5 s ─► "Use your Din account"
-//   click ─► worker: get the account (the signer prompts)
+//   login menu ─► probe every 5 s ─► "Use your Amber account"
+//   click ─► worker: log in at the signer (it asks which account)
 //            worker: login (signs relay lists and a key package) ─► land
 //   boot ─► register each saved account (no signer contact)
+//   account leaves ─► disconnect, so the signer forgets the login
 //
-// Inside Din, DIN_NOSTRD_SOCKET names nostrd's socket. Elsewhere the
-// socket is where NIP-5F signers listen. The vault keeps
-// local-signer:<hex> = {"path","name","secret"} for each account, so boot
-// can attach the signer again; secret is what Amber issues at approval.
+// The socket is NOSTR_SIGNER_SOCKET, else ~/.local/share/nostr/signer.sock.
+// The vault keeps local-signer:<hex> = {"path","name"} for each account, so
+// boot can attach the signer again, and local-signer-secret:<path>, the
+// secret a signer such as Amber issued White Noise. One secret covers every
+// account White Noise logs in to at that signer.
 
 @(private = "file")
 LOCAL_SIGNER_CLIENT :: "White Noise"
@@ -43,7 +45,7 @@ local_step :: proc(job: ^Auth_Job) -> Local_Step {
 
 @(private = "file")
 Local_Signer_Record :: struct {
-	path, name, secret: string,
+	path, name: string,
 }
 
 // Accounts whose signer is attached this run. name is the signer's
@@ -56,7 +58,7 @@ Local_Signer_Account :: struct {
 local_signer_accounts: [dynamic]Local_Signer_Account
 
 // The last probe, owned by the UI thread: whether a signer answers at
-// local_signer_path, and its display name ("Din" inside Din).
+// local_signer_path, and its display name.
 @(private)
 local_signer_found: bool
 @(private)
@@ -67,7 +69,7 @@ local_signer_name: string
 @(private = "file")
 Probe :: struct {
 	path, name: string,
-	din, found: bool,
+	found:      bool,
 }
 @(private = "file")
 probe_thread: ^thread.Thread
@@ -81,21 +83,35 @@ local_signer_key :: proc(account: string) -> string {
 	return fmt.tprintf("local-signer:%s", account)
 }
 
-// Where a local signer listens, and whether Din named it.
 @(private = "file")
-local_signer_socket :: proc() -> (path: string, din: bool) {
+local_signer_secret_key :: proc(path: string) -> string {
+	return fmt.tprintf("local-signer-secret:%s", path)
+}
+
+// The secret the signer at path issued White Noise, "" when it issued none.
+// The caller erases and frees it.
+@(private)
+local_signer_secret :: proc(path: string) -> string {
+	secret, _ := vault_get(local_signer_secret_key(path))
+	return secret
+}
+
+// Where a local signer listens.
+@(private = "file")
+local_signer_socket :: proc() -> string {
 	when ODIN_OS == .Windows {
-		return "", false
+		return ""
 	} else {
-		if din_socket := os.get_env("DIN_NOSTRD_SOCKET", context.temp_allocator);
-		   din_socket != "" {return strings.clone(din_socket), true}
+		if socket := os.get_env("NOSTR_SIGNER_SOCKET", context.temp_allocator); socket != "" {
+			return strings.clone(socket)
+		}
 		home := os.get_env("HOME", context.temp_allocator)
-		if home == "" {return "", false}
-		return strings.concatenate({home, "/.local/share/nostr/signer.sock"}), false
+		if home == "" {return ""}
+		return strings.concatenate({home, "/.local/share/nostr/signer.sock"})
 	}
 }
 
-// The signer's name in copy: "Din", "Amber", or "your signer".
+// The signer's name in copy: "nostrd", "Amber", or "your signer".
 @(private)
 local_signer_label :: proc(name: string) -> string {
 	return name != "" ? name : tr("your signer")
@@ -117,7 +133,7 @@ probe_worker :: proc(t: ^thread.Thread) {
 	if marmot.local_signer_probe(strings.clone_to_cstring(job.path, context.temp_allocator), &name) !=
 	   .OK {return}
 	job.found = true
-	job.name = strings.clone(job.din ? "Din" : string(name))
+	job.name = strings.clone(string(name))
 	marmot.string_free(name)
 }
 
@@ -139,11 +155,10 @@ local_signer_tick :: proc(ui: ^Ui_State) {
 	now := rl.GetTime()
 	if probe_at != 0 && now - probe_at < 5 {return}
 	probe_at = now
-	path, din := local_signer_socket()
+	path := local_signer_socket()
 	if path == "" {return}
 	probe_job = {
 		path = path,
-		din  = din,
 	}
 	probe_thread = thread.create(probe_worker)
 	probe_thread.data = &probe_job
@@ -185,14 +200,15 @@ local_signer_config_wipe :: proc(config: ^marmot.Local_Signer_Config) {
 local_signer_restore :: proc(client: ^marmot.Client, account: string) -> bool {
 	text, found := vault_get(local_signer_key(account))
 	if !found {return false}
-	defer {mem.zero_slice(transmute([]u8)text); delete(text)}
+	defer delete(text)
 	record: Local_Signer_Record
-	defer {mem.zero_slice(transmute([]u8)record.secret)
-		delete(record.path); delete(record.name); delete(record.secret)}
+	defer {delete(record.path); delete(record.name)}
 	// A record that doesn't parse leaves the account unattached; its status
 	// line then says the signer is unavailable.
 	if json.unmarshal(transmute([]u8)text, &record) != nil {return true}
-	config := local_signer_config(record.path, record.secret)
+	secret := local_signer_secret(record.path)
+	defer {mem.zero_slice(transmute([]u8)secret); delete(secret)}
+	config := local_signer_config(record.path, secret)
 	defer local_signer_config_wipe(&config)
 	if marmot.local_signer_register(
 		   client,
@@ -207,22 +223,40 @@ local_signer_restore :: proc(client: ^marmot.Client, account: string) -> bool {
 	return true
 }
 
-// Sign-in worker, after login: what boot needs to attach the signer again.
+// Sign-in worker, after login: what boot needs to attach the signer again,
+// and the secret the signer just issued, if it did.
 @(private)
-local_signer_save :: proc(account, path, name, secret: string) -> bool {
+local_signer_save :: proc(account, path, name, issued: string) -> bool {
 	text, err := json.marshal(
-		Local_Signer_Record{path = path, name = name, secret = secret},
+		Local_Signer_Record{path = path, name = name},
 		allocator = context.temp_allocator,
 	)
 	if err != nil {return false}
-	defer mem.zero_slice(text)
+	if issued != "" && vault_set(local_signer_secret_key(path), issued) != .None {return false}
 	return vault_set(local_signer_key(account), string(text)) == .None
 }
 
-// Account worker, once the account left this device.
+// Account worker, once the account left this device: log White Noise out
+// of it at the signer, then drop the record. The secret stays for the
+// signer's other accounts.
 @(private)
 local_signer_remove :: proc(account: string) -> bool {
-	return vault_remove(local_signer_key(account)) == .None
+	key := local_signer_key(account)
+	text, found := vault_get(key)
+	if !found {return true}
+	defer delete(text)
+	record: Local_Signer_Record
+	defer {delete(record.path); delete(record.name)}
+	if json.unmarshal(transmute([]u8)text, &record) == nil {
+		secret := local_signer_secret(record.path)
+		defer {mem.zero_slice(transmute([]u8)secret); delete(secret)}
+		config := local_signer_config(record.path, secret)
+		defer local_signer_config_wipe(&config)
+		// Never prompts and gives up after 2 s. A signer that is down keeps
+		// the login until its user removes it there.
+		marmot.local_signer_disconnect(&config, strings.clone_to_cstring(account, context.temp_allocator))
+	}
+	return vault_remove(key) == .None
 }
 
 // UI thread: a sign-in landed, or the account left this device.
