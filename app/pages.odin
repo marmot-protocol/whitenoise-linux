@@ -1733,7 +1733,8 @@ boot_marmot :: proc(home: string, ui: ^Ui_State) -> ^marmot.Client {
 
 	// Open on the account chosen last. A remote-signer account can't act
 	// until its signer attaches, so boot lands on a local account and
-	// nip46_tick switches over once the attach completes.
+	// nip46_tick switches over once the attach completes. A local signer
+	// attached during boot, so its account opens directly.
 	boot_active := ""
 	accounts: ^marmot.Account_Summary_List
 	if marmot.list_accounts(client, &accounts) == .OK {
@@ -1743,7 +1744,8 @@ boot_marmot :: proc(home: string, ui: ^Ui_State) -> ^marmot.Client {
 			}
 			hex := string(row.account_id_hex)
 			last := hex == ui.prefs.last_account
-			local := row.local_signing && !row.external_signing
+			local :=
+				(row.local_signing && !row.external_signing) || local_signer_find(hex) != nil
 			if last && !local {
 				if item := nip46_find(hex); item != nil {
 					item.switch_requested = true

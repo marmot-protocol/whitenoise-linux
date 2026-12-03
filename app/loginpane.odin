@@ -252,6 +252,12 @@ login_caption :: proc(label: string) {
 	nendo.text(label, {font = FONT_BODY, size = 13, color = TEXT_DIM, align = .Center})
 }
 
+@(private = "file")
+login_error_line :: proc(ui: ^Ui_State) {
+	nendo.text(nip46_detail(ui.login_error), {font = FONT_BODY, size = 14, color = DANGER})
+	if !login_input_error {micro_button("LoginErrorCopy", tr("Copy error"))}
+}
+
 login_pane :: proc(ui: ^Ui_State) {
 	viewport := rl.Vector2{f32(rl.GetScreenWidth()), f32(rl.GetScreenHeight())}
 	starter := auth_job != nil && auth_job.method == .Create
@@ -363,6 +369,8 @@ login_pane :: proc(ui: ^Ui_State) {
 				login_big_button("LoginAllow", tr("Allow and connect"), true)
 				login_big_button("LoginCancel", tr("Cancel connection"), false)
 			}
+		} else if auth_job != nil && auth_job.method == .Local {
+			login_local_progress(auth_job)
 		} else if auth_job != nil {
 			// The round trip runs on the sign-in worker; this is the only
 			// thing the card offers until drain_auth picks it up.
@@ -460,6 +468,7 @@ login_pane :: proc(ui: ^Ui_State) {
 						{font = FONT_TITLE, size = 18, color = TEXT},
 					)
 				}
+				login_local_option()
 				if nendo.box(nendo.id("LoginNewAccount"))(
 				{
 					width = nendo.grow(max = 560),
@@ -478,6 +487,9 @@ login_pane :: proc(ui: ^Ui_State) {
 				login_big_button("LoginExisting", tr("Use an existing account"), false)
 				if ui.add_account_open {login_button("LoginBack", tr("Back"))}
 			}
+			// Under the buttons, not below the extras, so a failed sign-in
+			// from the menu shows without scrolling.
+			if menu && len(ui.login_error) > 0 {login_error_line(ui)}
 			if nendo.box(nendo.id("LoginExtras"))(
 			{
 				width = nendo.grow(max = 560),
@@ -589,9 +601,9 @@ login_pane :: proc(ui: ^Ui_State) {
 		}
 
 		if len(ui.login_error) > 0 &&
+		   !menu &&
 		   (auth_job != nil || ui.login_method not_in LOGIN_FIELD_METHODS) {
-			nendo.text(nip46_detail(ui.login_error), {font = FONT_BODY, size = 14, color = DANGER})
-			if !login_input_error {micro_button("LoginErrorCopy", tr("Copy error"))}
+			login_error_line(ui)
 		}
 		// Floats to the root; the settings page hosts the same modal.
 		if open_now(nendo.id("BackupModal"), ui.backup_mode != .None) {

@@ -234,6 +234,17 @@ Choosing one runs `marmot_sign_in_account` on the account worker, so no nsec
 is needed. Remote-signer accounts are left out of that list. Their sign-out
 copy says to connect the signer again.
 
+A signer daemon on the same computer can sign for an account
+(`app/local_signer.odin`, `patches/mdk-local-signer.patch`). It is Din's
+nostrd at `$DIN_NOSTRD_SOCKET`, or any NIP-5F signer such as Amber Desktop at
+`~/.local/share/nostr/signer.sock`. While the login menu shows, a probe
+checks the socket every 5 s and offers "Use your Din account". The signer
+asks its user to allow White Noise, then login signs through it; the key
+never reaches the app. The vault keeps `local-signer:<hex>` (socket, name,
+and the secret Amber issues), and boot attaches the signer again without
+contacting it. Back and session stop call `marmot_local_signer_cancel_all`,
+so an open prompt never holds up either.
+
 A finished file save, export or backup toast offers "Show in folder", which
 opens the folder through `open_external`. The toast stays up longer and
 remains while the pointer is on it. OpenBSD and Android skip the button.
