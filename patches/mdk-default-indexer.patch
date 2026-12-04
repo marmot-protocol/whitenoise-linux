@@ -1,4 +1,5 @@
 diff --git a/crates/marmot-app/src/deployment.rs b/crates/marmot-app/src/deployment.rs
+index 64a3e4dc..a6d94f71 100644
 --- a/crates/marmot-app/src/deployment.rs
 +++ b/crates/marmot-app/src/deployment.rs
 @@ -66,7 +66,7 @@ mod white_noise {

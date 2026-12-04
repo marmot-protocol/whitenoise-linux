@@ -1,8 +1,8 @@
 diff --git a/crates/storage-sqlite/src/app/timeline/tests.rs b/crates/storage-sqlite/src/app/timeline/tests.rs
-index bbba209c..db1fcc45 100644
+index 6cef02f4..31c795f5 100644
 --- a/crates/storage-sqlite/src/app/timeline/tests.rs
 +++ b/crates/storage-sqlite/src/app/timeline/tests.rs
-@@ -199,6 +199,44 @@ fn poll(id: &str, sender: &str, at: u64) -> StoredAppEvent {
+@@ -265,6 +265,44 @@ fn poll(id: &str, sender: &str, at: u64) -> StoredAppEvent {
      }
  }
  
