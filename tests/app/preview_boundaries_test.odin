@@ -3,8 +3,18 @@ package main
 import "base:runtime"
 import "core:fmt"
 import "core:testing"
+import "core:thread"
+import "core:time"
 import "nendo"
 import rl "sdlrl"
+
+@(private = "file")
+shows :: proc(commands: []nendo.Render_Command, text: string) -> bool {
+	for command in commands {
+		if command.kind == .Text && command.text.text == text {return true}
+	}
+	return false
+}
 
 @(test)
 preview_boundaries :: proc(t: ^testing.T) {
@@ -66,10 +76,16 @@ preview_boundaries :: proc(t: ^testing.T) {
 					kind == .Slides ? (next ? "PvSlideNext" : "PvSlidePrev") : (next ? "PvPdfNext" : "PvPdfPrev")
 				box := nendo.element(nendo.id(id)).rect
 				nendo.set_pointer({box.x + box.width / 2, box.y + box.height / 2}, .Up)
-				pdf_flip_hover = nil
 				commands = build_layout(&ui, 0)
 				if kind == .Pdf {
-					testing.expect_value(t, pdf_flip_hover != nil, next ? page < 2 : page > 0)
+					// A flip renders the page on a worker while the modal says so.
+					forced_release = true
+					handle_preview(&ui, nil)
+					forced_release = false
+					commands = build_layout(&ui, 0)
+					testing.expect_value(t, shows(commands, "Loading…"), next ? page < 2 : page > 0)
+					for shows(build_layout(&ui, 0), "Loading…") {time.sleep(time.Millisecond)}
+					preview.pdf_failed = false // the fixture has no source to render
 				} else {
 					preview.slide = page
 					forced_release = true
@@ -90,4 +106,6 @@ preview_boundaries :: proc(t: ^testing.T) {
 	// The stack-owned PDF must not be freed by preview_close.
 	preview.pdf = nil
 	preview.kind = .Slides
+	for worker in send_threads {thread.join(worker); thread.destroy(worker)}
+	clear(&send_threads)
 }

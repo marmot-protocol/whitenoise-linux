@@ -13,27 +13,31 @@ import "core:time"
 import rl "sdlrl"
 import stbi "vendor:stb/image"
 
-// preview_show decodes models on a worker; wait for it and reap the
-// thread, as the frame loop's poll and drain_sends would. send_threads
-// is swapped out under test_home_lock (taken after nendo_test_mutex,
-// as elsewhere) so other tests' workers are left alone.
-@(private = "file")
+// preview_show decodes on a worker; wait for it and reap the thread, as
+// the frame loop's poll and drain_sends would. send_threads is swapped
+// out under test_home_lock (taken after nendo_test_mutex, as elsewhere)
+// so other tests' workers are left alone.
 preview_show_wait :: proc(name: string, bytes: []u8, archive: ^Arc_View = nil) {
 	sync.lock(&test_home_lock)
 	defer sync.unlock(&test_home_lock)
 	old_threads := send_threads
 	send_threads = {}
 	preview_show(name, bytes, archive)
-	for preview.kind == .Model_Loading {
-		time.sleep(time.Millisecond)
-		preview_model_poll()
-	}
+	preview_load_wait()
 	for worker in send_threads {
 		thread.join(worker)
 		thread.destroy(worker)
 	}
 	delete(send_threads)
 	send_threads = old_threads
+}
+
+// Polls the modal until its decode lands.
+preview_load_wait :: proc() {
+	for preview.kind == .Model_Loading || preview.kind == .Preparing {
+		time.sleep(time.Millisecond)
+		preview_load_poll()
+	}
 }
 
 @(test)

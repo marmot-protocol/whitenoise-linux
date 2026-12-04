@@ -200,12 +200,8 @@ fetch_finish :: proc(ui: ^Ui_State, job: ^Attachment_Fetch) {
 			preview.kind = .Attachment_Failed
 			return
 		}
-		preview_show(job.name, job.bytes)
+		preview_show(job.name, job.bytes, pdf_page = job.pdf_page)
 		job.bytes = nil
-		if job.pdf_page >= 0 && preview.kind == .Pdf {
-			preview.pdf.page = clamp(job.pdf_page, 0, preview.pdf.pages - 1)
-			preview.pdf_fullscreen = true
-		}
 	case .Copy:
 		if !job.ok {
 			toast(ui, fmt.tprintf(tr("Couldn't copy %s. Please try again."), job.name))

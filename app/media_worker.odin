@@ -557,7 +557,7 @@ media_publish :: proc(job: ^Media_Job) {
 	// A sticker's display finish must not replace an ordinary photo's texture.
 	key := job.kind == .Sticker ? fmt.aprintf("sticker:%s", job.key) : strings.clone(job.key)
 	switch job.kind {
-	case .Image, .Sticker, .Emoji, .Font, .Original:
+	case .Image, .Sticker, .Emoji, .Original:
 		if job.kind == .Image && job.view != nil {
 			view := (^Video_View)(job.view)
 			view.tex = rl.CreateStreamTexture(view.w, view.h)
@@ -566,26 +566,21 @@ media_publish :: proc(job: ^Media_Job) {
 		}
 		tex :=
 			job.kind == .Sticker ? sticker_texture_load(job.image) : rl.LoadTextureFromImage(job.image)
-		if job.kind == .Font {
-			view: ^Ttf_View
-			if tex.width > 0 {view = new(Ttf_View); view^ = {tex, tex.width, tex.height}}
-			ttf_views[key] = view
-			delete(([^]u8)(job.image.data)[:job.image.width * job.image.height * 4])
-		} else {
-			view: ^rl.Texture2D
-			if tex.width > 0 {view = new(rl.Texture2D); view^ = tex}
-			switch {
-			case job.reaction && view == nil:
-				remote_emoji_missed[key] = true
-			case job.kind == .Emoji:
-				remote_emoji_tex[key] = view
-			case job.kind == .Original:
-				original_textures[key] = view
-			case:
-				media_textures[key] = view
-			}
-			rl.UnloadImage(job.image)
+		view: ^rl.Texture2D
+		if tex.width > 0 {view = new(rl.Texture2D); view^ = tex}
+		switch {
+		case job.reaction && view == nil:
+			remote_emoji_missed[key] = true
+		case job.kind == .Emoji:
+			remote_emoji_tex[key] = view
+		case job.kind == .Original:
+			original_textures[key] = view
+		case:
+			media_textures[key] = view
 		}
+		rl.UnloadImage(job.image)
+	case .Font:
+		ttf_views[key] = ttf_view_from_image(job.image)
 	case .Mesh:
 		stl_views[key] = (^Stl_View)(job.view)
 	case .Gcode:

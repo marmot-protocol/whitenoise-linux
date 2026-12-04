@@ -20,6 +20,7 @@ Preview_Kind :: enum {
 	Mesh,
 	Gcode,
 	Model_Loading,
+	Preparing, // decoding the bytes it holds on a worker (preview_load)
 	Attachment_Loading,
 	Downloading, // fetching an attachment's bytes for preview_show
 	Attachment_Failed,
@@ -191,11 +192,15 @@ preview_attachment_poll :: proc() {
 	}
 }
 
+// A page the modal renders off the UI thread at the size it shows. The
+// worker reads the source in place; when the modal closes on an owned PDF
+// mid-render, the job takes `data` and frees it with the raster.
 @(private = "file")
 Pdf_Preview_Load :: struct {
 	mutex:         sync.Mutex,
 	view:          Pdf_View,
 	allocator:     mem.Allocator,
+	data:          []u8, // the source, once the modal handed it over
 	done, dropped: bool,
 }
 
@@ -213,6 +218,7 @@ preview_pdf_worker :: proc(job: ^Pdf_Preview_Load) {
 	sync.unlock(&job.mutex)
 	if dropped {
 		pdf_raster_free(&job.view)
+		delete(job.data)
 		free(job)
 	}
 	frame_wake()
@@ -249,7 +255,7 @@ preview_pdf_poll :: proc() {
 		preview.pdf_failed = true
 		return
 	}
-	view.data = nil // the cache owns the source
+	view.data = nil // preview.pdf owns the source
 	view.tex = rl.LoadTextureFromImage(
 		{data = raw_data(view.pix), width = view.w, height = view.h},
 	)
@@ -257,12 +263,18 @@ preview_pdf_poll :: proc() {
 	preview.pdf_raster = view
 }
 
+// owned: preview.pdf's source is the modal's to free, so a render still
+// running takes it instead.
 @(private = "file")
-preview_pdf_close :: proc() {
+preview_pdf_close :: proc(owned: bool) {
 	if job := pdf_preview_load; job != nil {
 		sync.lock(&job.mutex)
 		job.dropped = true
 		done := job.done
+		if !done && owned {
+			job.data = preview.pdf.data
+			preview.pdf.data = nil
+		}
 		sync.unlock(&job.mutex)
 		if done {
 			pdf_raster_free(&job.view)
@@ -273,46 +285,87 @@ preview_pdf_close :: proc() {
 	pdf_raster_free(&preview.pdf_raster)
 }
 
-// A model the modal is decoding off the UI thread: parse, stand-in and
-// face normals take ~230 ms for a 1.2M-triangle STL. The worker owns
-// `bytes` (preview.bytes, shared while the modal waits) and `view`
-// until done; a load the modal stopped waiting for frees itself.
+// A preview the modal decodes off the UI thread: a model's parse and
+// normals (~230 ms for a 1.2M-triangle STL), a PDF's first page from the
+// helper, an image, G-code, a font specimen, highlighted code or
+// Markdown. The worker reads `bytes` (preview.bytes, shared while the
+// modal waits) and owns its result until done; a load the modal stopped
+// waiting for frees itself and the bytes. Textures are made on the UI
+// thread when it lands (preview_load_poll).
 @(private = "file")
-Model_Load :: struct {
+Preview_Load :: struct {
 	mutex:     sync.Mutex,
+	kind:      Preview_Kind, // what the modal shows when the load lands
 	lower:     string, // owned
 	bytes:     []u8,
-	archive:   ^Arc_View, // texture source, read on the UI thread once done
-	// The opener's allocator: whoever finishes with the view frees it.
+	archive:   ^Arc_View, // model texture source, read on the UI thread once done
+	ink:       rl.Color, // font specimen color, read from the theme on the UI thread
+	pdf_page:  int, // a PDF page to open fullscreen; -1 for none
+	// The opener's allocator: whoever finishes with the result frees it.
 	// In app builds this is reload_allocator(); tests pass their own.
 	allocator: mem.Allocator,
-	view:      ^Stl_View,
+	view:      rawptr, // Mesh, Gcode, Text, Code, Pdf
+	image:     rl.Image, // Image, Font
 	done:      bool,
 	dropped:   bool,
 }
 
 @(private = "file")
-model_load: ^Model_Load
+preview_load: ^Preview_Load
 
 @(private = "file")
-model_load_worker :: proc(job: ^Model_Load) {
+preview_load_worker :: proc(job: ^Preview_Load) {
 	context.allocator = job.allocator
 	defer free_all(context.temp_allocator)
-	view := model_view_make(job.lower, job.bytes)
+	view: rawptr
+	image: rl.Image
+	#partial switch job.kind {
+	case .Mesh:
+		view = model_view_make(job.lower, job.bytes)
+	case .Gcode:
+		if segs, ok := parse_gcode(job.bytes); ok {view = gcode_view_make(segs)}
+	case .Text:
+		view = txt_view_make(string(job.bytes))
+	case .Code:
+		view = code_view_make(job.lower, string(job.bytes))
+	case .Pdf:
+		view = pdf_view_make(job.bytes, .Prepare)
+	case .Font:
+		image = rl.FontSpecimen(job.bytes, SPECIMEN_LINES, SPECIMEN_SIZES, job.ink, 640)
+	case .Image:
+		// stbi sniffs the actual format; the ext hint is unused.
+		image = rl.LoadImageFromMemory(".png", raw_data(job.bytes), i32(len(job.bytes)))
+	}
 	sync.lock(&job.mutex)
-	job.view, job.done = view, true
+	job.view, job.image, job.done = view, image, true
 	dropped := job.dropped
 	sync.unlock(&job.mutex)
 	if dropped {
-		model_load_free(job)
+		preview_load_free(job)
 	}
 	frame_wake()
 }
 
 @(private = "file")
-model_load_free :: proc(job: ^Model_Load) {
+preview_load_free :: proc(job: ^Preview_Load) {
 	if job.view != nil {
-		stl_view_free(job.view)
+		#partial switch job.kind {
+		case .Mesh:
+			stl_view_free((^Stl_View)(job.view))
+		case .Gcode:
+			gcode_view_free((^Gcode_View)(job.view))
+		case .Text:
+			txt_view_free((^Txt_View)(job.view))
+		case .Code:
+			code_view_free((^Code_View)(job.view))
+		case .Pdf:
+			pdf_view_free((^Pdf_View)(job.view))
+		}
+	}
+	if job.kind == .Font {
+		delete(([^]u8)(job.image.data)[:job.image.width * job.image.height * 4])
+	} else {
+		rl.UnloadImage(job.image)
 	}
 	delete(job.bytes)
 	delete(job.lower)
@@ -322,23 +375,24 @@ model_load_free :: proc(job: ^Model_Load) {
 // Stop waiting for the load: free it now if it finished, or let the
 // worker free it when it does. The job takes preview.bytes with it.
 @(private = "file")
-model_load_drop :: proc() {
-	job := model_load
-	model_load = nil
+preview_load_drop :: proc() {
+	job := preview_load
+	preview_load = nil
 	sync.lock(&job.mutex)
 	done := job.done
 	job.dropped = true
 	sync.unlock(&job.mutex)
 	if done {
-		model_load_free(job)
+		preview_load_free(job)
 	}
 }
 
-// Move a finished load into the modal. Texture images come from the
-// archive here, on the UI thread that owns it.
+// Move a finished load into the modal. Textures are made here, and a
+// model's texture images come from the archive, on the UI thread that
+// owns both.
 @(private)
-preview_model_poll :: proc() {
-	job := model_load
+preview_load_poll :: proc() {
+	job := preview_load
 	if job == nil {
 		return
 	}
@@ -349,15 +403,41 @@ preview_model_poll :: proc() {
 		return
 	}
 
-	model_load = nil
+	preview_load = nil
+	defer {delete(job.lower); free(job)}
 	preview.kind = .Unsupported
-	if job.view != nil {
-		fbx_load_textures(&job.view.insp, job.archive, preview.name)
-		preview.mesh = job.view
-		preview.kind = .Mesh
+	if job.view == nil && job.image.data == nil {return}
+	#partial switch job.kind {
+	case .Mesh:
+		view := (^Stl_View)(job.view)
+		fbx_load_textures(&view.insp, job.archive, preview.name)
+		preview.mesh = view
+	case .Gcode:
+		preview.gc = (^Gcode_View)(job.view)
+	case .Text:
+		preview.txt = (^Txt_View)(job.view)
+	case .Code:
+		preview.code = (^Code_View)(job.view)
+	case .Pdf:
+		view := (^Pdf_View)(job.view)
+		if view.failed {
+			pdf_view_free(view)
+			return
+		}
+		view.tex = rl.LoadTextureFromImage({data = raw_data(view.pix), width = view.w, height = view.h})
+		preview.pdf = view
+		if job.pdf_page >= 0 {
+			view.page = clamp(job.pdf_page, 0, view.pages - 1)
+			preview.pdf_fullscreen = true
+		}
+	case .Font:
+		preview.font = ttf_view_from_image(job.image)
+		if preview.font == nil {return}
+	case .Image:
+		preview.tex = rl.LoadTextureFromImage(job.image)
+		rl.UnloadImage(job.image)
 	}
-	delete(job.lower)
-	free(job)
+	preview.kind = job.kind
 }
 
 @(private)
@@ -398,8 +478,10 @@ preview_message :: proc(text: string, blocks: []Md_Block_Ui = nil) {
 }
 
 // Dispatch by extension, mirroring the timeline branches. bytes
-// ownership transfers here.
-preview_show :: proc(name: string, bytes: []u8, archive: ^Arc_View = nil) {
+// ownership transfers here. Everything but video decodes on a worker
+// while the modal shows it loading; pdf_page >= 0 opens that page
+// fullscreen once the PDF lands.
+preview_show :: proc(name: string, bytes: []u8, archive: ^Arc_View = nil, pdf_page := -1) {
 	preview_close()
 	lower := strings.to_lower(name, context.temp_allocator)
 	has :: strings.has_suffix
@@ -409,60 +491,48 @@ preview_show :: proc(name: string, bytes: []u8, archive: ^Arc_View = nil) {
 		name  = strings.clone(name),
 		bytes = bytes,
 	}
+	preview_shown = true
+	kind: Preview_Kind
 	switch {
 	case has(lower, ".gif"):
 		preview.vid = video_view_make(clone_bytes(bytes), .Loop)
 		preview.kind = .Video
+		return
 	case is_video_name(lower):
 		preview.vid = video_view_make(clone_bytes(bytes), .Clip)
 		preview.kind = .Video
+		return
 	case is_model_name(lower):
-		model_load = new(Model_Load)
-		model_load^ = {
-			lower     = strings.clone(lower),
-			bytes     = bytes,
-			archive   = archive,
-			allocator = context.allocator,
-		}
-		append(
-			&send_threads,
-			thread.create_and_start_with_poly_data(model_load, model_load_worker),
-		)
-		preview.kind = .Model_Loading
+		kind = .Mesh
 	case has(lower, ".gcode") || has(lower, ".gco"):
-		if segs, ok := parse_gcode(bytes); ok {
-			preview.gc = gcode_view_make(segs)
-			preview.kind = .Gcode
-		}
+		kind = .Gcode
 	case has(lower, ".md") || has(lower, ".markdown"):
-		preview.txt = txt_view_make(string(bytes))
-		preview.kind = .Text
+		kind = .Text
 	case is_code_name(lower):
-		preview.code = code_view_make(lower, string(bytes))
-		preview.kind = .Code
+		kind = .Code
 	case has(lower, ".ttf") || has(lower, ".otf"):
-		if font := ttf_view_make(bytes); font != nil {
-			preview.font = font
-			preview.kind = .Font
-		}
+		kind = .Font
 	case has(lower, ".pdf"):
-		pdf := pdf_view_make(bytes)
-		if pdf.failed {
-			pdf_view_free(pdf)
-		} else {
-			preview.pdf = pdf
-			preview.kind = .Pdf
-		}
+		kind = .Pdf
 	case:
-		image := rl.LoadImageFromMemory(".png", raw_data(bytes), i32(len(bytes)))
-		if image.data != nil {
-			// stbi sniffs the actual format; the ext hint is unused.
-			preview.tex = rl.LoadTextureFromImage(image)
-			rl.UnloadImage(image)
-			preview.kind = .Image
-		}
+		kind = .Image
 	}
-	preview_shown = true
+	preview_load = new(Preview_Load)
+	preview_load^ = {
+		kind      = kind,
+		lower     = strings.clone(lower),
+		bytes     = bytes,
+		archive   = archive,
+		ink       = nendo_color(TEXT),
+		pdf_page  = pdf_page,
+		allocator = context.allocator,
+	}
+	append(
+		&send_threads,
+		thread.create_and_start_with_poly_data(preview_load, preview_load_worker),
+	)
+	// A model keeps the inspector-sized plate it will open into.
+	preview.kind = kind == .Mesh ? .Model_Loading : .Preparing
 }
 
 @(private = "file")
@@ -908,6 +978,7 @@ preview_close :: proc() {
 			video_view_free(preview.vid)
 		}
 	}
+	if preview.pdf != nil {preview_pdf_close(owned = preview.attachment.msg_id == "")}
 	if preview.attachment.msg_id == "" {
 		if preview.mesh != nil {stl_view_free(preview.mesh)}
 		if preview.gc != nil {gcode_view_free(preview.gc)}
@@ -915,8 +986,6 @@ preview_close :: proc() {
 		if preview.txt != nil {txt_view_free(preview.txt)}
 		if preview.code != nil {code_view_free(preview.code)}
 		if preview.font != nil {ttf_view_free(preview.font)}
-	} else if preview.pdf != nil {
-		preview_pdf_close()
 	}
 	rl.UnloadTexture(preview.tex)
 	for s in preview.slides {
@@ -932,8 +1001,8 @@ preview_close :: proc() {
 	}
 	clear(&original_textures)
 	blocks_free(preview.message_blocks)
-	if model_load != nil {
-		model_load_drop()
+	if preview_load != nil {
+		preview_load_drop()
 	} else if !preview.vid_shared {
 		delete(preview.bytes)
 	}
@@ -1352,19 +1421,14 @@ preview_modal :: proc(ui: ^Ui_State) {
 
 			case .Pdf:
 				view := preview.pdf
-				shared := preview.attachment.msg_id != ""
 				dpi := rl.GetWindowScaleDPI()
 				size :=
 					full ? rl.Vector2{f32(rl.GetScreenWidth()) * dpi.x, f32(rl.GetScreenHeight()) * dpi.y} : rl.Vector2{}
-				if shared {
-					preview_pdf_poll()
-					if preview.pdf_raster.pages > 0 {view = &preview.pdf_raster}
-					if pdf_preview_load == nil && preview.pdf_size != size {
-						preview_pdf_start(view.page, size)
-					}
-				} else if view.max_size != size {
-					view.max_size = size
-					pdf_render_page(view)
+				// Pages and sizes past the first render on a worker.
+				preview_pdf_poll()
+				if preview.pdf_raster.pages > 0 {view = &preview.pdf_raster}
+				if pdf_preview_load == nil && preview.pdf_size != size {
+					preview_pdf_start(view.page, size)
 				}
 				pending := pdf_preview_load != nil
 				if pending {
@@ -1411,10 +1475,6 @@ preview_modal :: proc(ui: ^Ui_State) {
 								align = {x = .Center, y = .Center},
 							},
 							) {
-								if !shared && prev && hovered() {
-									pdf_flip_hover = view
-									pdf_flip_dir = -1
-								}
 								nendo.text(
 									"<",
 									{
@@ -1436,10 +1496,6 @@ preview_modal :: proc(ui: ^Ui_State) {
 								align = {x = .Center, y = .Center},
 							},
 							) {
-								if !shared && next && hovered() {
-									pdf_flip_hover = view
-									pdf_flip_dir = 1
-								}
 								nendo.text(
 									">",
 									{
@@ -1572,6 +1628,13 @@ preview_modal :: proc(ui: ^Ui_State) {
 					}
 				}
 
+			case .Preparing:
+				nendo.text(
+					fmt.tprintf(tr("Preparing %s…"), arc_short_name(preview.name)),
+					{font = FONT_BODY, size = 13, color = TEXT},
+				)
+				busy_bar("PvPrepareBusy")
+
 			case .Downloading:
 				nendo.text(
 					fmt.tprintf(tr("Downloading %s…"), arc_short_name(preview.name)),
@@ -1686,7 +1749,7 @@ handle_preview :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if !preview_shown {
 		return
 	}
-	preview_model_poll()
+	preview_load_poll()
 	if rl.IsKeyPressed(.ESCAPE) {
 		preview_close()
 		return
@@ -1699,7 +1762,7 @@ handle_preview :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		}
 		return
 	}
-	if preview.kind == .Pdf && preview.attachment.msg_id != "" && pdf_preview_load == nil {
+	if preview.kind == .Pdf && pdf_preview_load == nil {
 		view := preview.pdf_raster.pages > 0 ? &preview.pdf_raster : preview.pdf
 		step := clicked("PvPdfPrev") ? -1 : clicked("PvPdfNext") ? 1 : 0
 		next := clamp(view.page + step, 0, view.pages - 1)

@@ -54,6 +54,9 @@ attachment_fetch_lands :: proc(t: ^testing.T) {
 	defer {
 		fetch_stop()
 		preview_close()
+		for worker in send_threads {thread.join(worker); thread.destroy(worker)}
+		delete(send_threads)
+		send_threads = {}
 		delete(ui.toast)
 		delete(ui.client_status)
 		delete(ui.chats)
@@ -107,6 +110,8 @@ attachment_fetch_lands :: proc(t: ^testing.T) {
 	fetch_wait(older)
 	fetch_wait(newer)
 	fetch_drain(&ui)
+	testing.expect_value(t, preview.kind, Preview_Kind.Preparing)
+	preview_load_wait()
 	testing.expect_value(t, preview.kind, Preview_Kind.Text)
 	testing.expect_value(t, preview.name, "new.md")
 

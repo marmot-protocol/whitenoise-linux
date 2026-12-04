@@ -224,7 +224,7 @@ text_attachment_layout :: proc(t: ^testing.T) {
 	for name in ([]string{"audit.jsonl", "audit.JSONL", "records.ndjson", "record.json"}) {
 		testing.expect_value(t, media_kind(name, "application/octet-stream"), Media_Kind.Code)
 		json := "{\"action\":\"reveal_nsec\"}\r\n[1,true,null]\n"
-		preview_show(name, transmute([]u8)strings.clone(json))
+		preview_show_wait(name, transmute([]u8)strings.clone(json))
 		testing.expect_value(t, preview.kind, Preview_Kind.Code)
 		if preview.code == nil {preview_close(); return}
 		testing.expect_value(t, len(preview.code.lines), 2)
