@@ -16,9 +16,10 @@
 #define GEOCLUE "org.freedesktop.GeoClue2"
 #define MANAGER GEOCLUE ".Manager"
 #define CLIENT GEOCLUE ".Client"
-#define GEO_LOCATION GEOCLUE ".Location"
+#define PROPERTIES "org.freedesktop.DBus.Properties"
 #define CLIENT_PATH "/org/freedesktop/GeoClue2/Client/1"
 #define FIX_PATH "/org/freedesktop/GeoClue2/Location/1"
+#define DENIED_FIX_PATH FIX_PATH "0"
 
 typedef enum {
     SUCCESS,
@@ -39,6 +40,9 @@ typedef enum {
     PORTAL_SERVICE_ERROR,
     NO_SESSION_BUS,
     NO_PORTAL,
+    GEOCLUE_START_DENIED,
+    GEOCLUE_READ_DENIED,
+    NO_LOCATION_API,
 } Scenario;
 
 typedef struct {
@@ -81,9 +85,9 @@ static const char xml[] =
     "<method name='Start'/><signal name='LocationUpdated'><arg type='o'/><arg type='o'/></signal>"
     "<property name='DesktopId' type='s' access='write'/>"
     "<property name='RequestedAccuracyLevel' type='u' access='write'/></interface>"
-    "<interface name='" GEO_LOCATION "'>"
-    "<property name='Latitude' type='d' access='read'/>"
-    "<property name='Longitude' type='d' access='read'/></interface>"
+    "<interface name='" PROPERTIES "'>"
+    "<method name='GetAll'><arg type='s' direction='in'/>"
+    "<arg type='a{sv}' direction='out'/></method></interface>"
     "</node>";
 
 static GVariant *empty_dict(void) {
@@ -153,6 +157,7 @@ static guint register_object(Fixture *fixture, const char *path, const char *int
 static void method_call(GDBusConnection *bus, const char *sender, const char *path,
                         const char *interface, const char *method, GVariant *parameters,
                         GDBusMethodInvocation *invocation, gpointer data) {
+    const char *denied = "org.freedesktop.DBus.Error.AccessDenied";
     Fixture *fixture = data;
     if (g_str_equal(interface, MANAGER)) {
         fixture->geoclue_clients++;
@@ -160,11 +165,32 @@ static void method_call(GDBusConnection *bus, const char *sender, const char *pa
         return;
     }
     if (g_str_equal(interface, CLIENT)) {
+        if (fixture->scenario == GEOCLUE_START_DENIED) {
+            g_dbus_method_invocation_return_dbus_error(invocation, denied, "Start denied");
+            return;
+        }
         GError *error = NULL;
         g_dbus_method_invocation_return_value(invocation, NULL);
+        const char *fix = fixture->scenario == GEOCLUE_READ_DENIED ? DENIED_FIX_PATH : FIX_PATH;
         g_dbus_connection_emit_signal(bus, sender, path, CLIENT, "LocationUpdated",
-                                      g_variant_new("(oo)", "/", FIX_PATH), &error);
+                                      g_variant_new("(oo)", "/", fix), &error);
         g_assert_no_error(error);
+        return;
+    }
+    if (g_str_equal(interface, PROPERTIES)) {
+        if (g_str_equal(path, DENIED_FIX_PATH)) {
+            g_dbus_method_invocation_return_dbus_error(invocation, denied, "GetAll denied");
+            GError *error = NULL;
+            g_dbus_connection_emit_signal(bus, sender, CLIENT_PATH, CLIENT, "LocationUpdated",
+                                          g_variant_new("(oo)", path, FIX_PATH), &error);
+            g_assert_no_error(error);
+            return;
+        }
+        GVariantBuilder values;
+        g_variant_builder_init(&values, G_VARIANT_TYPE_VARDICT);
+        g_variant_builder_add(&values, "{sv}", "Latitude", g_variant_new_double(51.5074));
+        g_variant_builder_add(&values, "{sv}", "Longitude", g_variant_new_double(-0.1278));
+        g_dbus_method_invocation_return_value(invocation, g_variant_new("(a{sv})", &values));
         return;
     }
     if (g_str_equal(method, "CreateSession")) {
@@ -275,6 +301,9 @@ static void method_call(GDBusConnection *bus, const char *sender, const char *pa
         case PORTAL_SERVICE_ERROR:
         case NO_SESSION_BUS:
         case NO_PORTAL:
+        case GEOCLUE_START_DENIED:
+        case GEOCLUE_READ_DENIED:
+        case NO_LOCATION_API:
             break;
         }
         return;
@@ -287,18 +316,6 @@ static void method_call(GDBusConnection *bus, const char *sender, const char *pa
         fixture->request_closes += 1;
     }
     g_dbus_method_invocation_return_value(invocation, g_variant_new("()"));
-}
-
-static GVariant *get_location(GDBusConnection *bus, const char *sender, const char *path,
-                              const char *interface, const char *property, GError **error,
-                              gpointer data) {
-    (void)bus;
-    (void)sender;
-    (void)path;
-    (void)interface;
-    (void)error;
-    (void)data;
-    return g_variant_new_double(g_str_equal(property, "Latitude") ? 51.5074 : -0.1278);
 }
 
 static gboolean set_client(GDBusConnection *bus, const char *sender, const char *path,
@@ -316,7 +333,8 @@ static gboolean set_client(GDBusConnection *bus, const char *sender, const char 
 }
 
 static const GDBusInterfaceVTable methods = {
-    .method_call = method_call, .get_property = get_location, .set_property = set_client,
+    .method_call = method_call,
+    .set_property = set_client,
 };
 
 static void communicated(GObject *source, GAsyncResult *result, gpointer data) {
@@ -337,9 +355,9 @@ static gboolean watchdog(gpointer data) {
 static void own_name(GDBusConnection *bus, const char *name) {
     g_autoptr(GError) error = NULL;
     g_autoptr(GVariant) reply = g_dbus_connection_call_sync(
-        bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
-        "RequestName", g_variant_new("(su)", name, 0u), G_VARIANT_TYPE("(u)"),
-        G_DBUS_CALL_FLAGS_NONE, 1000, NULL, &error);
+        bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName",
+        g_variant_new("(su)", name, 0u), G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE, 1000, NULL,
+        &error);
     g_assert_no_error(error);
     guint result;
     g_variant_get(reply, "(u)", &result);
@@ -360,19 +378,23 @@ static void test_portal(gconstpointer data) {
                                                    G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION,
                                                NULL, NULL, &error);
     g_assert_no_error(error);
-    gboolean missing = fixture.scenario == NO_PORTAL;
+    gboolean missing = fixture.scenario == NO_PORTAL || fixture.scenario == GEOCLUE_START_DENIED ||
+                       fixture.scenario == GEOCLUE_READ_DENIED;
+    gboolean missing_api = fixture.scenario == NO_LOCATION_API;
     if (!missing) {
         own_name(fixture.bus, PORTAL_NAME);
-        fixture.location_registration = register_object(&fixture, PORTAL_PATH, LOCATION_IFACE);
+        fixture.location_registration =
+            register_object(&fixture, PORTAL_PATH, missing_api ? REQUEST_IFACE : LOCATION_IFACE);
     }
     own_name(fixture.bus, GEOCLUE);
     guint manager = register_object(&fixture, "/org/freedesktop/GeoClue2/Manager", MANAGER);
     guint client = register_object(&fixture, CLIENT_PATH, CLIENT);
-    guint fix = register_object(&fixture, FIX_PATH, GEO_LOCATION);
+    guint fix = register_object(&fixture, FIX_PATH, PROPERTIES);
+    guint denied_fix = register_object(&fixture, DENIED_FIX_PATH, PROPERTIES);
     g_autoptr(GSubprocessLauncher) launcher =
         g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE);
     g_subprocess_launcher_setenv(launcher, "DBUS_SYSTEM_BUS_ADDRESS",
-                                g_test_dbus_get_bus_address(daemon), TRUE);
+                                 g_test_dbus_get_bus_address(daemon), TRUE);
     if (fixture.scenario == NO_SESSION_BUS) {
         g_subprocess_launcher_setenv(launcher, "DBUS_SESSION_BUS_ADDRESS", "unsupported:", TRUE);
     }
@@ -392,13 +414,15 @@ static void test_portal(gconstpointer data) {
     g_assert_no_error(fixture.communication_error);
     g_assert_true(fixture.communicated);
     g_assert_cmpstr(fixture.errors, ==, "");
-    g_assert_cmpuint(fixture.creates, ==, !missing && fixture.scenario != NO_SESSION_BUS);
+    g_assert_cmpuint(fixture.creates, ==,
+                     !missing && !missing_api && fixture.scenario != NO_SESSION_BUS);
     g_assert_cmpuint(fixture.geoclue_clients, ==, missing);
     g_assert_cmpuint(fixture.starts, ==, fixture.scenario < CREATE_DENIED);
     g_assert_cmpuint(fixture.session_closes, ==, fixture.scenario < CREATE_DENIED);
     gboolean success = fixture.scenario == SUCCESS || fixture.scenario == FIX_BEFORE_RESPONSE ||
                        fixture.scenario == SIGNALS_BEFORE_METHOD_REPLY ||
-                       fixture.scenario == ALTERNATE_REQUEST_HANDLE || missing;
+                       fixture.scenario == ALTERNATE_REQUEST_HANDLE ||
+                       fixture.scenario == NO_PORTAL;
     g_assert_cmpint(g_subprocess_get_exit_status(fixture.child), ==, success ? 0 : 1);
     if (success) {
         char *end;
@@ -426,6 +450,7 @@ static void test_portal(gconstpointer data) {
     g_dbus_connection_unregister_object(fixture.bus, manager);
     g_dbus_connection_unregister_object(fixture.bus, client);
     g_dbus_connection_unregister_object(fixture.bus, fix);
+    g_dbus_connection_unregister_object(fixture.bus, denied_fix);
     g_dbus_connection_close_sync(fixture.bus, NULL, &error);
     g_assert_no_error(error);
     g_object_unref(fixture.bus);
@@ -469,6 +494,9 @@ int main(int argc, char **argv) {
         "portal-service-error",
         "no-session-bus",
         "missing-portal",
+        "geoclue-start-denied",
+        "geoclue-read-denied",
+        "missing-location-api",
     };
     for (guint i = 0; i < G_N_ELEMENTS(names); ++i) {
         char *path = g_strdup_printf("/location-portal/%s", names[i]);

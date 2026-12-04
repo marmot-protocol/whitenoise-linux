@@ -386,10 +386,10 @@ Some cards contact third parties. This is who learns what:
 ### Sending a location
 
 1. Use the pin button beside the composer.
-2. Drag or zoom the map to choose a point, or choose Use current location to request permission through the Linux desktop's location portal.
+2. Drag or zoom the map to choose a point, or choose Use current location.
 3. Review the pin, then choose Send location.
 
-Current location needs a desktop portal backend and location service; if it is unavailable or denied, pick a point manually. Sending keeps your composer draft and staged attachments and uses Android's location message format.
+White Noise asks the Linux desktop portal for your location. If the portal service is missing, White Noise asks GeoClue directly, which may not show a permission prompt. If the portal refuses access or no location is available, pick a point manually. Sending keeps your composer draft and staged attachments and uses Android's location message format.
 
 ## Games
 
