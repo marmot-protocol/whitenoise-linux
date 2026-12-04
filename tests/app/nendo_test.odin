@@ -168,6 +168,64 @@ layout_scroll_targets_movable_container :: proc(t: ^testing.T) {
 	testing.expect_value(t, errors, 0)
 }
 
+// A clip element scrolled above the screen hides its content even where
+// that content reaches the screen, floats clipped to it included. Without
+// a scissor of its own it would draw over the rows below.
+@(test)
+layout_offscreen_clip_hides_content :: proc(t: ^testing.T) {
+	sync.lock(&nendo_test_mutex)
+	defer sync.unlock(&nendo_test_mutex)
+	previous := nendo.current_context()
+	nendo.set_context(nil)
+	memory := make([]u8, int(nendo.min_memory_size()))
+	defer {nendo.set_context(previous); delete(memory)}
+	nendo.init(memory, {800, 600})
+	nendo.set_measure_text(fixed_width_text, nil)
+
+	nendo.begin()
+	if nendo.box(nendo.id("Timeline"))(
+	{
+		width = nendo.fixed(800),
+		height = nendo.fixed(600),
+		direction = .Column,
+		clip = {y = true, offset = {0, -300}},
+	},
+	) {
+		// Spans -300..-200; its 500px of content runs to y = 200.
+		if nendo.box(nendo.id("Tile"))(
+		{width = nendo.fixed(200), height = nendo.fixed(100), direction = .Column, clip = {y = true}},
+		) {
+			if nendo.box()({height = nendo.fixed(500)}) {}
+			nendo.text("Ghost", {})
+			if nendo.box()(
+			{floating = {attach_to = .Parent, clip_to = .Parent, offset = {0, 400}}, color = {1, 1, 1, 1}},
+			) {nendo.text("Float", {})}
+		}
+		if nendo.box()({height = nendo.fixed(250)}) {}
+		if nendo.box(nendo.id("Shown"))({height = nendo.fixed(100), clip = {y = true}}) {
+			nendo.text("Shown", {})
+		}
+	}
+	texts: [dynamic]string
+	defer delete(texts)
+	depth := 0
+	for command in nendo.end(0) {
+		#partial switch command.kind {
+		case .Text:
+			append(&texts, command.data.text.text)
+		case .Rectangle:
+			testing.expect(t, false, "a float clipped to an off-screen tile drew")
+		case .Scissor_Start:
+			depth += 1
+		case .Scissor_End:
+			depth -= 1
+		}
+	}
+	testing.expect_value(t, depth, 0)
+	testing.expect_value(t, len(texts), 1)
+	if len(texts) == 1 {testing.expect_value(t, texts[0], "Shown")}
+}
+
 @(private = "file")
 virtual_rows_layout :: proc(
 	count: int,

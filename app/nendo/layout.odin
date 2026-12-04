@@ -884,11 +884,19 @@ calculate_final_layout :: proc(pass: Layout_Pass) {
 			target_attach_position.y += config.offset.y
 			root_position = target_attach_position
 		}
+		// An off-screen clip element emits no scissor, so nothing it clips may
+		// draw either: a scroll container's content can reach the screen while
+		// the container itself sits above it, and would then draw unclipped
+		// over the elements below.
+		emit := generate_render_commands
+		root_scissor := false
 		if root.clip_element_id != 0 {
 			clip_hash_map_item := get_hash_map_item(root.clip_element_id)
-			if clip_hash_map_item != nil &&
-			   !element_is_offscreen(&clip_hash_map_item.bounding_box) {
-				if generate_render_commands {
+			if clip_hash_map_item != nil {
+				if element_is_offscreen(&clip_hash_map_item.bounding_box) {
+					emit = false
+				} else if emit {
+					root_scissor = true
 					add_render_command(
 						Render_Command {
 							rect      = clip_hash_map_item.bounding_box,
@@ -901,6 +909,7 @@ calculate_final_layout :: proc(pass: Layout_Pass) {
 				}
 			}
 		}
+		culled_at: i32 = -1 // DFS depth of the off-screen clip element hiding its subtree
 		array_add(
 			&dfs_buffer,
 			Layout_Element_Tree_Node {
@@ -928,7 +937,8 @@ calculate_final_layout :: proc(pass: Layout_Pass) {
 					continue
 				}
 				current_element_data := get_hash_map_item(current_element.id)
-				if generate_render_commands &&
+				if emit &&
+				   culled_at < 0 &&
 				   !element_is_offscreen(&current_element_data.bounding_box) {
 					// DFS is returning upwards backwards
 					close_clip_element := layout_config.clip.x || layout_config.clip.y
@@ -1046,6 +1056,7 @@ calculate_final_layout :: proc(pass: Layout_Pass) {
 					}
 				}
 
+				if culled_at == dfs_buffer.length - 1 {culled_at = -1}
 				dfs_buffer.length -= 1
 				continue
 			}
@@ -1106,9 +1117,13 @@ calculate_final_layout :: proc(pass: Layout_Pass) {
 			}
 
 			offscreen := element_is_offscreen(&current_element_bounding_box)
+			emit_element := emit && culled_at < 0
+			if emit_element && offscreen && (layout_config.clip.x || layout_config.clip.y) {
+				culled_at = dfs_buffer.length - 1
+			}
 
 			// Generate render commands for current element
-			if generate_render_commands && !offscreen {
+			if emit_element && !offscreen {
 				if current_element.is_text_element {
 					text_element_config := &current_element.text_config
 					natural_line_height :=
@@ -1479,17 +1494,13 @@ calculate_final_layout :: proc(pass: Layout_Pass) {
 			}
 		}
 
-		if root.clip_element_id != 0 {
-			clip_hash_map_item := get_hash_map_item(root.clip_element_id)
-			if clip_hash_map_item != nil &&
-			   !element_is_offscreen(&clip_hash_map_item.bounding_box) {
-				add_render_command(
-					Render_Command {
-						id = hash_number(root_element.id, u32(root_element.children.length) + 11).id,
-						kind = .Scissor_End,
-					},
-				)
-			}
+		if root_scissor {
+			add_render_command(
+				Render_Command {
+					id = hash_number(root_element.id, u32(root_element.children.length) + 11).id,
+					kind = .Scissor_End,
+				},
+			)
 		}
 	}
 }
