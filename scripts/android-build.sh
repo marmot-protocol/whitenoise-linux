@@ -82,7 +82,7 @@ build_backend() {
       "CC_$key=$CC" "CXX_$key=$CXX" "AR_$key=$AR" "RANLIB_$key=$RANLIB" \
       "CARGO_TARGET_${upper}_LINKER=$CC" \
       "CARGO_TARGET_${upper}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384" \
-      cargo build --locked --release --target "$TRIPLE" -p marmot-c --features otlp-export -j "${CARGO_BUILD_JOBS:-6}"
+      cargo rustc --locked --release --target "$TRIPLE" -p marmot-c --lib --crate-type staticlib,lib --features otlp-export -j "${CARGO_BUILD_JOBS:-6}"
   )
   ln -sf "$CARGO_TARGET_DIR/$TRIPLE/release/libmarmot_c.a" "$OUT/libmarmot_c.a"
 }

@@ -1,8 +1,8 @@
 diff --git a/crates/marmot-app/src/lib.rs b/crates/marmot-app/src/lib.rs
-index 0f8a0d8e..e4d8e1ea 100644
+index aa6f8fb6..14e6eb7d 100644
 --- a/crates/marmot-app/src/lib.rs
 +++ b/crates/marmot-app/src/lib.rs
-@@ -615,6 +615,15 @@ struct Nip46Adoptions {
+@@ -621,6 +621,15 @@ struct Nip46Adoptions {
      active: Vec<Nip46Adoption>,
  }
  
@@ -17,12 +17,12 @@ index 0f8a0d8e..e4d8e1ea 100644
 +
  #[derive(Clone)]
  pub struct MarmotApp {
-     block_list_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+     pub(crate) inner: Arc<MarmotAppInner>,
 diff --git a/crates/marmot-app/src/runtime/mod.rs b/crates/marmot-app/src/runtime/mod.rs
-index b4606007..7227ee49 100644
+index ff4e55db..be8e6bc2 100644
 --- a/crates/marmot-app/src/runtime/mod.rs
 +++ b/crates/marmot-app/src/runtime/mod.rs
-@@ -6418,6 +6418,22 @@ impl MarmotAppRuntime {
+@@ -6436,6 +6436,22 @@ impl MarmotAppRuntime {
              .poll_votes(&account.label, group_id_hex, poll_event_id, after, limit)
      }
  
@@ -78,10 +78,10 @@ index 07458a65..1a01ed78 100644
 +    }
 +}
 diff --git a/crates/marmot-c/src/commands.rs b/crates/marmot-c/src/commands.rs
-index f64ae1cb..8d1693d4 100644
+index dfc97953..554bf4d1 100644
 --- a/crates/marmot-c/src/commands.rs
 +++ b/crates/marmot-c/src/commands.rs
-@@ -2174,6 +2174,83 @@ pub unsafe extern "C" fn marmot_send_tagged_media(
+@@ -2187,6 +2187,83 @@ pub unsafe extern "C" fn marmot_send_tagged_media(
      })
  }
  
@@ -166,7 +166,7 @@ index f64ae1cb..8d1693d4 100644
  /// `text`, previously uploaded `attachments`, or both, plus application
  /// `tags` (for example NIP-30 `emoji`), each row a `(char **, len)` pair.
 diff --git a/crates/marmot-uniffi/src/commands/message.rs b/crates/marmot-uniffi/src/commands/message.rs
-index ded4d60b..15d326c1 100644
+index ea2221e2..0591aacd 100644
 --- a/crates/marmot-uniffi/src/commands/message.rs
 +++ b/crates/marmot-uniffi/src/commands/message.rs
 @@ -11,6 +11,19 @@ use crate::conversions::{

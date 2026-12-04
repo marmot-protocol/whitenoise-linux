@@ -1,8 +1,8 @@
 diff --git a/crates/marmot-c/Cargo.toml b/crates/marmot-c/Cargo.toml
-index 6e0b59fc..de9d8998 100644
+index 1962ad50..ff1424e2 100644
 --- a/crates/marmot-c/Cargo.toml
 +++ b/crates/marmot-c/Cargo.toml
-@@ -20,6 +20,8 @@ default = []
+@@ -23,6 +23,8 @@ default = []
  alloc-audit = []
  
  [dependencies]

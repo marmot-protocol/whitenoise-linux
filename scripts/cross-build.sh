@@ -199,8 +199,8 @@ fi
   fi
   # Rust host proc macros/build scripts use the host compiler, not target CC.
   env -u CC -u CXX -u AR -u PKG_CONFIG_LIBDIR -u PKG_CONFIG_SYSROOT_DIR \
-    CARGO_TARGET_DIR="$OUT/cargo/$MARMOT_STAMP" cargo build \
-    --locked --release --target "$RUST_TARGET" -p marmot-c --features otlp-export
+    CARGO_TARGET_DIR="$OUT/cargo/$MARMOT_STAMP" cargo rustc \
+    --locked --release --target "$RUST_TARGET" -p marmot-c --lib --crate-type staticlib,lib --features otlp-export
 )
 MARMOT_ARCHIVE="$OUT/cargo/$MARMOT_STAMP/$RUST_TARGET/release/libmarmot_c.a"
 if ! cmp -s "$MARMOT_ARCHIVE" "$OUT/libmarmot_c.a"; then cp "$MARMOT_ARCHIVE" "$OUT/libmarmot_c.a"; fi

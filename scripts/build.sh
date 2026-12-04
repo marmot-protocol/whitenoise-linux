@@ -240,7 +240,6 @@ MDK_PATCHES=(
   "$HERE/patches/mdk-thread-send-context.patch"
   "$HERE/patches/mdk-legacy-thread-polls.patch"
   "$HERE/patches/mdk-default-indexer.patch"
-  "$HERE/patches/mdk-folder-chat-facts.patch"
   "$HERE/patches/mdk-native-epoch-events.patch"
   "$HERE/patches/mdk-local-signer.patch"
   "$HERE/patches/mdk-client-call-observer.patch"
@@ -316,7 +315,9 @@ if [ "${1:-}" != sources ]; then
     export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR="$MDK_CARGO_TARGET"
     # GCC folds SQLCipher's TLS seed into overflowing relocations (sqlcipher#600).
     export CC="${CC:-clang}"
-    env "${RUST_ENV[@]}" cargo build --release --locked -p marmot-c --features "${MDK_FEATURES[*]}"
+    # marmot-c is an rlib by default. Keep `lib` beside staticlib: without it
+    # Cargo applies thin LTO and the archive's bytes differ from MDK's release.
+    env "${RUST_ENV[@]}" cargo rustc --release --locked -p marmot-c --lib --crate-type staticlib,lib --features "${MDK_FEATURES[*]}"
     mkdir -p "$BUNDLE/lib"
     archive="$MDK_CARGO_TARGET/release/libmarmot_c.a"
     if ! cmp -s "$archive" "$BUNDLE/lib/libmarmot_c.a"; then cp "$archive" "$BUNDLE/lib/libmarmot_c.a"; fi

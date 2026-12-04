@@ -1,8 +1,8 @@
 diff --git a/crates/marmot-app/tests/relay_runtime.rs b/crates/marmot-app/tests/relay_runtime.rs
-index e3f98f52..911e5dbb 100644
+index a4923775..44b8eea9 100644
 --- a/crates/marmot-app/tests/relay_runtime.rs
 +++ b/crates/marmot-app/tests/relay_runtime.rs
-@@ -19544,6 +19544,191 @@ async fn offline_member_recovers_dismissal_label_after_admin_demotion() {
+@@ -19611,6 +19611,191 @@ async fn offline_member_recovers_dismissal_label_after_admin_demotion() {
      carol.shutdown().await;
  }
  
@@ -270,10 +270,10 @@ index 500a4cf0..48cbb5f9 100644
 +    }
 +}
 diff --git a/crates/storage-sqlite/src/app/timeline.rs b/crates/storage-sqlite/src/app/timeline.rs
-index 14666bb4..917623df 100644
+index 90d6c51f..48e1e97b 100644
 --- a/crates/storage-sqlite/src/app/timeline.rs
 +++ b/crates/storage-sqlite/src/app/timeline.rs
-@@ -912,7 +912,7 @@ impl SqliteAppStorage {
+@@ -914,7 +914,7 @@ impl SqliteAppStorage {
                              authority_context = ?3,
                              moderation_grant = CASE
                                  WHEN kind = 5 AND authority_state = 0 THEN moderation_grant

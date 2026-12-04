@@ -1,4 +1,5 @@
 diff --git a/crates/marmot-c/src/lib.rs b/crates/marmot-c/src/lib.rs
+index 4bd25039..0cc19af8 100644
 --- a/crates/marmot-c/src/lib.rs
 +++ b/crates/marmot-c/src/lib.rs
 @@ -19,6 +19,7 @@
@@ -9,7 +10,7 @@ diff --git a/crates/marmot-c/src/lib.rs b/crates/marmot-c/src/lib.rs
  
  use marmot_uniffi::Marmot;
  
-@@ -209,10 +210,32 @@
+@@ -209,10 +210,32 @@ pub(crate) fn ffi_guard(body: impl FnOnce() -> MarmotStatus) -> MarmotStatus {
      }
  }
  
