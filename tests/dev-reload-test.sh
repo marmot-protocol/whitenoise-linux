@@ -9,8 +9,12 @@ if [ "${1:-}" != --session ]; then
 fi
 TASK_DIR=$(mktemp -d "$HERE/build/reload-test.XXXXXX")
 pid=""
+host_fd=""
 cleanup() {
-	if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+	if [ -n "$pid" ]; then
+		if [ -n "$host_fd" ]; then exec {host_fd}>&-; fi
+		wait "$pid" || true
+	fi
 	rm -rf "$TASK_DIR"
 }
 trap cleanup EXIT
@@ -64,8 +68,8 @@ wait_model_helper() {
 probe one
 build_module "$TASK_DIR/app-one.so"
 printf '%s\n' "$TASK_DIR/app-one.so" > module
-./host "$TASK_DIR/module" "$TASK_DIR/data" > host.log 2>&1 &
-pid=$!
+coproc HOST { exec ./host --watcher "$TASK_DIR/module" "$TASK_DIR/data" > host.log 2>&1; }
+pid=$! host_fd=${HOST[1]}
 echo 'get page' >> cmd
 wait_log 'devctl: page = Chats'
 # An animated preview owns a live decoder even while its pane is not mounted.
@@ -107,7 +111,8 @@ grep -q "^dev: reloaded, window=$window$" host.log
 grep -q '/app-two.so' "/proc/$pid/maps"
 echo 'set editing quitting-edit' >> cmd
 wait_log 'devctl: editing = "quitting-edit"'
-kill "$pid"
+exec {host_fd}>&-
+host_fd=""
 wait "$pid"
 pid=""
 ! kill -0 "$helper_after" 2>/dev/null
