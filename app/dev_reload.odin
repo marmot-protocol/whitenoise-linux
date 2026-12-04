@@ -39,6 +39,8 @@ when #config(WN_RELOAD, false) {
 	foreign _ {
 		@(private)
 		wn_dev_reload :: proc "c" (gate: Dev_Reload_Gate) -> Dev_Reload_Action ---
+		@(private = "file")
+		wn_dev_cleanup :: proc "c" (started: bool) ---
 	}
 
 	@(export, private)
@@ -61,6 +63,11 @@ when #config(WN_RELOAD, false) {
 		)
 		return reload_requested ? 1 : 0
 	}
+}
+
+@(private)
+dev_cleanup :: proc(started: bool) {
+	when #config(WN_RELOAD, false) {wn_dev_cleanup(started)}
 }
 
 @(private)

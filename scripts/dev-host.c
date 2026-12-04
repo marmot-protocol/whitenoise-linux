@@ -1,13 +1,13 @@
 #define _GNU_SOURCE
 #include <SDL3/SDL.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <limits.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/prctl.h>
 #include <unistd.h>
 
 // Stable C boundary: the window, renderer and native callback trampoline survive
@@ -22,7 +22,9 @@ static const char *manifest;
 static char loaded[PATH_MAX];
 static atomic_int dialogs;
 static atomic_int dialog_results;
-static volatile sig_atomic_t stopping;
+enum HostPhase { ACTIVE, CLEANUP, FORCING_EXIT };
+static atomic_bool stopping;
+static atomic_int phase;
 static Uint64 next_poll;
 enum ReloadGate { RELOAD_BUSY, RELOAD_READY };
 enum ReloadAction { KEEP_RUNNING, RELOAD_APP, STOP_APP };
@@ -30,7 +32,32 @@ enum DialogKind { DIALOG_OPEN_ONE, DIALOG_OPEN_MANY, DIALOG_SAVE };
 
 static void stop(int sig) {
     (void)sig;
-    stopping = 1;
+    atomic_store(&stopping, true);
+}
+
+void wn_dev_cleanup(bool started) {
+    int from = started ? ACTIVE : CLEANUP;
+    if (!atomic_compare_exchange_strong(&phase, &from, started ? CLEANUP : ACTIVE) &&
+        from == FORCING_EXIT) {
+        _exit(1);
+    }
+}
+
+// Closing the session pipe requests a stop, even if the watcher was killed.
+// The deadline is for reaching cleanup, not for finishing it.
+static int watch_watcher(void *data) {
+    char byte;
+    ssize_t n;
+    do {
+        n = read(STDIN_FILENO, &byte, 1);
+    } while (n > 0 || (n < 0 && errno == EINTR));
+    stop(0);
+    SDL_Delay(*(const int *)data);
+    int from = ACTIVE;
+    if (atomic_compare_exchange_strong(&phase, &from, FORCING_EXIT)) {
+        _exit(1);
+    }
+    return 0;
 }
 
 // Xlib cannot survive losing its server: restarting the compositor takes
@@ -204,15 +231,26 @@ enum ReloadAction wn_dev_reload(enum ReloadGate gate) {
 }
 
 int main(int argc, char **argv) {
-    if (argc < 2) {
+    bool supervised = argc > 1 && strcmp(argv[1], "--watcher") == 0;
+    if (argc < 2 + supervised) {
         return 1;
     }
-    manifest = argv[1];
+    signal(SIGHUP, stop);
     signal(SIGINT, stop);
     signal(SIGTERM, stop);
-    // If just dev is killed before it can stop this host, stop too rather
-    // than keep the instance lock as an orphan.
-    prctl(PR_SET_PDEATHSIG, SIGTERM);
+    if (supervised) {
+        static int grace_ms = 10000;
+        SDL_Thread *watchdog = SDL_CreateThread(watch_watcher, "dev-watchdog", &grace_ms);
+        if (!watchdog) {
+            fprintf(stderr, "dev: cannot watch the session pipe: %s\n", SDL_GetError());
+            return 1;
+        }
+        SDL_DetachThread(watchdog);
+        argv[1] = argv[0];
+        argv++;
+        argc--;
+    }
+    manifest = argv[1];
     // just dev sets this when the previous host lost its X display. Wait for
     // the server to accept connections again, on X11 only, so SDL cannot fall
     // through to KMSDRM while the compositor is down.
@@ -234,12 +272,14 @@ int main(int argc, char **argv) {
     argv[1] = argv[0];
     int generation = 0;
     for (;;) {
+        wn_dev_cleanup(false);
         module = next_module;
         run = next_run;
         next_module = NULL;
         char path[sizeof(loaded)];
         snprintf(path, sizeof(path), "%s", loaded);
         int reload = run(argc - 1, argv + 1, generation++);
+        wn_dev_cleanup(true);
         ((AppInit)dlsym(module, "_odin_exit_point"))();
         dlclose(module);
         // Libraries live in just dev's session directory, one per build.
