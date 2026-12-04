@@ -22,10 +22,10 @@
 #define GEOCLUE_LOCATION GEOCLUE_NAME ".Location"
 #define PROPERTIES "org.freedesktop.DBus.Properties"
 enum { GET_CLIENT, SET_ID, SET_ACCURACY, START_CLIENT };
-static void call(GDBusConnection *bus, const char *service, const char *path,
-                 const char *interface, const char *method, GVariant *parameters,
-                 const GVariantType *reply, GCancellable *cancel, GAsyncReadyCallback callback,
-                 gpointer data) {
+
+static void call(GDBusConnection *bus, const char *service, const char *path, const char *interface,
+                 const char *method, GVariant *parameters, const GVariantType *reply,
+                 GCancellable *cancel, GAsyncReadyCallback callback, gpointer data) {
     g_dbus_connection_call(bus, service, path, interface, method, parameters, reply,
                            G_DBUS_CALL_FLAGS_NONE, WN_LOCATION_TIMEOUT_MS, cancel, callback, data);
 }
@@ -42,6 +42,7 @@ typedef struct {
     GHashTable *responses;
     char *session;
     char *request;
+    const char *desktop_id;
     guint location_sub, response_sub, closed_sub;
     gulong bus_closed;
     GDBusConnection *system;
@@ -74,7 +75,8 @@ static void maybe_finish(Location *location) {
         return;
     }
     if (location->system) {
-        if (location->have_fix) finish(location, LOCATION_FIX);
+        if (location->have_fix)
+            finish(location, LOCATION_FIX);
         return;
     }
     gpointer stored = g_hash_table_lookup(location->responses, location->request);
@@ -186,11 +188,17 @@ static GDBusConnection *connected_bus(GAsyncResult *result, Location *location, 
 
 static void geoclue_fix(GObject *source, GAsyncResult *result, gpointer data) {
     Location *location = data;
+    g_autoptr(GError) error = NULL;
     g_autoptr(GVariant) reply =
-        g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, NULL);
-    if (!location->finished && reply) {
+        g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, &error);
+    if (location->finished) {
+        return;
+    }
+    if (reply) {
         g_autoptr(GVariant) values = g_variant_get_child_value(reply, 0);
         record_fix(location, values);
+    } else if (g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_ACCESS_DENIED)) {
+        finish(location, LOCATION_UNAVAILABLE);
     }
 }
 
@@ -209,6 +217,7 @@ static void geoclue_updated(GDBusConnection *bus, const char *sender, const char
              G_VARIANT_TYPE("(a{sv})"), location->cancel, geoclue_fix, location);
     }
 }
+
 static void geoclue_setup(GObject *source, GAsyncResult *result, gpointer data) {
     Location *location = data;
     GDBusConnection *bus = G_DBUS_CONNECTION(source);
@@ -220,16 +229,18 @@ static void geoclue_setup(GObject *source, GAsyncResult *result, gpointer data) 
     switch (location->step++) {
     case GET_CLIENT:
         g_variant_get(reply, "(o)", &location->client);
-        g_dbus_connection_signal_subscribe(
-            bus, GEOCLUE_NAME, GEOCLUE_CLIENT, "LocationUpdated", location->client, NULL,
-            G_DBUS_SIGNAL_FLAGS_NONE, geoclue_updated, location, NULL);
+        g_dbus_connection_signal_subscribe(bus, GEOCLUE_NAME, GEOCLUE_CLIENT, "LocationUpdated",
+                                           location->client, NULL, G_DBUS_SIGNAL_FLAGS_NONE,
+                                           geoclue_updated, location, NULL);
         call(bus, GEOCLUE_NAME, location->client, PROPERTIES, "Set",
-             g_variant_new("(ssv)", GEOCLUE_CLIENT, "DesktopId", g_variant_new_string("whitenoise")),
+             g_variant_new("(ssv)", GEOCLUE_CLIENT, "DesktopId",
+                           g_variant_new_string(location->desktop_id)),
              G_VARIANT_TYPE_UNIT, location->cancel, geoclue_setup, location);
         break;
     case SET_ID:
         call(bus, GEOCLUE_NAME, location->client, PROPERTIES, "Set",
-             g_variant_new("(ssv)", GEOCLUE_CLIENT, "RequestedAccuracyLevel", g_variant_new_uint32(8)),
+             g_variant_new("(ssv)", GEOCLUE_CLIENT, "RequestedAccuracyLevel",
+                           g_variant_new_uint32(8)),
              G_VARIANT_TYPE_UNIT, location->cancel, geoclue_setup, location);
         break;
     case SET_ACCURACY:
@@ -242,11 +253,14 @@ static void geoclue_setup(GObject *source, GAsyncResult *result, gpointer data) 
         break;
     }
 }
+
 static void geoclue_ready(GObject *source, GAsyncResult *result, gpointer data) {
     (void)source;
     Location *location = data;
     location->system = connected_bus(result, location, &location->system_closed);
-    if (!location->system) return;
+    if (!location->system) {
+        return;
+    }
     call(location->system, GEOCLUE_NAME, "/org/freedesktop/GeoClue2/Manager", GEOCLUE_MANAGER,
          "GetClient", NULL, G_VARIANT_TYPE("(o)"), location->cancel, geoclue_setup, location);
 }
@@ -278,6 +292,7 @@ static void session_done(GObject *source, GAsyncResult *result, gpointer data) {
     if (location->finished) {
         return;
     }
+    /* A filtered reply can use the same error name without the bus sender. */
     const char *sender = message ? g_dbus_message_get_sender(message) : NULL;
     const char *error = message ? g_dbus_message_get_error_name(message) : NULL;
     if (g_strcmp0(sender, "org.freedesktop.DBus") == 0 &&
@@ -374,8 +389,11 @@ static void close_portal_object(Location *location, const char *path, const char
     g_clear_pointer(&reply, g_variant_unref);
 }
 
-int main(void) {
-    Location location = {0};
+int main(int argc, char **argv) {
+    if (argc != 2) {
+        return 2;
+    }
+    Location location = {.desktop_id = argv[1]};
     location.loop = g_main_loop_new(NULL, FALSE);
     location.cancel = g_cancellable_new();
     location.responses = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);

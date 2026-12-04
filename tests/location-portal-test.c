@@ -376,7 +376,7 @@ static void test_portal(gconstpointer data) {
     if (fixture.scenario == NO_SESSION_BUS) {
         g_subprocess_launcher_setenv(launcher, "DBUS_SESSION_BUS_ADDRESS", "unsupported:", TRUE);
     }
-    fixture.child = g_subprocess_launcher_spawn(launcher, &error, helper, NULL);
+    fixture.child = g_subprocess_launcher_spawn(launcher, &error, helper, "whitenoise-test", NULL);
     g_assert_no_error(error);
     g_subprocess_communicate_utf8_async(fixture.child, NULL, NULL, communicated, &fixture);
     guint timer = g_timeout_add(5000, watchdog, &fixture);
