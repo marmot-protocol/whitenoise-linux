@@ -269,9 +269,21 @@ emoji_preview_finish :: proc(end: Emoji_Preview_End) {
 	emoji_preview = {}
 }
 
+// A full batch gives a fallback lookup's slot to a File, Pack_Icon or
+// Builtin image, which is on screen now. Publish lays text out again, and
+// that layout queues the dropped lookup again.
+@(private)
+emoji_preview_room :: proc() -> bool {
+	if emoji_preview.count < len(emoji_preview.items) {return true}
+	for item in emoji_preview.items {
+		if item.kind == .Other_Set {return true}
+	}
+	return false
+}
+
 @(private)
 emoji_preview_queue :: proc(kind: Emoji_Preview_Kind, key: string, builtin := 0) {
-	if emoji_preview.worker != nil || emoji_preview.count == len(emoji_preview.items) {
+	if emoji_preview.worker != nil {
 		// Text measured while the batch is busy must look up missing tiles again.
 		if kind == .Other_Set {emoji_preview.retry_fallbacks = true}
 		return
@@ -281,12 +293,30 @@ emoji_preview_queue :: proc(kind: Emoji_Preview_Kind, key: string, builtin := 0)
 		   item.builtin == builtin &&
 		   (item.kind == kind || (kind == .Pack_Icon && item.kind == .File)) {return}
 	}
-	emoji_preview.items[emoji_preview.count] = {
+	slot := emoji_preview.count
+	if slot < len(emoji_preview.items) {
+		emoji_preview.count += 1
+	} else {
+		if kind == .Other_Set {
+			emoji_preview.retry_fallbacks = true
+			return
+		}
+		slot = -1
+		for item, i in emoji_preview.items {
+			if item.kind == .Other_Set {
+				slot = i
+				break
+			}
+		}
+		if slot < 0 {return}
+		delete(emoji_preview.items[slot].key)
+		emoji_preview.retry_fallbacks = true
+	}
+	emoji_preview.items[slot] = {
 		kind    = kind,
 		key     = strings.clone(key),
 		builtin = builtin,
 	}
-	emoji_preview.count += 1
 }
 
 @(private)
@@ -313,7 +343,7 @@ picker_pack_queue :: proc() {
 	rail := nendo.element(nendo.id("PickerCategories"))
 	if !rail.found {return}
 	for pack, i in picker_emoji_packs {
-		if emoji_preview.count == len(emoji_preview.items) {break}
+		if !emoji_preview_room() {break}
 		if !picker_pack_art(pack.sample).pending {continue}
 		chip := nendo.element(nendo.id("PickerCategory", u32(len(PICKER_CATEGORIES) + i)))
 		b, r := chip.rect, rail.rect
@@ -351,7 +381,7 @@ settings_emoji_queue :: proc(ui: ^Ui_State) {
 		}
 	}
 	for name, i in custom_emoji_names {
-		if emoji_preview.count == len(emoji_preview.items) {break}
+		if !emoji_preview_room() {break}
 		row := nendo.element(nendo.id("EmojiChip", u32(i)))
 		if !row.found || row.rect.y >= page.y + page.height {break}
 		if row.rect.y + row.rect.height > page.y {queue(name)}
