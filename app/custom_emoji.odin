@@ -45,7 +45,7 @@ emoji_preview: struct {
 	revision:  u64,
 	set:       Emoji_Set,
 	count:     int,
-	items:     [2]struct {
+	items:     [8]struct {
 		kind:    Emoji_Preview_Kind,
 		key:     string,
 		builtin: int,
@@ -132,12 +132,9 @@ custom_emoji_scan :: proc() {
 		if pack := picker_pack_at(g_ui.picker_pack, g_ui.picker_pack_revision); pack != nil {
 			coordinate = strings.clone(pack.coordinate, context.temp_allocator)
 		}
-		for &msg in g_ui.messages {
-			msg.row_measure = {}
-		}
 	}
+	emoji_reflow()
 	emoji_revision += 1
-	wrap_flush = true
 	custom_emoji_scanned = true
 	for name in custom_emoji_names {
 		delete(name)
@@ -179,6 +176,35 @@ Emoji_Preview_End :: enum {
 	Discard,
 }
 
+// Lay out messages again: a shortcode's art changed size, or turned out
+// to be a bad file that now renders as text.
+@(private = "file")
+emoji_reflow :: proc() {
+	wrap_flush = true
+	if g_ui == nil {return}
+	for &msg in g_ui.messages {
+		msg.row_measure = {}
+	}
+}
+
+// A texture handed out before its pixels were decoded (custom_emoji_texture,
+// builtin_tex_by_code): layouts treat its shortcode as known and draw
+// nothing until emoji_preview_finish uploads into it in place.
+@(private)
+emoji_unfilled :: proc(tex: ^rl.Texture2D) -> bool {
+	return tex != nil && tex.tex == nil
+}
+
+// Upload into a handed-out texture. False when the image is unusable;
+// the caller frees it then, after this frame has drawn.
+@(private = "file")
+emoji_fill :: proc(tex: ^rl.Texture2D, image: rl.Image) -> bool {
+	texture := rl.LoadTextureFromImage(image)
+	if texture.tex == nil {return false}
+	tex^ = texture
+	return true
+}
+
 @(private)
 emoji_preview_finish :: proc(end: Emoji_Preview_End) {
 	publish := end == .Publish && emoji_preview.worker != nil
@@ -186,22 +212,43 @@ emoji_preview_finish :: proc(end: Emoji_Preview_End) {
 		thread.join(emoji_preview.worker)
 		thread.destroy(emoji_preview.worker)
 	}
+	reflow := false
 	for item in emoji_preview.items[:emoji_preview.count] {
 		keep_key := false
 		if publish {
 			switch item.kind {
-			case .File, .Pack_Icon:
-				textures := item.kind == .File ? &custom_emoji_textures : &picker_pack_icons
-				if _, cached := textures^[item.key];
+			case .File:
+				if emoji_preview.revision != emoji_revision {break}
+				tex, cached := custom_emoji_textures[item.key]
+				if !cached {
+					custom_emoji_textures[item.key] = emoji_upload(item.image)
+					keep_key = true
+				} else if emoji_unfilled(tex) {
+					if !emoji_fill(tex, item.image) {
+						free(tex)
+						custom_emoji_textures[item.key] = nil
+						reflow = true
+					} else if tex.width != tex.height {
+						reflow = true
+					}
+				}
+			case .Pack_Icon:
+				if _, cached := picker_pack_icons[item.key];
 				   !cached && emoji_preview.revision == emoji_revision {
-					textures^[item.key] = emoji_upload(item.image)
+					picker_pack_icons[item.key] = emoji_upload(item.image)
 					keep_key = true
 				}
 			case .Builtin:
-				if builtin_emoji_tex[item.builtin] == nil {
-					tex := emoji_upload(item.image)
+				tex := builtin_emoji_tex[item.builtin]
+				if tex == nil {
+					tex = emoji_upload(item.image)
 					builtin_emoji_tex[item.builtin] = tex
 					builtin_emoji_failed[item.builtin] = tex == nil
+				} else if emoji_unfilled(tex) && !emoji_fill(tex, item.image) {
+					free(tex)
+					builtin_emoji_tex[item.builtin] = nil
+					builtin_emoji_failed[item.builtin] = true
+					reflow = true
 				}
 			case .Other_Set:
 				if _, cached := emoji_tex_cache[item.key];
@@ -214,6 +261,7 @@ emoji_preview_finish :: proc(end: Emoji_Preview_End) {
 		if !keep_key {delete(item.key)}
 		rl.UnloadImage(item.image)
 	}
+	if reflow {emoji_reflow()}
 	if publish {frame_wake()}
 	delete(emoji_preview.directory)
 	emoji_preview = {}
@@ -273,7 +321,7 @@ picker_pack_queue :: proc() {
 
 @(private)
 picker_pack_art :: proc(sample: string) -> Picker_Art {
-	if tex := custom_emoji_textures[sample]; tex != nil {return {tex = tex}}
+	if tex := custom_emoji_textures[sample]; tex != nil && !emoji_unfilled(tex) {return {tex = tex}}
 	tex, cached := picker_pack_icons[sample]
 	return {tex, !cached}
 }
@@ -283,7 +331,7 @@ settings_emoji_queue :: proc(ui: ^Ui_State) {
 	page := nendo.element(nendo.id("SettingsPage")).rect
 	queue :: proc(name: string) {
 		if name == "" {return}
-		if _, cached := custom_emoji_textures[name]; cached {return}
+		if tex, cached := custom_emoji_textures[name]; cached && !emoji_unfilled(tex) {return}
 		emoji_preview_queue(.File, name)
 	}
 	for emoji, i in ui.prefs.quick_reactions {
@@ -315,14 +363,15 @@ picker_shortcode_tex :: proc(code: string) -> Picker_Art {
 
 @(private = "file")
 picker_file_tex :: proc(name: string) -> Picker_Art {
-	if tex, loaded := custom_emoji_textures[name]; loaded {return {tex = tex}}
+	if tex, loaded := custom_emoji_textures[name]; loaded && !emoji_unfilled(tex) {return {tex = tex}}
 	emoji_preview_queue(.File, name)
 	return {pending = true}
 }
 
 @(private = "file")
 picker_builtin_tex :: proc(i: int) -> Picker_Art {
-	if tex := builtin_emoji_tex[i]; tex != nil || builtin_emoji_failed[i] {return {tex = tex}}
+	tex := builtin_emoji_tex[i]
+	if (tex != nil && !emoji_unfilled(tex)) || builtin_emoji_failed[i] {return {tex = tex}}
 	emoji_preview_queue(.Builtin, "", i)
 	return {pending = true}
 }
@@ -333,23 +382,17 @@ picker_custom_tex :: proc(slot: u32) -> Picker_Art {
 	return picker_builtin_tex(int(slot) - len(custom_emoji_names))
 }
 
+// The texture for a stored file, nil for a bad one. The file is read
+// and decoded on the preview worker: the first call hands out an empty
+// texture that fills in place a frame or two later (emoji_unfilled),
+// and every call until then asks for it again.
 custom_emoji_texture :: proc(name: string) -> ^rl.Texture2D {
-	if tex, ok := custom_emoji_textures[name]; ok {
-		return tex
-	}
-	tex: ^rl.Texture2D
-	path := strings.clone_to_cstring(
-		fmt.tprintf("%s/%s", emoji_dir(), name),
-		context.temp_allocator,
-	)
-	image := rl.LoadImage(path)
-	if image.data != nil {
+	tex, ok := custom_emoji_textures[name]
+	if !ok {
 		tex = new(rl.Texture2D)
-		tex^ = rl.LoadTextureFromImage(image)
-		rl.UnloadImage(image)
-		rl.SetTextureFilter(tex^, .BILINEAR)
+		custom_emoji_textures[strings.clone(name)] = tex
 	}
-	custom_emoji_textures[strings.clone(name)] = tex // nil marks a bad file
+	if emoji_unfilled(tex) {emoji_preview_queue(.File, name)}
 	return tex
 }
 
@@ -372,19 +415,14 @@ builtin_tex_by_code :: proc(code: string) -> ^rl.Texture2D {
 		if b.code != code {
 			continue
 		}
+		if builtin_emoji_failed[i] {
+			return nil
+		}
 		if builtin_emoji_tex[i] == nil {
-			img := rl.LoadImageFromMemory(".png", raw_data(b.png), i32(len(b.png)))
-			if img.data == nil {
-				return nil
-			}
-			texture := rl.LoadTextureFromImage(img)
-			rl.UnloadImage(img)
-			if texture.tex == nil {
-				return nil
-			}
-			tex := new(rl.Texture2D)
-			tex^ = texture
-			builtin_emoji_tex[i] = tex
+			builtin_emoji_tex[i] = new(rl.Texture2D)
+		}
+		if emoji_unfilled(builtin_emoji_tex[i]) {
+			emoji_preview_queue(.Builtin, "", i)
 		}
 		return builtin_emoji_tex[i]
 	}

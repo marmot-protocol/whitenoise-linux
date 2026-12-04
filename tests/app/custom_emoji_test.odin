@@ -208,6 +208,69 @@ builtin_emoji_payloads :: proc(t: ^testing.T) {
 	}
 }
 
+// Decode the builtin emoji the way the frame loop does: hand out the
+// textures, then run the preview worker until every one is filled.
+builtin_emoji_wait :: proc() {
+	ui: Ui_State
+	for {
+		pending := false
+		for b in BUILTIN_EMOJI {
+			if emoji_unfilled(builtin_tex_by_code(b.code)) {pending = true}
+		}
+		if !pending {return}
+		settings_emoji_tick(&ui)
+		emoji_preview_finish(.Publish)
+	}
+}
+
+// A stored :code: is known from the first layout without being decoded
+// there. Its art lands from the preview worker into the texture the
+// layout already holds, and a bad file falls back to text.
+@(test)
+custom_emoji_decodes_later :: proc(t: ^testing.T) {
+	if !test_isolated("custom_emoji_decodes_later") {return}
+	context.allocator = runtime.default_context().allocator
+	rl.InitWindow(640, 128, "Custom emoji decode")
+	defer rl.CloseWindow()
+	home, err := os.make_directory_temp("", "wn-emoji-decode-*", context.temp_allocator)
+	if !testing.expect_value(t, err, nil) {return}
+	defer os.remove_all(home)
+	config_root :: "HOME" when ODIN_OS == .Darwin else "XDG_CONFIG_HOME"
+	if !testing.expect_value(t, os.set_env(config_root, home), nil) {return}
+	directory := emoji_dir()
+	if !testing.expect_value(t, os.make_directory_all(directory), nil) {return}
+	party_path := fmt.tprintf("%s/party.png", directory)
+	if !testing.expect_value(t, os.write_entire_file(party_path, BUILTIN_EMOJI[0].png), nil) {return}
+	broken_path := fmt.tprintf("%s/broken.png", directory)
+	if !testing.expect_value(t, os.write_entire_file(broken_path, []u8{0}), nil) {return}
+	custom_emoji_scan()
+	defer {
+		emoji_preview_finish(.Discard)
+		session_textures_clear(&custom_emoji_textures)
+		for name in custom_emoji_names {delete(name)}
+		delete(custom_emoji_names)
+		emoji_sources_clear()
+	}
+
+	party := custom_tex_by_code("party")
+	testing.expect(t, emoji_unfilled(party), "the layout must not decode the file")
+	testing.expect(t, emoji_unfilled(custom_tex_by_code("broken")))
+	_, inline := shortcode_at(":party:", 0)
+	testing.expect_value(t, inline, party)
+
+	ui: Ui_State
+	for _ in 0 ..< 100 {
+		if !emoji_unfilled(custom_tex_by_code("party")) &&
+		   !emoji_unfilled(custom_tex_by_code("broken")) {break}
+		settings_emoji_tick(&ui)
+		emoji_preview_finish(.Publish)
+	}
+	testing.expect_value(t, custom_tex_by_code("party"), party)
+	testing.expect_value(t, party.width, i32(128))
+	_, broken := shortcode_at(":broken:", 0)
+	testing.expect(t, broken == nil, "a bad file renders as text")
+}
+
 @(test)
 test_inline_custom_emoji :: proc(t: ^testing.T) {
 	if !test_isolated("test_inline_custom_emoji") {return}
@@ -234,6 +297,7 @@ test_inline_custom_emoji :: proc(t: ^testing.T) {
 			if tex != nil {rl.UnloadTexture(tex^); free(tex); tex = nil}
 		}
 	}
+	builtin_emoji_wait()
 	text := strings.builder_make(context.temp_allocator)
 	for asset in BUILTIN_EMOJI {
 		remote_emoji_tex[asset.code] = &received
@@ -460,6 +524,7 @@ test_standalone_custom_emoji :: proc(t: ^testing.T) {
 		return {}, false
 	}
 
+	builtin_emoji_wait()
 	marmot_tex := builtin_tex_by_code("marmot")
 	if !testing.expect(t, marmot_tex != nil) {return}
 	inline_px := f32(BODY_FS) + 4

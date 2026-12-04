@@ -1526,7 +1526,9 @@ DrawRectangleGradientH :: proc(x, y, w, h: f32, left, right: Color) {
 	sdl.RenderGeometry(state.renderer, nil, raw_data(vertices[:]), 4, raw_data(indices[:]), 6)
 }
 
+// A texture without an SDL texture yet (still decoding) draws nothing.
 DrawTextureRect :: proc(texture: ^Texture2D, x, y, w, h: f32, tint: Color) {
+	if texture.tex == nil {return}
 	sdl.SetTextureColorMod(texture.tex, tint.r, tint.g, tint.b)
 	sdl.SetTextureAlphaMod(texture.tex, tint.a)
 	dest := sdl.FRect{x, y, w, h}
