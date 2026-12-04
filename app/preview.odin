@@ -21,6 +21,7 @@ Preview_Kind :: enum {
 	Gcode,
 	Model_Loading,
 	Attachment_Loading,
+	Downloading, // fetching an attachment's bytes for preview_show
 	Attachment_Failed,
 	Video,
 	Pdf,
@@ -530,12 +531,7 @@ slide_original_request :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 	if _, seen := original_textures[s.key]; seen || media_inflight[{s.key, .Original}] {return}
 	group := ui.chats[ui.selected].group_id
-	page := timeline_page
-	if timeline_job == nil ||
-	   string(timeline_job.group) != group ||
-	   string(timeline_job.account) != ui.account_ref {page = nil}
-	reference, _ := page_media_ref(page, s.msg_id, s.att)
-	if reference == nil {reference = group_file_ref(ui, group, s.msg_id, s.att)}
+	reference, _ := held_media_ref(ui, group, s.msg_id, s.att)
 	if reference == nil {return}
 	media_enqueue(
 		client,
@@ -613,6 +609,26 @@ lightbox_fly :: proc(ui: ^Ui_State) {
 	fly(from, to, slide.tex, "", {}, shape = .Card)
 }
 
+// Opens a tile's attachment in the preview modal, which shows the download
+// until the bytes land (fetch_finish). pdf_page >= 0 opens that page
+// fullscreen.
+@(private = "file")
+preview_fetch :: proc(ui: ^Ui_State, client: ^marmot.Client, ref: Model_Ref, pdf_page := -1) {
+	preview_close()
+	preview = {
+		kind = .Downloading,
+		name = strings.clone(ref.name),
+	}
+	preview_shown = true
+	pick := Att_Pick{ui.chats[ui.selected].group_id, ref.msg_id, ref.att, ref.name}
+	job := fetch_start(ui, client, .Open, pick)
+	if job == nil {
+		preview.kind = .Attachment_Failed
+		return
+	}
+	job.pdf_page = pdf_page
+}
+
 // Click a model tile: open the same file in the preview modal, where
 // the inspector lives. A press that turned into an orbit drag is not
 // a click, so rotating the tile never opens the modal.
@@ -623,25 +639,7 @@ handle_model_click :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if att_hover.msg_id != "" || ui.selected < 0 || ui.selected >= len(ui.chats) {
 		return
 	}
-
-	result, ok := fetch_attachment(
-		ui,
-		client,
-		ui.chats[ui.selected].group_id,
-		model_hover.msg_id,
-		model_hover.att,
-	)
-	if !ok {
-		set_status(
-			ui,
-			fmt.aprintf(tr("Couldn't open %s. Please try again."), model_hover.name),
-			.Error,
-		)
-		return
-	}
-	defer marmot.media_download_result_free(result)
-	// preview_show takes ownership, and the result is freed here.
-	preview_show(model_hover.name, clone_bytes(result.plaintext[:result.plaintext_len]))
+	preview_fetch(ui, client, model_hover)
 }
 
 // Click a source tile: the full file in the preview modal, which
@@ -655,24 +653,7 @@ handle_code_click :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if att_hover.msg_id != "" || ui.selected < 0 || ui.selected >= len(ui.chats) {
 		return
 	}
-
-	result, ok := fetch_attachment(
-		ui,
-		client,
-		ui.chats[ui.selected].group_id,
-		code_hover.msg_id,
-		code_hover.att,
-	)
-	if !ok {
-		set_status(
-			ui,
-			fmt.aprintf(tr("Couldn't open %s. Please try again."), code_hover.name),
-			.Error,
-		)
-		return
-	}
-	defer marmot.media_download_result_free(result)
-	preview_show(code_hover.name, clone_bytes(result.plaintext[:result.plaintext_len]))
+	preview_fetch(ui, client, code_hover)
 }
 
 @(private)
@@ -688,26 +669,7 @@ handle_pdf_full :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if att_hover.msg_id != "" || ui.selected < 0 || ui.selected >= len(ui.chats) {
 		return
 	}
-	result, ok := fetch_attachment(
-		ui,
-		client,
-		ui.chats[ui.selected].group_id,
-		pdf_full_hover.msg_id,
-		pdf_full_hover.att,
-	)
-	if !ok {
-		set_status(
-			ui,
-			fmt.aprintf(tr("Couldn't open %s. Please try again."), pdf_full_hover.name),
-			.Error,
-		)
-		return
-	}
-	defer marmot.media_download_result_free(result)
-	preview_show(pdf_full_hover.name, clone_bytes(result.plaintext[:result.plaintext_len]))
-	if preview.kind != .Pdf {return}
-	preview.pdf.page = clamp(pdf_full_page, 0, preview.pdf.pages - 1)
-	preview.pdf_fullscreen = true
+	preview_fetch(ui, client, pdf_full_hover, max(pdf_full_page, 0))
 }
 
 // Drop every failed (nil) entry from the image session cache and
@@ -750,27 +712,32 @@ copy_preview_image :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		clipboard_copy_progress(ui, job.name)
 		return
 	}
-	bytes := preview.bytes
-	name := preview.name
-	result: ^marmot.Media_Download_Result
-	if preview.kind == .Slides {
-		s := &preview.slides[preview.slide]
-		if s.tex == nil || ui.selected < 0 || ui.selected >= len(ui.chats) {
-			return
-		}
-		ok: bool
-		result, ok = fetch_attachment(ui, client, ui.chats[ui.selected].group_id, s.msg_id, s.att)
-		if !ok {
+	if preview.kind != .Slides {
+		preview_copy_bytes(ui, preview.name, preview.bytes)
+		return
+	}
+	s := &preview.slides[preview.slide]
+	if s.tex == nil || ui.selected < 0 || ui.selected >= len(ui.chats) {
+		return
+	}
+	if !fetch_running(.Copy) {
+		pick := Att_Pick{ui.chats[ui.selected].group_id, s.msg_id, s.att, s.name}
+		job := fetch_start(ui, client, .Copy, pick)
+		if job == nil {
 			toast(ui, fmt.tprintf(tr("Couldn't copy %s. Please try again."), s.name))
 			return
 		}
-		bytes = result.plaintext[:result.plaintext_len]
-		name = s.name
+		clipboard_copy_progress(ui, s.name)
+		job.busy_toast = strings.clone(ui.toast)
+		return
 	}
-	defer if result != nil {
-		marmot.media_download_result_free(result)
-	}
+	clipboard_copy_progress(ui, s.name)
+}
 
+// Offers a copy of an image's bytes to the clipboard, converting it to PNG
+// on a worker when it isn't one.
+@(private)
+preview_copy_bytes :: proc(ui: ^Ui_State, name: string, bytes: []u8) {
 	offer := new(Clipboard_Image)
 	offer.allocator = context.allocator
 	offer.original = make([]u8, len(bytes))
@@ -1047,7 +1014,11 @@ preview_modal :: proc(ui: ^Ui_State) {
 				if preview.kind == .Code && preview.attachment.msg_id == "" {
 					micro_button("PvCopyCode", tr("Copy"))
 				}
-				stored := !slides || preview.slides[preview.slide].msg_id != ""
+				// Nothing to save until a download lands.
+				stored :=
+					(!slides || preview.slides[preview.slide].msg_id != "") &&
+					preview.kind != .Downloading &&
+					!(preview.kind == .Attachment_Failed && preview.attachment.msg_id == "")
 				if stored &&
 				   (preview.kind == .Image ||
 						   (slides && preview.slides[preview.slide].tex != nil)) {
@@ -1600,6 +1571,13 @@ preview_modal :: proc(ui: ^Ui_State) {
 						)
 					}
 				}
+
+			case .Downloading:
+				nendo.text(
+					fmt.tprintf(tr("Downloading %s…"), arc_short_name(preview.name)),
+					{font = FONT_BODY, size = 13, color = TEXT},
+				)
+				busy_bar("PvDownloadBusy")
 
 			case .Attachment_Loading:
 				nendo.text(tr("Loading…"), {font = FONT_BODY, size = 13, color = TEXT})

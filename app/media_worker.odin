@@ -346,8 +346,8 @@ reaction_emoji_enqueue :: proc(client: ^marmot.Client, account, group: cstring, 
 }
 
 // Deep copy, so a job outlives the timeline page or list it came from.
-// media_job_free releases it.
-@(private = "file")
+// media_ref_free releases it.
+@(private)
 media_ref_clone :: proc(
 	ref: ^marmot.Media_Attachment_Reference,
 ) -> marmot.Media_Attachment_Reference {
@@ -363,6 +363,16 @@ media_ref_clone :: proc(
 	}
 	r.locators = raw_data(locators)
 	return r
+}
+
+@(private)
+media_ref_free :: proc(r: ^marmot.Media_Attachment_Reference) {
+	for value in ([]cstring{r.ciphertext_sha256, r.plaintext_sha256, r.nonce_hex, r.file_name, r.media_type, r.source_epoch_identity, r.dim, r.thumbhash}) {delete(value)}
+	for locator in r.locators[:r.locators_len] {
+		delete(locator.kind)
+		delete(locator.value)
+	}
+	delete(r.locators[:r.locators_len])
 }
 
 // Point a reaction job at its image: the group's kind-7 whose emoji tag
@@ -615,13 +625,9 @@ media_publish :: proc(job: ^Media_Job) {
 
 @(private)
 media_job_free :: proc(job: ^Media_Job) {
-	r := &job.reference
-	for value in ([]cstring{job.account, job.group, r.ciphertext_sha256, r.plaintext_sha256, r.nonce_hex, r.file_name, r.media_type, r.source_epoch_identity, r.dim, r.thumbhash}) {delete(value)}
-	for locator in r.locators[:r.locators_len] {
-		delete(locator.kind)
-		delete(locator.value)
-	}
-	delete(r.locators[:r.locators_len])
+	delete(job.account)
+	delete(job.group)
+	media_ref_free(&job.reference)
 	delete_key(&media_inflight, Media_Key{job.key, job.kind})
 	delete(job.key)
 	delete(job.emoji_set)

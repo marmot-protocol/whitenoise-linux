@@ -1,15 +1,14 @@
 // Attachment saving: any media reference on any message can be saved
 // to disk. Entry points are the unsupported-file chip (click) and the
 // per-attachment "Save …" rows in the message context menu. Both open
-// the native save dialog; when the path arrives, the bytes are
-// re-fetched from the record and written.
+// the native save dialog; when the path arrives, a worker fetches the
+// bytes from the record and writes them (attachment_fetch.odin).
 //
 //   chip / ctx row → start_att_save (remembers the pick, opens dialog)
-//   frame loop     → rl.SavedFiles() → save_attachment (fetch + write)
+//   frame loop     → rl.SavedFiles() → save_attachment (starts the fetch)
 package main
 
 import "core:fmt"
-import "core:os"
 import "core:strings"
 
 import marmot "../marmot"
@@ -113,10 +112,8 @@ handle_att_click :: proc(ui: ^Ui_State) {
 	start_att_save(pick)
 }
 
-// The dialog produced a destination: re-find the record, download the
-// blob, write it.
-// ponytail: blocks the UI thread like every other media fetch here;
-// moves to the worker with the subscriptions phase.
+// The dialog produced a destination: fetch and write it on a worker. A
+// busy toast names the file until the result replaces it.
 save_attachment :: proc(ui: ^Ui_State, client: ^marmot.Client, path: string) {
 	defer {
 		delete(pending_save.group)
@@ -124,90 +121,23 @@ save_attachment :: proc(ui: ^Ui_State, client: ^marmot.Client, path: string) {
 		delete(pending_save.name)
 		pending_save = {}
 	}
-
-	fail :: proc(ui: ^Ui_State, name: string) {
-		set_status(ui, fmt.aprintf(tr("Couldn't save %s. Please try again."), name), .Error)
-	}
-
-	if pending_blob != nil {
-		defer {
-			delete(pending_blob)
-			pending_blob = nil
-		}
-		if os.write_entire_file(path, pending_blob) != nil {
-			fail(ui, pending_save.name)
-		} else {
-			set_status(ui, fmt.aprintf(tr("Saved %s."), path), .Info)
-			status_reveal_file(ui, path)
-		}
+	blob := pending_blob
+	pending_blob = nil
+	if blob == nil && pending_save.msg_id == "" {
 		return
 	}
-	if pending_save.msg_id == "" {
+	job := fetch_start(ui, client, .Save, pending_save, path, blob)
+	if job == nil {
+		set_status(
+			ui,
+			fmt.aprintf(tr("Couldn't save %s. Please try again."), pending_save.name),
+			.Error,
+		)
 		return
 	}
-
-	result, ok := fetch_attachment(
-		ui,
-		client,
-		pending_save.group,
-		pending_save.msg_id,
-		pending_save.index,
-	)
-	if !ok {
-		fail(ui, pending_save.name)
-		return
-	}
-	defer marmot.media_download_result_free(result)
-
-	if os.write_entire_file(path, result.plaintext[:result.plaintext_len]) != nil {
-		fail(ui, pending_save.name)
-		return
-	}
-	set_status(ui, fmt.aprintf(tr("Saved %s."), path), .Info)
-	status_reveal_file(ui, path)
-}
-
-// Use the retained window's media reference, or query if its chat was left.
-// Shared by save_attachment and the lightbox "Copy image".
-fetch_attachment :: proc(
-	ui: ^Ui_State,
-	client: ^marmot.Client,
-	group, msg_id: string,
-	index: int,
-) -> (
-	result: ^marmot.Media_Download_Result,
-	ok: bool,
-) {
-	query := marmot.Timeline_Message_Query {
-		group_id_hex = strings.clone_to_cstring(group, context.temp_allocator),
-		has_limit    = true,
-		limit        = 100,
-	}
-	page := timeline_page
-	if timeline_job == nil ||
-	   string(timeline_job.group) != group ||
-	   string(timeline_job.account) != ui.account_ref {page = nil}
-	account := strings.clone_to_cstring(ui.account_ref, context.temp_allocator)
-	owned := page == nil
-	if owned {
-		if marmot.timeline_messages(client, account, &query, &page) != .OK {return}
-	}
-	defer {if owned {marmot.timeline_page_free(page)}}
-
-	reference, found := page_media_ref(page, msg_id, index)
-	if found && reference == nil {return}
-	if reference == nil {reference = group_file_ref(ui, group, msg_id, index)}
-	if reference == nil {return}
-	group_c := strings.clone_to_cstring(group, context.temp_allocator)
-	if marmot.download_media(client, account, group_c, reference, &result) != .OK {
-		fmt.eprintfln("media: download failed: %s", marmot.last_error())
-		return
-	}
-	// The chip's size label learns from any download that passes by.
-	if sha := reference.plaintext_sha256; sha != nil && string(sha) not_in blob_sizes {
-		blob_sizes[strings.clone(string(sha))] = i64(result.plaintext_len)
-	}
-	return result, true
+	toast(ui, fmt.tprintf(tr("Saving %s…"), pending_save.name))
+	ui.toast_busy = true
+	job.busy_toast = strings.clone(ui.toast)
 }
 
 // The attachment reference in a timeline page. found reports whether the

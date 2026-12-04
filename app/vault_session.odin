@@ -114,6 +114,7 @@ session_stop_worker :: proc(t: ^thread.Thread) {
 	timeline_stop()
 	members_stop()
 	contacts_stop()
+	fetch_stop()
 	group_files_stop()
 	export_stop(ui)
 	search_stop()
