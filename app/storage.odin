@@ -10,6 +10,7 @@ import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:strings"
+import "core:thread"
 import "core:time"
 
 import "nendo"
@@ -141,34 +142,110 @@ backup_password_valid :: proc(ui: ^Ui_State) -> bool {
 	)
 }
 
-backup_close :: proc(ui: ^Ui_State) {
-	mem.zero_slice(backup_confirm[:]); clear(&backup_confirm)
+@(private = "file")
+backup_forget_password :: proc(ui: ^Ui_State) {
+	if ui.ed_target == &ui.backup_pw || ui.ed_target == &backup_confirm {editor_forget(ui)}
+	session_buffer_forget(&backup_confirm)
+	session_buffer_forget(&ui.backup_pw)
 	backup_confirm_focus = false
 	backup_check = {}
-	backup_error = ""
-	mem.zero_slice(ui.backup_pw[:])
-	ui.backup_mode = .None
 	ui.backup_pw_required = false
-	clear(&ui.backup_pw)
+}
+
+backup_close :: proc(ui: ^Ui_State) {
+	backup_forget_password(ui)
+	backup_error = ""
+	ui.backup_mode = .None
 	delete(ui.backup_blob)
 	ui.backup_blob = nil
 	ui.focus = .Compose
 }
 
-// Seal the manifest and hand it to the save dialog.
-backup_create :: proc(ui: ^Ui_State) {
-	plain, packed := backup_pack()
-	if !packed {
-		set_status(ui, tr("Couldn't create the backup. Please try again."), .Error)
+@(private)
+Backup_Work :: struct {
+	worker:   ^thread.Thread,
+	mode:     Backup_Mode,
+	password: [dynamic]u8,
+	blob:     []u8,
+	result:   []u8,
+}
+
+@(private = "file")
+backup_start :: proc(ui: ^Ui_State) {
+	job := new(Backup_Work)
+	job.mode = ui.backup_mode
+	job.password, ui.backup_pw = ui.backup_pw, {}
+	job.blob, ui.backup_blob = ui.backup_blob, nil
+	backup_forget_password(ui)
+	backup_error = ""
+	job.worker = thread.create(proc(t: ^thread.Thread) {
+		context.allocator = reload_allocator()
+		defer free_all(context.temp_allocator)
+		job := (^Backup_Work)(t.data)
+		if job.mode == .Create {
+			if plain, ok := backup_pack(); ok {
+				job.result = backup_seal(plain, string(job.password[:]))
+				mem.zero_slice(plain)
+			}
+		} else {
+			job.result, _ = backup_open(job.blob, string(job.password[:]))
+		}
+		session_buffer_forget(&job.password)
+		frame_wake()
+	})
+	job.worker.data = job
+	ui.backup_job = job
+	thread.start(job.worker)
+}
+
+@(private)
+backup_stop :: proc(ui: ^Ui_State) {
+	job := ui.backup_job
+	if job == nil {return}
+	thread.join(job.worker)
+	thread.destroy(job.worker)
+	mem.zero_slice(job.result)
+	delete(job.result)
+	delete(job.blob)
+	free(job)
+	ui.backup_job = nil
+}
+
+@(private)
+backup_drain :: proc(ui: ^Ui_State) {
+	job := ui.backup_job
+	if job == nil || !thread.is_done(job.worker) {return}
+	thread.join(job.worker)
+	defer backup_stop(ui)
+	if ui.backup_mode == .None {return}
+	if job.mode == .Create {
+		if job.result == nil {
+			backup_error = tr("Couldn't create the backup. Please try again.")
+			return
+		}
+		backup_choose_destination(ui, job.result)
+		job.result = nil
 		return
 	}
-	sealed := backup_seal(plain, string(ui.backup_pw[:]))
-	defer delete(sealed)
+	ui.backup_blob, job.blob = job.blob, nil
+	if job.result == nil {
+		backup_error = tr("Couldn't open the backup. Double-check the password and try again.")
+		return
+	}
+	backup_apply(ui, job.result)
+}
 
-	start_blob_save(BACKUP_FILE_NAME, sealed)
-	backup_saving = true // after the call: start_blob_save clears it
+@(private = "file")
+backup_choose_destination :: proc(ui: ^Ui_State, sealed: []u8) {
+	start_blob_save(BACKUP_FILE_NAME, sealed, take_ownership = true)
+	backup_saving = true
 	backup_close(ui)
 	ui.backup_mode = .Saving
+}
+
+@(private = "file")
+backup_control_state :: proc(ui: ^Ui_State) -> Settings_Control_State {
+	return ui.backup_job == nil && !ui.picking_backup ? .Enabled : .Disabled
 }
 
 // The save dialog wrote the archive: stamp the receipt.
@@ -196,15 +273,8 @@ backup_stage :: proc(ui: ^Ui_State, path: string) {
 	ui.focus = .BackupPw
 }
 
-backup_import :: proc(ui: ^Ui_State) {
-	plain, opened := backup_open(ui.backup_blob, string(ui.backup_pw[:]))
-	if !opened {
-		backup_error = tr("Couldn't open the backup. Double-check the password and try again.")
-		clear(&ui.backup_pw)
-		return
-	}
-	defer delete(plain)
-
+@(private = "file")
+backup_apply :: proc(ui: ^Ui_State, plain: []u8) {
 	written, restored := backup_restore(plain)
 	if !restored {
 		backup_error = tr("Couldn't read the backup. Please try again.")
@@ -311,7 +381,7 @@ settings_storage :: proc(ui: ^Ui_State) {
 					"Pack your settings, drafts, custom emoji, and themes into one encrypted file.",
 				),
 			)
-			settings_button("BackupBtn", tr("Create backup..."))
+			settings_button("BackupBtn", tr("Create backup..."), state = backup_control_state(ui))
 		}
 		settings_divider()
 		if nendo.box(nendo.id("RowImport"))(action_row) {
@@ -323,6 +393,7 @@ settings_storage :: proc(ui: ^Ui_State) {
 				"ImportBtn",
 				ui.keys_confirm == "ImportBtn" ? tr("Confirm import") : tr("Import..."),
 				DANGER,
+				backup_control_state(ui),
 			)
 		}
 		settings_divider()
@@ -392,6 +463,7 @@ handle_storage :: proc(ui: ^Ui_State) {
 		}
 		return
 	}
+	if backup_control_state(ui) == .Disabled {return}
 	if clicked("BackupBtn") {
 		backup_close(ui)
 		ui.backup_mode = .Create
@@ -412,13 +484,15 @@ handle_storage :: proc(ui: ^Ui_State) {
 // The modal owns input while open, on the settings page and on the
 // login screen alike.
 handle_backup :: proc(ui: ^Ui_State) {
-	if ui.backup_mode == .Saving {
+	if ui.backup_job != nil || ui.backup_mode == .Saving {
 		if clicked("BackupCancel") ||
 		   clicked("BackupClose") ||
 		   rl.IsKeyPressed(.ESCAPE) ||
-		   rl.SaveDialogCancelled() {
-			backup_saving = false
-			delete(pending_blob); pending_blob = nil
+		   (ui.backup_mode == .Saving && rl.SaveDialogCancelled()) {
+			if ui.backup_mode == .Saving {
+				backup_saving = false
+				delete(pending_blob); pending_blob = nil
+			}
 			backup_close(ui)
 		}
 		return
@@ -450,12 +524,8 @@ handle_backup :: proc(ui: ^Ui_State) {
 		ui.focus = .BackupPw
 		return
 	}
-	if ui.backup_mode == .Create {
-		if !backup_password_valid(ui) {return}
-		backup_create(ui)
-	} else {
-		backup_import(ui)
-	}
+	if ui.backup_mode == .Create && !backup_password_valid(ui) {return}
+	backup_start(ui)
 }
 
 // ── Modal ───────────────────────────────────────────────────────────
@@ -505,12 +575,11 @@ backup_modal :: proc(ui: ^Ui_State) {
 
 		blurb :=
 			creating ? tr("Pick a password to encrypt the backup with. Without it the file cannot be opened again.") : tr("Enter the password this backup was created with. The settings, drafts, custom emoji, and themes on this device will be replaced.")
-		if backup_shown == .Saving {
-			nendo.text(
-				tr("Choose where to save the backup."),
-				{font = FONT_BODY, size = 13, color = TEXT},
-			)
-			busy_bar("BackupSaveProgress")
+		if ui.backup_job != nil || backup_shown == .Saving {
+			message := ui.backup_job == nil ? tr("Choose where to save the backup.") :
+				creating ? tr("Encrypting your backup…") : tr("Opening your backup…")
+			nendo.text(message, {font = FONT_BODY, size = 13, color = TEXT})
+			busy_bar("BackupProgress")
 			settings_button("BackupCancel", tr("Cancel"))
 			return
 		}

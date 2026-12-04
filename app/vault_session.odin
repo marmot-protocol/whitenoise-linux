@@ -96,6 +96,7 @@ session_stop_worker :: proc(t: ^thread.Thread) {
 	xdc_session_clear()
 	save_settings(ui)
 	settings_stop(ui)
+	backup_stop(ui)
 	auth_stop()
 	stage_files_stop()
 	account_jobs_stop()

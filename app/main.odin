@@ -2077,6 +2077,7 @@ app_main :: proc() {
 			}
 			// Drain after input: Enter finishing dictation must not send its result.
 			stt_tick(&ui)
+			backup_drain(&ui)
 
 			// Destination chosen in the save dialog: fetch and write.
 			saved := rl.SavedFiles()

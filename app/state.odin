@@ -960,6 +960,7 @@ Ui_State :: struct {
 	picking_emoji:                       bool, // route the next picked file to custom emoji
 	picking_backup:                      bool, // route the next picked file to the backup import
 	backup_mode:                         Backup_Mode, // "" = closed; else the password modal
+	backup_job:                          ^Backup_Work,
 	backup_pw:                           [dynamic]u8, // its password box (masked)
 	backup_pw_required:                  bool, // rejected an empty password in the modal
 	backup_blob:                         []u8, // the picked .wnbk awaiting its password

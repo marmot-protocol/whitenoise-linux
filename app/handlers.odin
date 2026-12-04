@@ -183,7 +183,7 @@ handle_login :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		return
 	}
 	if ui.picking_backup {return}
-	if auth_job == nil && ui.login_method == .Menu && clicked("LoginBackup") {
+	if auth_job == nil && ui.backup_job == nil && ui.login_method == .Menu && clicked("LoginBackup") {
 		ui.picking_backup = true
 		rl.OpenFileDialog(false)
 		return

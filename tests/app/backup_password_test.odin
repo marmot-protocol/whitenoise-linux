@@ -1,9 +1,11 @@
 package main
 
 import "base:runtime"
+import "core:os"
 import "core:strings"
 import "core:testing"
 import "core:text/edit"
+import "core:thread"
 import "nendo"
 import rl "sdlrl"
 
@@ -39,8 +41,13 @@ backup_password_dispatch :: proc(t: ^testing.T) {
 	ui.prefs.reduce_motion = true
 	edit.init(&ui.ed, context.allocator, context.allocator)
 	g_ui, g_prefs = &ui, &ui.prefs
-	defer {g_ui, g_prefs = nil, nil; forced_release = false; backup_close(&ui)
-		delete(ui.backup_pw)}
+	defer {
+		g_ui, g_prefs = nil, nil
+		forced_release = false
+		backup_stop(&ui)
+		backup_close(&ui)
+		edit.destroy(&ui.ed)
+	}
 	settings_open(&ui, nil, .Privacy, "BackupBtn")
 	frame :: proc(ui: ^Ui_State) -> []nendo.Render_Command {
 		nendo.set_pointer({-100, -100}, .Up)
@@ -148,6 +155,9 @@ backup_password_dispatch :: proc(t: ^testing.T) {
 				handle_backup(&ui)
 				rl.PushKey(.ENTER, false)
 				rl.WindowShouldClose()
+				if !testing.expect(t, ui.backup_job != nil) {return}
+				thread.join(ui.backup_job.worker)
+				backup_drain(&ui)
 				testing.expect_value(t, ui.backup_mode, Backup_Mode.Import)
 				testing.expect_value(t, len(ui.backup_pw), 0)
 				testing.expect_value(t, ui.client_status, "")
@@ -177,5 +187,60 @@ backup_password_dispatch :: proc(t: ^testing.T) {
 			testing.expect_value(t, len(ui.backup_pw), 0)
 			testing.expect_value(t, len(ui.backup_blob), 0)
 		}
+	}
+
+	home, err := os.make_directory_temp("", "wn-backup-*", context.temp_allocator)
+	if !testing.expect_value(t, err, nil) {return}
+	defer os.remove_all(home)
+	settings_test_dir, data_home = home, home
+	if !testing.expect_value(t, os.make_directory_all(config_dir()), nil) {return}
+	source := settings_path(filename = "hidden.json")
+	if !testing.expect_value(t, os.write_entire_file(source, "original"), nil) {return}
+	PASSWORD :: "marmot on burrowed time thimble lantern"
+	submit :: proc(ui: ^Ui_State, password: string) {
+		append(&ui.backup_pw, password)
+		rl.PushKey(.ENTER, true)
+		handle_backup(ui)
+		rl.PushKey(.ENTER, false)
+		rl.WindowShouldClose()
+	}
+
+	ui.backup_mode, ui.focus = .Create, .BackupPw
+	append(&backup_confirm, PASSWORD)
+	submit(&ui, PASSWORD)
+	if !testing.expect(t, ui.backup_job != nil && pending_blob == nil) {return}
+	commands := frame(&ui)
+	rl.BeginDrawing()
+	render_nendo(commands)
+	rl.EndDrawing()
+	testing.expect(t, nendo.element(nendo.id("BackupProgress")).found)
+	testing.expect(t, !nendo.element(nendo.id("BackupGo")).found)
+	thread.join(ui.backup_job.worker)
+	backup_drain(&ui)
+	testing.expect_value(t, ui.backup_mode, Backup_Mode.Saving)
+	if !testing.expect(t, len(pending_blob) > BACKUP_HEADER) {return}
+	archive := settings_path(filename = "test.wnbk")
+	if !testing.expect_value(t, os.write_entire_file(archive, pending_blob), nil) {return}
+	delete(pending_blob); pending_blob = nil
+	backup_saving = false
+	backup_close(&ui)
+	if !testing.expect_value(t, os.write_entire_file(source, "changed"), nil) {return}
+
+	for cancel in ([]bool{true, false}) {
+		backup_stage(&ui, archive)
+		submit(&ui, PASSWORD)
+		if !testing.expect(t, ui.backup_job != nil) {return}
+		if cancel {
+			rl.PushKey(.ESCAPE, true)
+			handle_backup(&ui)
+			rl.PushKey(.ESCAPE, false)
+			rl.WindowShouldClose()
+		}
+		thread.join(ui.backup_job.worker)
+		backup_drain(&ui)
+		data, read_err := os.read_entire_file(source, context.temp_allocator)
+		testing.expect_value(t, read_err, nil)
+		testing.expect_value(t, string(data), cancel ? "changed" : "original")
+		testing.expect_value(t, ui.backup_mode, Backup_Mode.None)
 	}
 }
