@@ -155,7 +155,7 @@ session_stop :: proc(ui: ^Ui_State, client: ^marmot.Client, live: ^Live) {
 	worker.data = &job
 	thread.start(worker)
 	if ui.lock_requested {
-		for !thread.is_done(worker) {
+		for !thread.is_done(worker) && dev_resume() {
 			// Consume close events, but do not destroy the window until every
 			// client borrower has joined. The gate observes close afterwards.
 			rl.WindowShouldClose()
@@ -163,6 +163,7 @@ session_stop :: proc(ui: ^Ui_State, client: ^marmot.Client, live: ^Live) {
 			if !rl.IsWindowVisible() {rl.Wait(IDLE_REFRESH_MS)}
 			lock_wait_frame()
 		}
+		dev_begin_cleanup()
 	}
 	thread.join(worker)
 	thread.destroy(worker)

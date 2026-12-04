@@ -40,7 +40,9 @@ when #config(WN_RELOAD, false) {
 		@(private)
 		wn_dev_reload :: proc "c" (gate: Dev_Reload_Gate) -> Dev_Reload_Action ---
 		@(private = "file")
-		wn_dev_cleanup :: proc "c" (started: bool) ---
+		wn_dev_begin_cleanup :: proc "c" () ---
+		@(private = "file")
+		wn_dev_resume :: proc "c" () -> bool ---
 	}
 
 	@(export, private)
@@ -66,8 +68,14 @@ when #config(WN_RELOAD, false) {
 }
 
 @(private)
-dev_cleanup :: proc(started: bool) {
-	when #config(WN_RELOAD, false) {wn_dev_cleanup(started)}
+dev_begin_cleanup :: proc() {
+	when #config(WN_RELOAD, false) {wn_dev_begin_cleanup()}
+}
+
+@(private)
+dev_resume :: proc() -> bool {
+	when #config(WN_RELOAD, false) {return wn_dev_resume()}
+	return true
 }
 
 @(private)

@@ -304,7 +304,7 @@ vault_gate :: proc(ui: ^Ui_State) -> bool {
 	defer editor_forget(ui)
 	defer gate_close()
 	defer gate_join()
-	defer dev_cleanup(true)
+	defer dev_begin_cleanup()
 	shot := os.get_env("WN_SHOT", context.temp_allocator) != ""
 	previous_height: i32 = -1
 	previous_setup := ui.vault_setup

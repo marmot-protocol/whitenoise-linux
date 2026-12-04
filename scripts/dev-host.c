@@ -22,9 +22,8 @@ static const char *manifest;
 static char loaded[PATH_MAX];
 static atomic_int dialogs;
 static atomic_int dialog_results;
-enum HostPhase { ACTIVE, CLEANUP, FORCING_EXIT };
-static atomic_bool stopping;
-static atomic_int phase;
+enum HostPhase { STOPPING = 1, CLEANUP = 2, FORCING_EXIT = 4 };
+static atomic_uint phase;
 static Uint64 next_poll;
 enum ReloadGate { RELOAD_BUSY, RELOAD_READY };
 enum ReloadAction { KEEP_RUNNING, RELOAD_APP, STOP_APP };
@@ -32,15 +31,27 @@ enum DialogKind { DIALOG_OPEN_ONE, DIALOG_OPEN_MANY, DIALOG_SAVE };
 
 static void stop(int sig) {
     (void)sig;
-    atomic_store(&stopping, true);
+    atomic_fetch_or(&phase, STOPPING);
 }
 
-void wn_dev_cleanup(bool started) {
-    int from = started ? ACTIVE : CLEANUP;
-    if (!atomic_compare_exchange_strong(&phase, &from, started ? CLEANUP : ACTIVE) &&
-        from == FORCING_EXIT) {
+static bool stop_requested(void) {
+    return atomic_load(&phase) & STOPPING;
+}
+
+void wn_dev_begin_cleanup(void) {
+    if (atomic_fetch_or(&phase, CLEANUP) & FORCING_EXIT) {
         _exit(1);
     }
+}
+
+bool wn_dev_resume(void) {
+    unsigned from = atomic_load(&phase);
+    while (from == CLEANUP) {
+        if (atomic_compare_exchange_weak(&phase, &from, 0)) {
+            return true;
+        }
+    }
+    return from == 0;
 }
 
 // Closing the session pipe requests a stop, even if the watcher was killed.
@@ -53,8 +64,8 @@ static int watch_watcher(void *data) {
     } while (n > 0 || (n < 0 && errno == EINTR));
     stop(0);
     SDL_Delay(*(const int *)data);
-    int from = ACTIVE;
-    if (atomic_compare_exchange_strong(&phase, &from, FORCING_EXIT)) {
+    unsigned from = STOPPING;
+    if (atomic_compare_exchange_strong(&phase, &from, STOPPING | FORCING_EXIT)) {
         _exit(1);
     }
     return 0;
@@ -137,7 +148,7 @@ SDL_Window *wn_dev_window(int width, int height, const char *title, const char *
 
 void wn_dev_wait_dialogs(void) {
     while (atomic_load(&dialogs)) {
-        if (stopping) {
+        if (stop_requested()) {
             exit(0);
         }
         SDL_PumpEvents();
@@ -182,7 +193,7 @@ void wn_dev_dialog(enum DialogKind kind, SDL_DialogFileCallback callback, const 
 // Called on the UI thread, between frames. Link a candidate first, so a
 // broken library cannot take down the working session.
 enum ReloadAction wn_dev_reload(enum ReloadGate gate) {
-    if (stopping) {
+    if (stop_requested()) {
         return STOP_APP;
     }
     if (gate == RELOAD_BUSY || atomic_load(&dialogs) || atomic_load(&dialog_results)) {
@@ -259,7 +270,7 @@ int main(int argc, char **argv) {
         SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11");
         fprintf(stderr, "dev: waiting for the X display\n");
         while (!SDL_Init(SDL_INIT_VIDEO)) {
-            if (stopping) {
+            if (stop_requested()) {
                 return 0;
             }
             SDL_Delay(500);
@@ -272,19 +283,18 @@ int main(int argc, char **argv) {
     argv[1] = argv[0];
     int generation = 0;
     for (;;) {
-        wn_dev_cleanup(false);
         module = next_module;
         run = next_run;
         next_module = NULL;
         char path[sizeof(loaded)];
         snprintf(path, sizeof(path), "%s", loaded);
         int reload = run(argc - 1, argv + 1, generation++);
-        wn_dev_cleanup(true);
+        wn_dev_begin_cleanup();
         ((AppInit)dlsym(module, "_odin_exit_point"))();
         dlclose(module);
         // Libraries live in just dev's session directory, one per build.
         unlink(path);
-        if (!reload || !next_module || stopping) {
+        if (!reload || !next_module || !wn_dev_resume()) {
             break;
         }
         fprintf(stderr, "dev: reloaded, window=%u\n", SDL_GetWindowID(window));
