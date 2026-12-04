@@ -113,7 +113,7 @@ while :; do
 			if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
 				launch "$@"
 			fi
-			"$HERE/scripts/vet-imports.sh" {WN_DEV_VAULT_FD}>&- || true
+			env "${ODIN_ROOT_ARG[@]}" "$HERE/scripts/vet-imports.sh" {WN_DEV_VAULT_FD}>&- || true
 		else
 			echo "==> build failed, keeping the running app"
 		fi
