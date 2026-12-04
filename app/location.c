@@ -193,12 +193,14 @@ static void start_done(GObject *source, GAsyncResult *result, gpointer data) {
 
 static void session_done(GObject *source, GAsyncResult *result, gpointer data) {
     Location *location = data;
-    GVariant *reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, NULL);
+    g_autoptr(GDBusMessage) message =
+        g_dbus_connection_send_message_with_reply_finish(G_DBUS_CONNECTION(source), result, NULL);
     if (location->finished) {
-        g_clear_pointer(&reply, g_variant_unref);
         return;
     }
-    if (!reply) {
+    GVariant *reply = message ? g_dbus_message_get_body(message) : NULL;
+    if (!reply || g_dbus_message_get_message_type(message) != G_DBUS_MESSAGE_TYPE_METHOD_RETURN ||
+        !g_variant_is_of_type(reply, G_VARIANT_TYPE("(o)"))) {
         finish(location, LOCATION_UNAVAILABLE);
         return;
     }
@@ -206,7 +208,6 @@ static void session_done(GObject *source, GAsyncResult *result, gpointer data) {
     g_variant_get(reply, "(&o)", &session);
     g_free(location->session);
     location->session = g_strdup(session);
-    g_variant_unref(reply);
 
     const char *token = strrchr(location->request, '/') + 1;
     GVariantBuilder options;
@@ -268,9 +269,12 @@ static void bus_ready(GObject *source, GAsyncResult *result, gpointer data) {
     g_free(session_token);
     g_free(token);
     location->creating = TRUE;
-    call(bus, PORTAL_NAME, PORTAL_PATH, LOCATION_IFACE, "CreateSession",
-         g_variant_new("(@a{sv})", g_variant_builder_end(&options)), G_VARIANT_TYPE("(o)"),
-         location->cancel, session_done, location);
+    g_autoptr(GDBusMessage) message =
+        g_dbus_message_new_method_call(PORTAL_NAME, PORTAL_PATH, LOCATION_IFACE, "CreateSession");
+    g_dbus_message_set_body(message, g_variant_new("(@a{sv})", g_variant_builder_end(&options)));
+    g_dbus_connection_send_message_with_reply(bus, message, G_DBUS_SEND_MESSAGE_FLAGS_NONE,
+                                              WN_LOCATION_TIMEOUT_MS, NULL, location->cancel,
+                                              session_done, location);
 }
 
 static void close_portal_object(Location *location, const char *path, const char *interface) {
