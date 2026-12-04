@@ -26,7 +26,13 @@ location_acquire :: proc(generation: u64) -> (pin: Geo_Point, ok: bool) {
 	// tool_exec is the curl-only OpenBSD broker contract. This helper
 	// is Linux-only and executes directly, exclusively on this worker.
 	child, start_error := os.process_start(
-		{command = {helper_path("wn-location")}, stdout = output_write},
+		{
+			command = {
+				helper_path("wn-location"),
+				"dev.ipf.whitenoise.staging" when WN_STAGING else "whitenoise",
+			},
+			stdout = output_write,
+		},
 	)
 	os.close(output_write)
 	if start_error != nil {return}

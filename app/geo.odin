@@ -1224,7 +1224,7 @@ geo_picker :: proc(ui: ^Ui_State) {
 		} else {
 			nendo.text(
 				tr(
-					"Your device asks for permission. Nothing is sent to the chat until you choose Send location.",
+					"Your device may ask for permission. Nothing is sent to the chat until you choose Send location.",
 				),
 				{font = FONT_BODY, size = 12, color = TEXT_DIM},
 			)
