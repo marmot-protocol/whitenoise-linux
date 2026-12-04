@@ -42,7 +42,7 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 					   keys_reveal_frames > 0)) {
 		keys_forget(ui)
 	}
-	if ui.settings_profile_return && (ui.page != .Profile || !ui.profile.editing) {
+	if ui.settings_profile_return && (ui.page != .Profile || (!ui.profile.editing && !ui.profile_edit_wait)) {
 		ui.settings_profile_return = false
 	}
 	if ui.sticker_open {handle_sticker_panel(ui); return}
@@ -542,13 +542,14 @@ profile_cancel :: proc(ui: ^Ui_State) {
 	if profile_text_pending(ui) {
 		return
 	}
-	if profile_dirty(ui) {confirm_ask(ui, .Discard_Profile, ""); return}
+	if ui.profile.editing && profile_dirty(ui) {confirm_ask(ui, .Discard_Profile, ""); return}
 	ui.focus = .Compose
 	profile_edit_finish(ui)
 }
 
 @(private)
 profile_edit_finish :: proc(ui: ^Ui_State) {
+	ui.profile_edit_wait = false
 	ui.profile.editing = false
 	if !ui.settings_profile_return {return}
 	ui.settings_profile_return = false
@@ -617,13 +618,22 @@ edit_profile_start :: proc(ui: ^Ui_State) {
 	ed_set(ui, &ui.lud16_input, ui.profile.lud16)
 }
 
+@(private)
+request_profile_edit :: proc(ui: ^Ui_State, client: ^marmot.Client) {
+	if ui.profile.editing || (ui.profile.loaded && !ui.profile_pending) {
+		edit_profile_start(ui)
+	} else {
+		ui.profile_edit_wait = true
+		load_profile(client, ui)
+	}
+}
+
 settings_edit_profile :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if client == nil || ui.account_ref == "" {return}
 	keys_forget(ui)
-	load_profile(client, ui)
 	ui.settings_profile_return = true
 	ui.page = .Profile
-	edit_profile_start(ui)
+	request_profile_edit(ui, client)
 }
 
 // Press-phase half of the Profile page: field focus clicks and the
@@ -753,7 +763,7 @@ handle_profile :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		if ui.profile.editing {
 			profile_cancel(ui)
 		} else {
-			edit_profile_start(ui)
+			request_profile_edit(ui, client)
 		}
 		return
 	}
@@ -786,7 +796,7 @@ handle_profile :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		publish_profile(ui, client)
 	}
 
-	if clicked("AddRelayBtn") {
+	if !ui.profile_pending && clicked("AddRelayBtn") {
 		if strings.trim_space(string(ui.relay_input[:])) == "" {
 			ui.focus = .Relay
 			ui.banner_seen = ""
@@ -813,7 +823,7 @@ handle_profile :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 	for relay, i in ui.profile.nip65 {
 		if nendo.pointer_over(nendo.id("RelayRemove", u32(i))) {
-			confirm_ask(ui, .Remove_Relay, relay, relay, i)
+			confirm_ask(ui, .Remove_Relay, relay, relay)
 			return
 		}
 	}
@@ -1075,7 +1085,8 @@ after_login :: proc(
 	health_refresh(ui, client)
 	if ui.location_open {geo_picker_close(ui)}
 	poll_close(ui)
-	keys_forget(ui); close_export(ui); session_string_forget(&ui.profile.nsec)
+	keys_forget(ui); close_export(ui)
+	profile_load_reset(ui)
 	kp_rows_free(&ui.kp_list); ui.kp_fetched = false
 	delete(ui.kp_own_json); ui.kp_own_json = ""
 	timing_start := time.tick_now()
@@ -1092,7 +1103,7 @@ after_login :: proc(
 	}
 	ui.add_account_open = false
 	ui.settings_profile_return = false
-	ui.profile = {}
+	if ui.page == .Profile || ui.page == .Settings {load_profile(client, ui)}
 }
 
 @(private = "file")
@@ -1252,11 +1263,10 @@ account_workspace_clear :: proc(ui: ^Ui_State) {
 	ui.editing, ui.replying = "", ""
 	photo_cancel(ui)
 	keys_forget(ui); close_export(ui)
-	session_string_forget(&ui.profile.nsec)
 	kp_rows_free(&ui.kp_list); ui.kp_fetched = false
 	delete(ui.kp_own_json); ui.kp_own_json = ""
 
-	ui.profile = {}
+	profile_load_reset(ui)
 	reset_profile_view(ui)
 	clear(&ui.contacts)
 }

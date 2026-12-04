@@ -10,6 +10,7 @@
 package main
 
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 
 import "nendo"
@@ -232,6 +233,8 @@ confirm_ask :: proc(
 	case .Leave_Group,
 	     .Leave_Chat,
 	     .Delete_Group,
+	     .Remove_Relay,
+	     .Remove_Inbox,
 	     .Reset_Devices,
 	     .Remove_Linked_Device,
 	     .Reject_Sign_In,
@@ -441,10 +444,16 @@ run_confirm :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		admin_op(ui, client, "demote", c.arg)
 	case .Decline_Invite:
 		decline_invite(ui, client)
-	case .Remove_Relay:
-		set_relays(ui, client, relays_without(ui.profile.nip65[:], c.idx))
-	case .Remove_Inbox:
-		set_inbox_relays(ui, client, relays_without(ui.profile.inbox[:], c.idx))
+	case .Remove_Relay, .Remove_Inbox:
+		if c.account != ui.account_ref {return}
+		if ui.profile_pending {
+			set_status(ui, tr("Wait for your relay lists to load and try again."), .Info)
+			return
+		}
+		relays := c.kind == .Remove_Relay ? ui.profile.nip65[:] : ui.profile.inbox[:]
+		if !slice.contains(relays, c.arg) {return}
+		updated := relays_without(relays, c.arg)
+		if c.kind == .Remove_Relay {set_relays(ui, client, updated)} else {set_inbox_relays(ui, client, updated)}
 	case .Sign_Out:
 		account_job_start(account_job_new(ui, client, .Sign_Out, c.arg))
 	case .Wipe_Account:
@@ -513,10 +522,10 @@ run_confirm :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 }
 
 // The relay list minus one entry, as the cstrings the setters take.
-relays_without :: proc(relays: []string, skip: int) -> []cstring {
+relays_without :: proc(relays: []string, skip: string) -> []cstring {
 	out := make([dynamic]cstring, context.temp_allocator)
-	for relay, i in relays {
-		if i != skip {
+	for relay in relays {
+		if relay != skip {
 			append(&out, strings.clone_to_cstring(relay, context.temp_allocator))
 		}
 	}

@@ -2149,9 +2149,7 @@ load_contact_relays :: proc(ui: ^Ui_State, client: ^marmot.Client, hex: string) 
 	if client == nil || len(hex) == 0 {
 		return
 	}
-	// "Shared with you" is measured against your own published lists,
-	// which load lazily with the Profile page. Idempotent, and every
-	// read behind it is local.
+	// Shared counts are updated when the account's own lists arrive.
 	load_profile(client, ui)
 
 	delete(rel_hex)
@@ -2191,6 +2189,16 @@ read_contact_relays :: proc(ui: ^Ui_State, client: ^marmot.Client, hex: string) 
 	append(&mine, ..ui.profile.inbox[:])
 	rel_mutual = merge_relays(relay_urls(lists.nip65), relay_urls(lists.inbox), mine[:], &rel_list)
 	return len(rel_list) > 0
+}
+
+@(private)
+contact_relays_update_shared :: proc(ui: ^Ui_State) {
+	rel_mutual = 0
+	for &relay in rel_list {
+		relay.mutual = slice.contains(ui.profile.nip65[:], relay.url) ||
+		              slice.contains(ui.profile.inbox[:], relay.url)
+		if relay.mutual {rel_mutual += 1}
+	}
 }
 
 // One published list as Odin strings, borrowed from the C allocation.

@@ -159,7 +159,7 @@ keys_public_layout :: proc(t: ^testing.T, ui: ^Ui_State) {
 		delete(ui.settings_search)
 	}
 	set_locale("en")
-	ui.profile.npub = NPUB
+	ui.profile.npub = strings.clone(NPUB)
 	settings_open(ui, nil, .Account, "NpubRow")
 	keys_expect_public_layout(t, ui, false)
 

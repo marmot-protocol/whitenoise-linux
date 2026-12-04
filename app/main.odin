@@ -1117,8 +1117,7 @@ app_main :: proc() {
 				load_profile(client, &ui)
 			case "profile-edit":
 				ui.page = .Profile
-				load_profile(client, &ui)
-				edit_profile_start(&ui)
+				request_profile_edit(&ui, client)
 			case "accounts":
 				ui.accounts_open = true
 			case "gsearch":
@@ -1601,6 +1600,8 @@ app_main :: proc() {
 			voice_poll() // drain the mic stream while recording
 			snd_release_idle()
 			screensaver_update()
+			drain_refresh(client, &ui)
+			profile_load_drain(&ui, client)
 			local_timing_end(.frame_update, frame_start)
 			build_start := time.tick_now()
 			settings_theme_preview_guard(&ui)
@@ -1653,7 +1654,6 @@ app_main :: proc() {
 			drain_kp()
 			drain_relays(&ui, client)
 			update_title(&ui)
-			drain_refresh(client, &ui)
 			drain_gimg(&ui)
 			drain_ppic(&ui)
 			drain_ov()

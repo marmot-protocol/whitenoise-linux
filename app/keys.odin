@@ -328,7 +328,12 @@ settings_account :: proc(ui: ^Ui_State) {
 		}
 		if nendo.box(nendo.id("NpubRow"))(npub_row) {
 			row_labels(tr("Public key (npub)"), tr("Safe to share. This is how people find you."))
-			if nendo.box(nendo.id_local("Actions"))(
+			if ui.profile_pending && !ui.profile.loaded {
+				if nendo.box(nendo.id("KeysProfileLoading"))({direction = .Column, gap = 4}) {
+					nendo.text(tr("Loading your public key..."), {font = FONT_BODY, size = 13, color = TEXT})
+					busy_bar("KeysProfileProgress")
+				}
+			} else if nendo.box(nendo.id_local("Actions"))(
 			{direction = .Wrap_Row, gap = 6, align = {x = .Right}},
 			) {
 				settings_nav_button("SettingsCopyNpub", tr("Copy"))

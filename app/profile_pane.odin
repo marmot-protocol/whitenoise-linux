@@ -193,29 +193,37 @@ profile_pane :: proc(ui: ^Ui_State) {
 				)
 			}
 			if nendo.box(nendo.id("ProfileHeadGap"))({width = nendo.grow()}) {}
-			if nendo.box(nendo.id("EditProfileBtn"))(
-			{
-				height = nendo.fit(min = settings_tap_size(32)),
-				padding = {left = 14, right = 14, top = 8, bottom = 8},
-				gap = 8,
-				align = {y = .Center},
-				color = ui.profile.editing ? (!text_pending && hovered() ? HOVER : ROW_BG) : ACCENT,
-				radius = rr(9),
-				border = ui.profile.editing ? nendo.Border{color = FIELD_BORDER, width = bw()} : {},
-			},
-			) {
-				if !ui.profile.editing {
-					nendo.text(ICON_PENCIL, {font = FONT_ICON, size = 12, color = ON_ACCENT})
+			if ui.profile.editing || !ui.profile_pending {
+				if nendo.box(nendo.id("EditProfileBtn"))(
+				{
+					height = nendo.fit(min = settings_tap_size(32)),
+					padding = {left = 14, right = 14, top = 8, bottom = 8},
+					gap = 8,
+					align = {y = .Center},
+					color = ui.profile.editing ? (!text_pending && hovered() ? HOVER : ROW_BG) : ACCENT,
+					radius = rr(9),
+					border = ui.profile.editing ? nendo.Border{color = FIELD_BORDER, width = bw()} : {},
+				},
+				) {
+					if !ui.profile.editing {
+						nendo.text(ICON_PENCIL, {font = FONT_ICON, size = 12, color = ON_ACCENT})
+					}
+					nendo.text(
+						ui.profile.editing ? tr("Cancel text edit") : tr("Edit profile"),
+						{
+							font = FONT_TITLE,
+							size = 13,
+							color = text_pending ? TEXT_LO : (ui.profile.editing ? TEXT : ON_ACCENT),
+						},
+					)
 				}
-				nendo.text(
-					ui.profile.editing ? tr("Cancel text edit") : tr("Edit profile"),
-					{
-						font = FONT_TITLE,
-						size = 13,
-						color = text_pending ? TEXT_LO : (ui.profile.editing ? TEXT : ON_ACCENT),
-					},
-				)
 			}
+		}
+
+		if ui.profile_pending {
+			nendo.text(tr("Loading your profile..."), {font = FONT_BODY, size = 13, color = TEXT})
+			busy_bar("ProfileLoadProgress")
+			if !ui.profile.loaded {return}
 		}
 
 		if ui.profile.editing && !text_pending {

@@ -355,6 +355,13 @@ PROFILE_CHECK_SECS :: 1.0
 @(private = "file")
 profile_checked: f64 = -1
 
+@(private)
+profile_refresh_completed :: proc(hex: string) -> bool {
+	sync.lock(&refresh_mutex)
+	defer sync.unlock(&refresh_mutex)
+	return slice.contains(refresh_done[:], hex)
+}
+
 // Directory updates have no reliable group event. Read a bounded rotating
 // batch on a worker; misses and relay completions enter the same queue.
 drain_refresh :: proc(client: ^marmot.Client, ui: ^Ui_State) {
@@ -366,7 +373,7 @@ drain_refresh :: proc(client: ^marmot.Client, ui: ^Ui_State) {
 		profile_queue(hex)
 		// The queued essentials read misses about/handle/lud16, and an open
 		// profile page never reloads on its own.
-		if client != nil && hex == ui.account_ref && ui.profile.loaded {
+		if hex == ui.account_ref && (ui.profile.loaded || ui.profile_pending) {
 			reload_profile(ui, client)
 		}
 		delete(hex)

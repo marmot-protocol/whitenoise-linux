@@ -353,7 +353,7 @@ contacts_pane :: proc(ui: ^Ui_State) {
 		if nendo.box(nendo.id("RelaysEyebrow"))({padding = {top = 8}}) {
 			eyebrow(tr("RELAYS IN COMMON"))
 		}
-		contact_relays_card(FONT_BODY)
+		contact_relays_card(ui.profile_pending && !ui.profile.loaded, FONT_BODY)
 
 		if nendo.box(nendo.id("GroupsEyebrow"))({padding = {top = 8}}) {
 			eyebrow(tr("GROUPS IN COMMON"))
@@ -429,7 +429,7 @@ contacts_pane :: proc(ui: ^Ui_State) {
 RELAY_ROWS_MAX :: 6
 
 @(private = "file")
-contact_relays_card :: proc(font: u16 = FONT_BODY) {
+contact_relays_card :: proc(own_loading: bool, font: u16) {
 	FONT_BODY := font
 	FONT_TITLE := font == 0 ? u16(1) : font
 	if nendo.box(nendo.id("RelaysCard"))(
@@ -445,6 +445,7 @@ contact_relays_card :: proc(font: u16 = FONT_BODY) {
 	) {
 		if rel_state == .Checking {
 			nendo.text(tr("Checking..."), {font = FONT_BODY, size = 11, color = TEXT_LO})
+			busy_bar("ContactRelayProgress")
 			return
 		}
 		if len(rel_list) == 0 {
@@ -452,6 +453,11 @@ contact_relays_card :: proc(font: u16 = FONT_BODY) {
 				tr("They haven't published a relay list."),
 				{font = FONT_BODY, size = 11, color = TEXT_LO},
 			)
+			return
+		}
+		if own_loading {
+			nendo.text(tr("Loading your relay lists..."), {font = FONT_BODY, size = 11, color = TEXT_LO})
+			busy_bar("ContactRelayProgress")
 			return
 		}
 

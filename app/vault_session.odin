@@ -105,6 +105,7 @@ session_stop_worker :: proc(t: ^thread.Thread) {
 	offline_clear(ui)
 	stop_gimg_worker()
 	stop_pic_worker()
+	profile_load_stop(ui)
 	photo_crop_stop()
 	contact_import_stop(ui)
 	retention_stop()
@@ -248,13 +249,8 @@ lock_scrub_ui :: proc(ui: ^Ui_State) {
 	mem.zero_slice(pending_blob); delete(pending_blob); pending_blob = nil
 	for text in ([]^string{&pending_save.group, &pending_save.msg_id, &pending_save.name}) {session_string_forget(text)}
 	pending_save = {}
-	if ui.profile.qr !=
-	   nil {rl.UnloadTexture(ui.profile.qr^); free(ui.profile.qr); ui.profile.qr = nil}
+	profile_load_reset(ui)
 	if ui.qr_tex != nil {rl.UnloadTexture(ui.qr_tex^); free(ui.qr_tex); ui.qr_tex = nil}
-	for text in ([]^string{&ui.profile.npub, &ui.profile.name, &ui.profile.about, &ui.profile.username, &ui.profile.nip05, &ui.profile.lud16, &ui.profile.nsec}) {session_string_forget(text)}
-	session_strings_forget(&ui.profile.nip65)
-	session_strings_forget(&ui.profile.inbox)
-	ui.profile = {}
 	session_contact_forget(&ui.profile_contact)
 	for &contact in ui.contacts {session_contact_forget(&contact)}
 	delete(ui.contacts); ui.contacts = {}
@@ -333,7 +329,7 @@ session_string_forget :: proc(text: ^string) {
 	text^ = ""
 }
 
-@(private = "file")
+@(private)
 session_strings_forget :: proc(items: ^[dynamic]string) {
 	for &text in items^ {session_string_forget(&text)}
 	delete(items^)

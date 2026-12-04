@@ -702,6 +702,9 @@ Ui_State :: struct {
 	contact_tools_open:                  bool,
 	picking_contacts:                    bool, // route the next picked file to contact import
 	profile:                             Profile_Ui,
+	profile_job:                         ^Profile_Load,
+	profile_revision:                    u64,
+	profile_pending, profile_edit_wait:  bool,
 	theme:                               int, // index into theme_packs
 	accent:                              int,
 	selected:                            int, // index into chats, -1 = none

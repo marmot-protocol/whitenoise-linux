@@ -111,7 +111,7 @@ relay_input_error :: proc(focus: Focus, value: []u8) {
 
 settings_network :: proc(ui: ^Ui_State) {
 	account_busy := settings_account_busy(ui)
-	if !account_busy {
+	if !account_busy && !ui.profile_pending {
 		if relay_list_contains(ui.profile.nip65[:], ui.relay_input[:]) {clear(&ui.relay_input)}
 		if relay_list_contains(ui.profile.inbox[:], ui.inbox_input[:]) {clear(&ui.inbox_input)}
 	}
@@ -146,17 +146,23 @@ settings_network :: proc(ui: ^Ui_State) {
 		}
 	}
 
+	remove_outbox := ui.profile_pending ? "" : "RelayRemove"
+	remove_inbox := ui.profile_pending ? "" : "InboxRemove"
+	relay_action: Settings_Control_State = ui.profile_pending ? .Disabled : .Enabled
 	settings_group(tr("Published outbox relays"))
 	if nendo.box(nendo.id("NetworkOutboxGroup"))(settings_box()) {
 		nendo.text(tr("Where you publish."), {font = FONT_BODY, size = 11, color = TEXT_DIM})
-		if len(ui.profile.nip65) == 0 {
+		if ui.profile_pending {
+			nendo.text(tr("Loading your outbox relays..."), {font = FONT_BODY, size = 13, color = TEXT})
+			busy_bar("OutboxLoadProgress")
+		} else if len(ui.profile.nip65) == 0 {
 			nendo.text(
 				tr("No relay list published."),
 				{font = FONT_BODY, size = 13, color = TEXT_DIM},
 			)
 		}
 		for relay, i in ui.profile.nip65 {
-			relay_row("RelayRow", "RelayRemove", u32(i), relay)
+			relay_row("RelayRow", remove_outbox, u32(i), relay)
 		}
 		if nendo.box(nendo.id("AddRelayRow"))(
 		{
@@ -173,7 +179,7 @@ settings_network :: proc(ui: ^Ui_State) {
 				tr("Enter a relay URL (wss://…)"),
 				ui.focus == .Relay,
 			)
-			settings_button("AddRelayBtn", tr("Add"))
+			settings_button("AddRelayBtn", tr("Add"), state = relay_action)
 		}
 		relay_input_error(.Relay, ui.relay_input[:])
 	}
@@ -181,11 +187,14 @@ settings_network :: proc(ui: ^Ui_State) {
 	settings_group(tr("Published inbox relays"))
 	if nendo.box(nendo.id("NetworkInboxGroup"))(settings_box()) {
 		nendo.text(tr("Where peers reach you."), {font = FONT_BODY, size = 11, color = TEXT_DIM})
-		if len(ui.profile.inbox) == 0 {
+		if ui.profile_pending {
+			nendo.text(tr("Loading your inbox relays..."), {font = FONT_BODY, size = 13, color = TEXT})
+			busy_bar("InboxLoadProgress")
+		} else if len(ui.profile.inbox) == 0 {
 			nendo.text(tr("No inbox relays."), {font = FONT_BODY, size = 13, color = TEXT_DIM})
 		}
 		for relay, i in ui.profile.inbox {
-			relay_row("InboxRow", "InboxRemove", u32(i), relay)
+			relay_row("InboxRow", remove_inbox, u32(i), relay)
 		}
 		if nendo.box(nendo.id("AddInboxRow"))(
 		{
@@ -202,7 +211,7 @@ settings_network :: proc(ui: ^Ui_State) {
 				tr("Enter a relay URL (wss://…)"),
 				ui.focus == .Inbox,
 			)
-			settings_button("AddInboxBtn", tr("Add"))
+			settings_button("AddInboxBtn", tr("Add"), state = relay_action)
 		}
 		relay_input_error(.Inbox, ui.inbox_input[:])
 	}
@@ -709,6 +718,7 @@ relay_row :: proc(row_id: string, remove_id: string, index: u32, relay: string) 
 			}
 		}
 		scrollbar(nendo.id_local("RelayAddress"))
+		if remove_id == "" {return}
 		if nendo.box(nendo.id(remove_id, index))(
 		{
 			width = nendo.fixed(settings_tap_size(30)),
@@ -895,20 +905,6 @@ fetch_relay_valid :: proc(url: string) -> bool {
 	return true
 }
 
-reload_profile :: proc(ui: ^Ui_State, client: ^marmot.Client) {
-	// load_profile only writes fields the cache has, so a field removed
-	// upstream must be emptied here or the old value would stay.
-	p := &ui.profile
-	delete(p.npub); delete(p.name); delete(p.username)
-	delete(p.about); delete(p.nip05); delete(p.lud16)
-	p.npub, p.name, p.username, p.about, p.nip05, p.lud16 = "", "", "", "", "", ""
-	p.pic_set = false
-	p.loaded = false
-	clear(&p.nip65)
-	clear(&p.inbox)
-	load_profile(client, ui)
-}
-
 @(private)
 network_sync_event_client :: proc(ui: ^Ui_State) {
 	value := string(ui.client_input[:])
@@ -921,7 +917,7 @@ network_sync_event_client :: proc(ui: ^Ui_State) {
 // ── Clicks ──────────────────────────────────────────────────────────
 
 handle_network :: proc(ui: ^Ui_State, client: ^marmot.Client) {
-	if clicked("AddRelayBtn") &&
+	if !ui.profile_pending && clicked("AddRelayBtn") &&
 	   strings.trim_space(string(ui.relay_input[:])) != "" &&
 	   !relay_add_valid(ui.relay_input[:], .Relay) {return}
 	if clicked("SaveSocks5") {
@@ -937,7 +933,7 @@ handle_network :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		republish_relay_lists(ui, client)
 		return
 	}
-	if clicked("AddInboxBtn") {
+	if !ui.profile_pending && clicked("AddInboxBtn") {
 		if strings.trim_space(string(ui.inbox_input[:])) == "" {
 			ui.focus = .Inbox
 			ui.banner_seen = ""
@@ -964,7 +960,7 @@ handle_network :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 	for relay, i in ui.profile.inbox {
 		if nendo.pointer_over(nendo.id("InboxRemove", u32(i))) {
-			confirm_ask(ui, .Remove_Inbox, relay, relay, i)
+			confirm_ask(ui, .Remove_Inbox, relay, relay)
 			return
 		}
 	}

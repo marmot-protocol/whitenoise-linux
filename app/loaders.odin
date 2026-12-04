@@ -874,67 +874,47 @@ profile_handle :: proc(name, display_name, shown: string) -> string {
 	return name
 }
 
-load_profile :: proc(client: ^marmot.Client, ui: ^Ui_State) {
-	if ui.profile.loaded {
-		return
-	}
+@(private)
+read_own_profile :: proc(client: ^marmot.Client, account: cstring, p: ^Profile_Ui) {
 	timing_start := time.tick_now()
 	defer local_timing_end(.profile_load, timing_start)
-	account := strings.clone_to_cstring(ui.account_ref, context.temp_allocator)
 
 	npub: cstring
 	if marmot.npub(client, account, &npub) == .OK && npub != nil {
-		ui.profile.npub = strings.clone(string(npub))
+		p.npub = strings.clone(string(npub))
 		marmot.string_free(npub)
 	}
 	name: cstring
 	if marmot.display_name(client, account, &name) == .OK && name != nil {
-		ui.profile.name = strings.clone(string(name))
+		p.name = strings.clone(string(name))
 		marmot.string_free(name)
 	}
 
-	// Full kind-0 metadata for the viewer rows (handle, nip05, lud16).
 	meta: ^marmot.User_Profile_Metadata
 	if marmot.user_profile(client, account, &meta) == .OK && meta != nil {
-		handle := profile_handle(string(meta.name), string(meta.display_name), ui.profile.name)
-		if handle != "" {
-			ui.profile.username = strings.clone(handle)
-		}
-		if meta.about != nil {
-			ui.profile.about = strings.clone(string(meta.about))
-		}
-		if meta.nip05 != nil {
-			ui.profile.nip05 = strings.clone(string(meta.nip05))
-		}
-		if meta.lud16 != nil {
-			ui.profile.lud16 = strings.clone(string(meta.lud16))
-		}
-		ui.profile.pic_set = meta.picture != nil && len(string(meta.picture)) > 0
+		p.username = strings.clone(profile_handle(string(meta.name), string(meta.display_name), p.name))
+		p.about = strings.clone(string(meta.about))
+		p.nip05 = strings.clone(string(meta.nip05))
+		p.lud16 = strings.clone(string(meta.lud16))
+		p.pic_set = meta.picture != nil && len(string(meta.picture)) > 0
 		marmot.user_profile_metadata_free(meta)
 	}
 
-	// Own deep-link QR, shown inline on the profile page. Kept across
-	// soft reloads (npub never changes); account switches zero the
-	// struct, so a fresh one is cut then.
-	if ui.profile.qr == nil && len(ui.profile.npub) > 0 {
-		ui.profile.qr = qr_texture(ui.profile.npub)
-	}
-
 	relays: ^marmot.String_List
-	if marmot.account_nip65_relays(client, account, &relays) == .OK {
+	if marmot.account_nip65_relays(client, account, &relays) == .OK && relays != nil {
 		for i in 0 ..< relays.len {
-			append(&ui.profile.nip65, strings.clone(string(relays.items[i])))
+			append(&p.nip65, strings.clone(string(relays.items[i])))
 		}
 		marmot.string_list_free(relays)
 	}
 	inbox: ^marmot.String_List
-	if marmot.account_inbox_relays(client, account, &inbox) == .OK {
+	if marmot.account_inbox_relays(client, account, &inbox) == .OK && inbox != nil {
 		for i in 0 ..< inbox.len {
-			append(&ui.profile.inbox, strings.clone(string(inbox.items[i])))
+			append(&p.inbox, strings.clone(string(inbox.items[i])))
 		}
 		marmot.string_list_free(inbox)
 	}
-	ui.profile.loaded = true
+	p.loaded = true
 }
 
 // Nav clicks, settings chips, profile actions, account switching.
