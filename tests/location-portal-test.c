@@ -28,6 +28,10 @@ typedef enum {
     SESSION_CLOSED,
     CANCEL_PERMISSION,
     CANCEL_APPROVED,
+    CREATE_DENIED,
+    CREATE_FAILED,
+    PORTAL_SERVICE_ERROR,
+    NO_SESSION_BUS,
 } Scenario;
 
 typedef struct {
@@ -137,6 +141,18 @@ static void method_call(GDBusConnection *bus, const char *sender, const char *pa
     Fixture *fixture = data;
     if (g_str_equal(method, "CreateSession")) {
         fixture->creates += 1;
+        const char *error_name = NULL;
+        if (fixture->scenario == CREATE_DENIED) {
+            error_name = "org.freedesktop.portal.Error.NotAllowed";
+        } else if (fixture->scenario == CREATE_FAILED) {
+            error_name = "org.freedesktop.portal.Error.Failed";
+        } else if (fixture->scenario == PORTAL_SERVICE_ERROR) {
+            error_name = "org.freedesktop.DBus.Error.ServiceUnknown";
+        }
+        if (error_name) {
+            g_dbus_method_invocation_return_dbus_error(invocation, error_name, "No session");
+            return;
+        }
         fixture->sender = g_strdup(sender);
         GVariant *options;
         g_variant_get(parameters, "(@a{sv})", &options);
@@ -226,6 +242,10 @@ static void method_call(GDBusConnection *bus, const char *sender, const char *pa
         case SIGNALS_BEFORE_METHOD_REPLY:
         case ALTERNATE_REQUEST_HANDLE:
         case START_ERROR:
+        case CREATE_DENIED:
+        case CREATE_FAILED:
+        case PORTAL_SERVICE_ERROR:
+        case NO_SESSION_BUS:
             break;
         }
         return;
@@ -257,6 +277,18 @@ static gboolean watchdog(gpointer data) {
     return G_SOURCE_CONTINUE;
 }
 
+static void own_name(GDBusConnection *bus, const char *name) {
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GVariant) reply = g_dbus_connection_call_sync(
+        bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+        "RequestName", g_variant_new("(su)", name, 0u), G_VARIANT_TYPE("(u)"),
+        G_DBUS_CALL_FLAGS_NONE, 1000, NULL, &error);
+    g_assert_no_error(error);
+    guint result;
+    g_variant_get(reply, "(u)", &result);
+    g_assert_cmpuint(result, ==, 1);
+}
+
 static void test_portal(gconstpointer data) {
     Fixture fixture = {.scenario = GPOINTER_TO_INT(data)};
     GError *error = NULL;
@@ -271,19 +303,16 @@ static void test_portal(gconstpointer data) {
                                                    G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION,
                                                NULL, NULL, &error);
     g_assert_no_error(error);
-    GVariant *name_reply = g_dbus_connection_call_sync(
-        fixture.bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
-        "RequestName", g_variant_new("(su)", PORTAL_NAME, 0u), G_VARIANT_TYPE("(u)"),
-        G_DBUS_CALL_FLAGS_NONE, 1000, NULL, &error);
-    g_assert_no_error(error);
-    g_assert_nonnull(name_reply);
-    guint name_result;
-    g_variant_get(name_reply, "(u)", &name_result);
-    g_assert_cmpuint(name_result, ==, 1);
-    g_variant_unref(name_reply);
+    own_name(fixture.bus, PORTAL_NAME);
     fixture.location_registration = register_object(&fixture, PORTAL_PATH, LOCATION_IFACE);
-    fixture.child = g_subprocess_new(
-        G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE, &error, helper, NULL);
+    g_autoptr(GSubprocessLauncher) launcher =
+        g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE);
+    g_subprocess_launcher_setenv(launcher, "DBUS_SYSTEM_BUS_ADDRESS",
+                                g_test_dbus_get_bus_address(daemon), TRUE);
+    if (fixture.scenario == NO_SESSION_BUS) {
+        g_subprocess_launcher_setenv(launcher, "DBUS_SESSION_BUS_ADDRESS", "unsupported:", TRUE);
+    }
+    fixture.child = g_subprocess_launcher_spawn(launcher, &error, helper, NULL);
     g_assert_no_error(error);
     g_subprocess_communicate_utf8_async(fixture.child, NULL, NULL, communicated, &fixture);
     guint timer = g_timeout_add(5000, watchdog, &fixture);
@@ -299,9 +328,9 @@ static void test_portal(gconstpointer data) {
     g_assert_no_error(fixture.communication_error);
     g_assert_true(fixture.communicated);
     g_assert_cmpstr(fixture.errors, ==, "");
-    g_assert_cmpuint(fixture.creates, ==, 1);
-    g_assert_cmpuint(fixture.starts, ==, 1);
-    g_assert_cmpuint(fixture.session_closes, ==, 1);
+    g_assert_cmpuint(fixture.creates, ==, fixture.scenario != NO_SESSION_BUS);
+    g_assert_cmpuint(fixture.starts, ==, fixture.scenario < CREATE_DENIED);
+    g_assert_cmpuint(fixture.session_closes, ==, fixture.scenario < CREATE_DENIED);
     gboolean success = fixture.scenario == SUCCESS || fixture.scenario == FIX_BEFORE_RESPONSE ||
                        fixture.scenario == SIGNALS_BEFORE_METHOD_REPLY ||
                        fixture.scenario == ALTERNATE_REQUEST_HANDLE;
@@ -367,6 +396,10 @@ int main(int argc, char **argv) {
         "session-closed",
         "cancel-permission",
         "cancel-approved-session",
+        "create-denied",
+        "create-failed",
+        "portal-service-error",
+        "no-session-bus",
     };
     for (guint i = 0; i < G_N_ELEMENTS(names); ++i) {
         char *path = g_strdup_printf("/location-portal/%s", names[i]);
