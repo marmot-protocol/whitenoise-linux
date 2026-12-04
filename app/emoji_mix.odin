@@ -3,17 +3,21 @@
 // as the JPEG that becomes the group image. Only the pixels travel; the
 // emoji themselves are never stored, so every member sees the same art.
 //
-//   picker (.Group_Image) ─► ui.gemoji ─► emoji_mix_render ─► ui.gemoji_pic
-//                                                                │ Use
-//              new-chat form: ui.nc_pic ◄────────────────────────┤
-//              group hero:    upload_group_pic ◄─────────────────┘
+//   picker (.Group_Image) ─► ui.gemoji ─► worker: emoji_mix_render ─► ui.gemoji_pic
+//                                                                       │ Use
+//              new-chat form: ui.nc_pic ◄───────────────────────────────┤
+//              group hero:    upload_group_pic ◄────────────────────────┘
 package main
 
 import "base:runtime"
 import "core:c"
 import "core:c/libc"
+import "core:fmt"
+import "core:mem"
 import "core:slice"
 import "core:strings"
+import "core:sync"
+import "core:thread"
 
 import stbi "vendor:stb/image"
 
@@ -163,40 +167,98 @@ jpeg_sink :: proc "c" (ctx: rawptr, data: rawptr, size: c.int) {
 	append(sink.out, ..slice.bytes_from_ptr(data, int(size)))
 }
 
-// Compose one or two emoji into the group image. `emoji` holds Unicode
-// emoji and :code: custom ones (user files and the built-in :marmot: /
-// :wn:). ok is false when one has no image or the encode fails.
+// One picked emoji, resolved on the UI thread into what the render
+// worker can read without the shared emoji tables: a copy of its pack
+// tile, a stored emoji file, built-in PNG bytes, or a set file to find.
+@(private)
+Mix_Source :: struct {
+	pixels: []u8, // a copy of the pack tile, EMOJI_SIDE square
+	path:   string, // a user emoji file
+	png:    []u8, // built-in artwork, static
+	emoji:  string, // anything else (an old recent), looked up in the sets
+}
+
+// ok is false for no emoji, more than EMOJI_MIX_MAX, or a :code: this
+// device has no image for.
+@(private)
+emoji_mix_sources :: proc(emoji: []string) -> (sources: []Mix_Source, ok: bool) {
+	if len(emoji) == 0 || len(emoji) > EMOJI_MIX_MAX {
+		return
+	}
+	sources = make([]Mix_Source, len(emoji))
+	resolve: for e, i in emoji {
+		source := &sources[i]
+		if pixels := emoji_pixels[e]; len(pixels) > 0 {
+			source.pixels = slice.clone(pixels)
+			continue
+		}
+		code, custom := emoji_shortcode(e)
+		if !custom {
+			source.emoji = strings.clone(e)
+			continue
+		}
+		if name := emoji_file_for(code); name != "" {
+			source.path = fmt.aprintf("%s/%s", emoji_dir(), name)
+			continue
+		}
+		for b in BUILTIN_EMOJI {
+			if b.code == code {
+				source.png = b.png
+				continue resolve
+			}
+		}
+		mix_sources_free(sources)
+		return nil, false
+	}
+	return sources, true
+}
+
+@(private)
+mix_sources_free :: proc(sources: []Mix_Source) {
+	for source in sources {
+		delete(source.pixels)
+		delete(source.path)
+		delete(source.emoji)
+	}
+	delete(sources)
+}
+
+// Compose one or two emoji into the group image, left to right. Reads
+// only `sources`, so it runs on a worker. ok is false when one has no
+// image or the encode fails.
 //
 // ponytail: every staged emoji set is 72px tiles, so a 300px glyph is a
 // 4x bilinear upscale and reads softer than Android's font-rendered
 // emoji. Staging each set's large PNGs (or SVGs) for this path is the
 // upgrade.
 @(private)
-emoji_mix_render :: proc(emoji: []string) -> (draft: Pic_Draft, ok: bool) {
-	if len(emoji) == 0 || len(emoji) > EMOJI_MIX_MAX {
+emoji_mix_render :: proc(sources: []Mix_Source, set: Emoji_Set) -> (draft: Pic_Draft, ok: bool) {
+	if len(sources) == 0 || len(sources) > EMOJI_MIX_MAX {
 		return
 	}
 
-	// Catalog tiles live in the pixel pack; custom emoji and anything
-	// else (an old recent) are decoded here, and those we then own.
+	// Pack tiles are already pixels; everything else is decoded here,
+	// and those we then own.
 	tiles: [EMOJI_MIX_MAX]rl.Image
 	owned: [EMOJI_MIX_MAX]bool
 	defer for tile, i in tiles {
 		if owned[i] {rl.UnloadImage(tile)}
 	}
-	for e, i in emoji {
-		if pixels := emoji_pixels[e]; len(pixels) > 0 {
+	for source, i in sources {
+		switch {
+		case source.pixels != nil:
 			tiles[i] = {
-				data   = raw_data(pixels),
+				data   = raw_data(source.pixels),
 				width  = EMOJI_SIDE,
 				height = EMOJI_SIDE,
 			}
 			continue
-		}
-		if len(e) > 2 && e[0] == ':' && e[len(e) - 1] == ':' {
-			tiles[i] = custom_emoji_image(e[1:len(e) - 1])
-		} else {
-			tiles[i] = emoji_image(e)
+		case source.path != "":
+			tiles[i] = rl.LoadImage(strings.clone_to_cstring(source.path, context.temp_allocator))
+		case source.png != nil:
+			tiles[i] = rl.LoadImageFromMemory(".png", raw_data(source.png), i32(len(source.png)))
+		case:
+			tiles[i] = emoji_image(source.emoji, set)
 		}
 		if tiles[i].data == nil {
 			return
@@ -216,7 +278,7 @@ emoji_mix_render :: proc(emoji: []string) -> (draft: Pic_Draft, ok: bool) {
 		canvas[i + 3] = 255
 	}
 
-	if len(emoji) == 1 {
+	if len(sources) == 1 {
 		off := (side - EMOJI_MIX_ONE) / 2
 		place_tile(canvas, side, tiles[0], {off, off}, EMOJI_MIX_ONE)
 	} else {
@@ -248,6 +310,107 @@ emoji_mix_render :: proc(emoji: []string) -> (draft: Pic_Draft, ok: bool) {
 	return {data = jpeg[:], media_type = "image/jpeg", image = image}, true
 }
 
+// The render in flight. One runs at a time: picks made meanwhile bump
+// gemoji_revision, and gemoji_drain renders ui.gemoji again when a stale
+// render lands.
+@(private = "file")
+Gemoji_Job :: struct {
+	mutex:     sync.Mutex,
+	sources:   []Mix_Source,
+	set:       Emoji_Set,
+	revision:  u64,
+	allocator: mem.Allocator,
+	draft:     Pic_Draft,
+	ok, done:  bool,
+}
+
+@(private = "file")
+gemoji_job: ^Gemoji_Job
+@(private = "file")
+gemoji_revision: u64
+
+@(private = "file")
+gemoji_worker :: proc(job: ^Gemoji_Job) {
+	context.allocator = job.allocator
+	defer free_all(context.temp_allocator)
+	draft, ok := emoji_mix_render(job.sources, job.set)
+	sync.lock(&job.mutex)
+	job.draft, job.ok, job.done = draft, ok, true
+	sync.unlock(&job.mutex)
+	frame_wake()
+}
+
+@(private = "file")
+gemoji_job_free :: proc(job: ^Gemoji_Job) {
+	pic_draft_free(&job.draft)
+	mix_sources_free(job.sources)
+	free(job)
+}
+
+@(private = "file")
+gemoji_start :: proc(ui: ^Ui_State) {
+	sources, ok := emoji_mix_sources(ui.gemoji[:])
+	if !ok {
+		gemoji_failed(ui)
+		return
+	}
+	job := new(Gemoji_Job)
+	job^ = {
+		sources   = sources,
+		set       = emoji_set,
+		revision  = gemoji_revision,
+		allocator = context.allocator,
+	}
+	gemoji_job = job
+	append(&send_threads, thread.create_and_start_with_poly_data(job, gemoji_worker))
+}
+
+// The newest pick couldn't be rendered: drop it again, so the preview
+// always matches the chips.
+@(private = "file")
+gemoji_failed :: proc(ui: ^Ui_State) {
+	set_status(ui, strings.clone(tr("Couldn't render that emoji. Choose another one.")), .Error)
+	delete(pop(&ui.gemoji))
+	gemoji_render(ui)
+}
+
+// True while the preview is being rendered; Use waits for it.
+@(private)
+gemoji_rendering :: proc() -> bool {
+	return gemoji_job != nil
+}
+
+// Take a finished render: the preview when it matches the chips,
+// otherwise render the chips as they are now.
+@(private)
+gemoji_drain :: proc(ui: ^Ui_State) {
+	job := gemoji_job
+	if job == nil {return}
+	sync.lock(&job.mutex)
+	done := job.done
+	sync.unlock(&job.mutex)
+	if !done {return}
+	gemoji_job = nil
+	defer gemoji_job_free(job)
+	switch {
+	case job.revision != gemoji_revision:
+		if len(ui.gemoji) > 0 {gemoji_start(ui)}
+	case !job.ok:
+		gemoji_failed(ui)
+	case:
+		pic_draft_free(&ui.gemoji_pic)
+		ui.gemoji_pic, job.draft = job.draft, {}
+		register_local_pic(EMOJI_MIX_PREVIEW, ui.gemoji_pic.image)
+	}
+}
+
+// After session_stop has joined the workers.
+@(private)
+gemoji_stop :: proc() {
+	if gemoji_job != nil {gemoji_job_free(gemoji_job)}
+	gemoji_job = nil
+}
+
 // Open the picker to build a group image for `dest`.
 open_emoji_mix :: proc(ui: ^Ui_State, dest: Gemoji_Dest) {
 	ui.picker_mode = .Group_Image
@@ -263,8 +426,8 @@ gemoji_clear :: proc(ui: ^Ui_State) {
 	}
 	clear(&ui.gemoji)
 	pic_draft_free(&ui.gemoji_pic)
+	gemoji_revision += 1
 }
-
 
 // A pick in Group_Image mode: append it (tap order, left first) and
 // re-render. The picker stays open so a second emoji is one tap away.
@@ -275,27 +438,16 @@ gemoji_add :: proc(ui: ^Ui_State, emoji: string) {
 	gemoji_render(ui)
 }
 
-// Re-render the preview from ui.gemoji. A pick that can't be rendered
-// is dropped again, so the preview always matches the chips.
+// Ask for a render of ui.gemoji as it stands. The chips change at once;
+// the preview keeps the last render under a busy bar until this lands.
 @(private = "file")
 gemoji_render :: proc(ui: ^Ui_State) {
-	pic_draft_free(&ui.gemoji_pic)
+	gemoji_revision += 1
 	if len(ui.gemoji) == 0 {
+		pic_draft_free(&ui.gemoji_pic)
 		return
 	}
-	draft, ok := emoji_mix_render(ui.gemoji[:])
-	if !ok {
-		set_status(
-			ui,
-			strings.clone(tr("Couldn't render that emoji. Choose another one.")),
-			.Error,
-		)
-		delete(pop(&ui.gemoji))
-		gemoji_render(ui)
-		return
-	}
-	ui.gemoji_pic = draft
-	register_local_pic(EMOJI_MIX_PREVIEW, draft.image)
+	if gemoji_job == nil {gemoji_start(ui)}
 }
 
 // Stage a group image in the new-chat form, replacing any earlier one.
@@ -332,14 +484,26 @@ emoji_mix_header :: proc(ui: ^Ui_State) {
 					gemoji_chip(u32(i), e)
 				}
 			}
-			nendo.text(
-				tr("Choose one or two emoji. Every member sees the same image."),
-				{font = FONT_BODY, size = 12, color = TEXT_DIM},
-			)
+			// The description makes way for progress while a render runs.
+			if gemoji_rendering() {
+				if nendo.box(nendo.id("GemojiBusy"))({gap = 8, align = {y = .Center}}) {
+					nendo.text(
+						tr("Rendering the image…"),
+						{font = FONT_BODY, size = 12, color = TEXT_DIM},
+					)
+					busy_bar("GemojiBusyBar", 80)
+				}
+			} else {
+				nendo.text(
+					tr("Choose one or two emoji. Every member sees the same image."),
+					{font = FONT_BODY, size = 12, color = TEXT_DIM},
+				)
+			}
 		}
 	}
 	if nendo.box(nendo.id("GemojiActions"))({gap = 8}) {
-		micro_button("GemojiUse", tr("Use emoji image"), len(ui.gemoji) > 0 ? ACCENT : TEXT_LO)
+		ready := len(ui.gemoji) > 0 && !gemoji_rendering()
+		micro_button("GemojiUse", tr("Use emoji image"), ready ? ACCENT : TEXT_LO)
 		micro_button("GemojiCancel", tr("Cancel"))
 	}
 }
@@ -372,7 +536,7 @@ handle_emoji_mix :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
 		return true
 	}
 	if clicked("GemojiUse") {
-		if len(ui.gemoji_pic.data) > 0 {
+		if len(ui.gemoji_pic.data) > 0 && !gemoji_rendering() {
 			gemoji_apply(ui, client)
 		}
 		return true

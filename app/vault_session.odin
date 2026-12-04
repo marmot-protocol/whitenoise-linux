@@ -111,6 +111,7 @@ session_stop_worker :: proc(t: ^thread.Thread) {
 	for worker in send_threads {thread.join(worker); thread.destroy(worker)}
 	delete(send_threads); send_threads = {}
 	pdf_flips_stop()
+	gemoji_stop()
 	clipboard_copy_stop()
 	timeline_stop()
 	members_stop()

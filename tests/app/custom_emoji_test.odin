@@ -285,7 +285,8 @@ test_inline_custom_emoji :: proc(t: ^testing.T) {
 	defer delete(memory)
 
 	// A received image can use the same name as a bundled emoji.
-	image := custom_emoji_image("marmot_classic")
+	classic := BUILTIN_EMOJI[2].png // marmot_classic
+	image := rl.LoadImageFromMemory(".png", raw_data(classic), i32(len(classic)))
 	received := rl.LoadTextureFromImage(image)
 	rl.UnloadImage(image)
 	if !testing.expect(t, received.tex != nil) {return}
