@@ -32,6 +32,38 @@ static void stop(int sig) {
     stopping = 1;
 }
 
+// Xlib cannot survive losing its server: restarting the compositor takes
+// Xwayland with it, and the default handler prints "XIO: fatal IO error" and
+// exits 1. Exit with EX_TEMPFAIL instead, so just dev can tell display loss
+// from a crash and start a new host once the display is back. _exit skips
+// exit handlers that would run against workers still mid-frame.
+enum { DISPLAY_LOST = 75 };
+typedef int (*XIOErrorHandler)(void *);
+typedef XIOErrorHandler (*SetXIOErrorHandler)(XIOErrorHandler);
+
+static int display_lost(void *display) {
+    (void)display;
+    fputs("dev: lost the X display, restarting the host when it returns\n", stderr);
+    _exit(DISPLAY_LOST);
+}
+
+// SDL loads libX11 itself; NOLOAD reuses that copy rather than linking one.
+static void watch_display(void) {
+    const char *driver = SDL_GetCurrentVideoDriver();
+    if (!driver || strcmp(driver, "x11")) {
+        return;
+    }
+    void *x11 = dlopen("libX11.so.6", RTLD_NOW | RTLD_NOLOAD);
+    if (!x11) {
+        return;
+    }
+    SetXIOErrorHandler set = (SetXIOErrorHandler)dlsym(x11, "XSetIOErrorHandler");
+    if (set) {
+        set(display_lost);
+    }
+    dlclose(x11);
+}
+
 // Same choices as the app (sdlrl/saturation.odin create_view_renderer).
 static SDL_Renderer *create_view_renderer(SDL_Window *target, const char *driver) {
     const char *hint = SDL_GetHint(SDL_HINT_RENDER_DRIVER);
@@ -67,8 +99,7 @@ SDL_Window *wn_dev_window(int width, int height, const char *title, const char *
                                   SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
         if (window) {
             renderer = create_view_renderer(window, driver);
-        }
-        if (window) {
+            watch_display();
             fprintf(stderr, "dev: window=%u\n", SDL_GetWindowID(window));
         }
     }
@@ -178,6 +209,20 @@ int main(int argc, char **argv) {
     manifest = argv[1];
     signal(SIGINT, stop);
     signal(SIGTERM, stop);
+    // just dev sets this when the previous host lost its X display. Wait for
+    // the server to accept connections again, on X11 only, so SDL cannot fall
+    // through to KMSDRM while the compositor is down.
+    if (getenv("WN_DEV_AWAIT_DISPLAY")) {
+        unsetenv("WN_DEV_AWAIT_DISPLAY");
+        SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11");
+        fprintf(stderr, "dev: waiting for the X display\n");
+        while (!SDL_Init(SDL_INIT_VIDEO)) {
+            if (stopping) {
+                return 0;
+            }
+            SDL_Delay(500);
+        }
+    }
     if (wn_dev_reload(RELOAD_READY) != RELOAD_APP) {
         return 1;
     }

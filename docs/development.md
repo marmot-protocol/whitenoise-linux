@@ -37,6 +37,7 @@ The watcher skips existing build and vendor trees at startup. If a packaging com
 - **Reload waits for you.** It holds for active writes and file pickers, and until you send or clear staged attachments and finish message edits.
 - **Failed builds change nothing.** The current app keeps running.
 - **Native changes restart the host.** Editing the small C window host or the Rust library restarts the host; the vault stays unlocked for the `just dev` session.
+- **A lost X display restarts the host.** Restarting the compositor (and Xwayland with it) ends the host; `just dev` starts a new one once the display accepts connections again, with the vault still unlocked.
 - **Release builds ignore the dev unlock cache.** Normal release builds do not accept it.
 
 ## Tests run the same checks as CI

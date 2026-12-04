@@ -79,6 +79,12 @@ build_module() {
 		"-extra-linker-flags:-Wl,-rpath,$HERE/build -Wl,--version-script=$HERE/scripts/dev-exports.map" {WN_DEV_VAULT_FD}>&-
 }
 
+launch() {
+	: > "$WN_DEV_CMD"
+	"$HERE/build/dev-host" "$DEV_DIR/module" "$@" &
+	pid=$!
+}
+
 while :; do
 	host_hash=$(sha256sum "$HERE/scripts/dev-host.c")
 	native_hash=$({ find "$HERE/app" -maxdepth 1 -type f \( -name '*.c' -o -name '*.cpp' -o -name '*.h' \) -print0 | sort -z | xargs -0 sha256sum; sha256sum "$HERE/DEPS_PIN" "$HERE/patches/"*.patch "$HERE/scripts/build.sh" "$HERE/scripts/apply-mdk-patches.sh"; } | sha256sum)
@@ -98,9 +104,7 @@ while :; do
 			mv "$DEV_DIR/module.next" "$DEV_DIR/module" || exit $?
 			last_source="$source_hash"
 			if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
-				: > "$WN_DEV_CMD"
-				"$HERE/build/dev-host" "$DEV_DIR/module" "$@" &
-				pid=$!
+				launch "$@"
 			fi
 			"$HERE/scripts/vet-imports.sh" {WN_DEV_VAULT_FD}>&- || true
 		else
@@ -108,10 +112,21 @@ while :; do
 		fi
 	fi
 	while :; do
-		read -r -u "$watch_fd" changed || exit 1
-		case "$changed" in
-			*.odin|*.c|*.h|*.toml|*.po|*.map|*.patch|*.sh|*/DEPS_PIN) break ;;
-		esac
+		if read -r -t 1 -u "$watch_fd" changed; then
+			case "$changed" in
+				*.odin|*.c|*.h|*.toml|*.po|*.map|*.patch|*.sh|*/DEPS_PIN) break ;;
+			esac
+		elif (($? <= 128)); then
+			exit 1
+		elif [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+			# 75: the host lost its X display (dev-host.c display_lost).
+			wait "$pid"
+			status=$?
+			pid=""
+			if [ "$status" -eq 75 ]; then
+				WN_DEV_AWAIT_DISPLAY=1 launch "$@"
+			fi
+		fi
 	done
 	while read -r -t 0.1 -u "$watch_fd" changed; do :; done
 done
