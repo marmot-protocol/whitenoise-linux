@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include <SDL3/SDL.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <limits.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -21,7 +22,8 @@ static const char *manifest;
 static char loaded[PATH_MAX];
 static atomic_int dialogs;
 static atomic_int dialog_results;
-static volatile sig_atomic_t stopping;
+enum HostPhase { STOPPING = 1, CLEANUP = 2, FORCING_EXIT = 4 };
+static atomic_uint phase;
 static Uint64 next_poll;
 enum ReloadGate { RELOAD_BUSY, RELOAD_READY };
 enum ReloadAction { KEEP_RUNNING, RELOAD_APP, STOP_APP };
@@ -29,7 +31,44 @@ enum DialogKind { DIALOG_OPEN_ONE, DIALOG_OPEN_MANY, DIALOG_SAVE };
 
 static void stop(int sig) {
     (void)sig;
-    stopping = 1;
+    atomic_fetch_or(&phase, STOPPING);
+}
+
+static bool stop_requested(void) {
+    return atomic_load(&phase) & STOPPING;
+}
+
+void wn_dev_begin_cleanup(void) {
+    if (atomic_fetch_or(&phase, CLEANUP) & FORCING_EXIT) {
+        _exit(1);
+    }
+}
+
+bool wn_dev_resume(void) {
+    unsigned from = atomic_load(&phase);
+    while (from == CLEANUP) {
+        if (atomic_compare_exchange_weak(&phase, &from, 0)) {
+            return true;
+        }
+    }
+    return from == 0;
+}
+
+// Closing the session pipe requests a stop, even if the watcher was killed.
+// The deadline is for reaching cleanup, not for finishing it.
+static int watch_watcher(void *data) {
+    char byte;
+    ssize_t n;
+    do {
+        n = read(STDIN_FILENO, &byte, 1);
+    } while (n > 0 || (n < 0 && errno == EINTR));
+    stop(0);
+    SDL_Delay(*(const int *)data);
+    unsigned from = STOPPING;
+    if (atomic_compare_exchange_strong(&phase, &from, STOPPING | FORCING_EXIT)) {
+        _exit(1);
+    }
+    return 0;
 }
 
 // Xlib cannot survive losing its server: restarting the compositor takes
@@ -109,7 +148,7 @@ SDL_Window *wn_dev_window(int width, int height, const char *title, const char *
 
 void wn_dev_wait_dialogs(void) {
     while (atomic_load(&dialogs)) {
-        if (stopping) {
+        if (stop_requested()) {
             exit(0);
         }
         SDL_PumpEvents();
@@ -154,7 +193,7 @@ void wn_dev_dialog(enum DialogKind kind, SDL_DialogFileCallback callback, const 
 // Called on the UI thread, between frames. Link a candidate first, so a
 // broken library cannot take down the working session.
 enum ReloadAction wn_dev_reload(enum ReloadGate gate) {
-    if (stopping) {
+    if (stop_requested()) {
         return STOP_APP;
     }
     if (gate == RELOAD_BUSY || atomic_load(&dialogs) || atomic_load(&dialog_results)) {
@@ -203,12 +242,26 @@ enum ReloadAction wn_dev_reload(enum ReloadGate gate) {
 }
 
 int main(int argc, char **argv) {
-    if (argc < 2) {
+    bool supervised = argc > 1 && strcmp(argv[1], "--watcher") == 0;
+    if (argc < 2 + supervised) {
         return 1;
     }
-    manifest = argv[1];
+    signal(SIGHUP, stop);
     signal(SIGINT, stop);
     signal(SIGTERM, stop);
+    if (supervised) {
+        static int grace_ms = 10000;
+        SDL_Thread *watchdog = SDL_CreateThread(watch_watcher, "dev-watchdog", &grace_ms);
+        if (!watchdog) {
+            fprintf(stderr, "dev: cannot watch the session pipe: %s\n", SDL_GetError());
+            return 1;
+        }
+        SDL_DetachThread(watchdog);
+        argv[1] = argv[0];
+        argv++;
+        argc--;
+    }
+    manifest = argv[1];
     // just dev sets this when the previous host lost its X display. Wait for
     // the server to accept connections again, on X11 only, so SDL cannot fall
     // through to KMSDRM while the compositor is down.
@@ -217,7 +270,7 @@ int main(int argc, char **argv) {
         SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11");
         fprintf(stderr, "dev: waiting for the X display\n");
         while (!SDL_Init(SDL_INIT_VIDEO)) {
-            if (stopping) {
+            if (stop_requested()) {
                 return 0;
             }
             SDL_Delay(500);
@@ -236,11 +289,12 @@ int main(int argc, char **argv) {
         char path[sizeof(loaded)];
         snprintf(path, sizeof(path), "%s", loaded);
         int reload = run(argc - 1, argv + 1, generation++);
+        wn_dev_begin_cleanup();
         ((AppInit)dlsym(module, "_odin_exit_point"))();
         dlclose(module);
         // Libraries live in just dev's session directory, one per build.
         unlink(path);
-        if (!reload || !next_module || stopping) {
+        if (!reload || !next_module || !wn_dev_resume()) {
             break;
         }
         fprintf(stderr, "dev: reloaded, window=%u\n", SDL_GetWindowID(window));

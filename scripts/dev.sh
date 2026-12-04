@@ -30,22 +30,23 @@ ODIN_ROOT_ARG=()
 DEV_DIR=$(mktemp -d "$HERE/build/dev.XXXXXX")
 MARMOT="$HERE/vendor/mdk/crates/marmot-c/output/lib/libmarmot_c.a"
 pid=""
+host_fd=""
 last_source=""
 last_host=""
 last_native=""
 generation=0
 
 # Prune staged trees at startup. Watch their parent for source replacements.
-coproc WATCH { cd "$HERE" && exec inotifywait -mq -e close_write,moved_to,delete,create \
+exec {watch_fd}< <(cd "$HERE" && exec inotifywait -mq -e close_write,moved_to,delete,create \
 	--exclude '/(\.git|\.ngit|\.flatpak-builder|build|vendor)(/|$)' \
-	--format '%w%f' -P -r @./{.git,.ngit,.flatpak-builder,build,vendor} . {WN_DEV_VAULT_FD}>&-; }
-watch_pid=$WATCH_PID
-watch_fd=${WATCH[0]}
+	--format '%w%f' -P -r @./{.git,.ngit,.flatpak-builder,build,vendor} . {WN_DEV_VAULT_FD}>&-)
+watch_pid=$!
 stop() {
 	if [ -n "$pid" ]; then
-		kill "$pid" 2>/dev/null || true
+		if [ -n "$host_fd" ]; then exec {host_fd}>&-; fi
 		wait "$pid" 2>/dev/null || true
 		pid=""
+		host_fd=""
 	fi
 }
 cleanup() {
@@ -56,7 +57,7 @@ cleanup() {
 	rmdir "$DEV_DIR"
 }
 trap cleanup EXIT
-trap 'exit 0' INT TERM
+trap 'exit 0' HUP INT TERM
 
 build_module() {
 	# Native helpers and SDK patches use the same staging rules as release builds.
@@ -81,15 +82,17 @@ build_module() {
 
 launch() {
 	: > "$WN_DEV_CMD"
-	"$HERE/build/dev-host" "$DEV_DIR/module" "$@" &
-	pid=$!
+	local host_stdout; exec {host_stdout}>&1
+	coproc HOST { exec "$HERE/build/dev-host" --watcher "$DEV_DIR/module" "$@" >&"$host_stdout" {host_stdout}>&- {watch_fd}<&-; }
+	pid=$! host_fd=${HOST[1]-}
+	exec {host_stdout}>&-
 }
 
 while :; do
 	host_hash=$(sha256sum "$HERE/scripts/dev-host.c")
 	native_hash=$({ find "$HERE/app" -maxdepth 1 -type f \( -name '*.c' -o -name '*.cpp' -o -name '*.h' \) -print0 | sort -z | xargs -0 sha256sum; sha256sum "$HERE/DEPS_PIN" "$HERE/patches/"*.patch "$HERE/scripts/build.sh" "$HERE/scripts/apply-mdk-patches.sh"; } | sha256sum)
 	source_hash=$({ find "$HERE/app" "$HERE/marmot" "$HERE/themes" "$HERE/lang" -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum "$HERE/scripts/dev-host.c" "$HERE/scripts/dev-exports.map"; printf '%s\n' "$native_hash"; } | sha256sum)
-	if [ "$source_hash" = "$last_source" ] && [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+	if [ "$source_hash" = "$last_source" ] && [ -n "${HOST_PID:-}" ]; then
 		echo "==> unchanged source, keeping the running app"
 	else
 		generation=$((generation + 1))
@@ -103,10 +106,10 @@ while :; do
 			printf '%s\n' "$module" > "$DEV_DIR/module.next"
 			mv "$DEV_DIR/module.next" "$DEV_DIR/module" || exit $?
 			last_source="$source_hash"
-			if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
+			if [ -z "${HOST_PID:-}" ]; then
 				launch "$@"
 			fi
-			"$HERE/scripts/vet-imports.sh" {WN_DEV_VAULT_FD}>&- || true
+			env "${ODIN_ROOT_ARG[@]}" "$HERE/scripts/vet-imports.sh" {WN_DEV_VAULT_FD}>&- || true
 		else
 			echo "==> build failed, keeping the running app"
 		fi
@@ -118,11 +121,11 @@ while :; do
 			esac
 		elif (($? <= 128)); then
 			exit 1
-		elif [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+		elif [ -n "$pid" ] && [ -z "${HOST_PID:-}" ]; then
 			# 75: the host lost its X display (dev-host.c display_lost).
 			wait "$pid"
 			status=$?
-			pid=""
+			pid="" host_fd=""
 			if [ "$status" -eq 75 ]; then
 				WN_DEV_AWAIT_DISPLAY=1 launch "$@"
 			fi

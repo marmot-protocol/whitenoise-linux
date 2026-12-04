@@ -946,11 +946,14 @@ app_main :: proc() {
 	defer update_stop()
 	proxy_ready := true
 	for first_session := true;; first_session = false {
+		if !dev_resume() {break}
 		if !vault_gate(&ui) {
+			dev_begin_cleanup()
 			if ui.lock_requested {vault_relock()} else {vault_lock()}
 			rl.CloseWindow()
 			return
 		}
+		if !dev_resume() {vault_lock(); break}
 		load_session_settings(&ui)
 		if first_session {
 			proxy_ready = socks5_configure(&ui)
@@ -2300,6 +2303,7 @@ app_main :: proc() {
 			}
 		}
 		if strict_ui {marmot.strict_ui_end()}
+		dev_begin_cleanup()
 
 		// Persist the open chat's half-written draft across restarts.
 		remember_workspace(&ui)
@@ -2363,5 +2367,6 @@ app_main :: proc() {
 		devctl_reset_input()
 		append(&ui.gm_input, ..transmute([]u8)ui.prefs.gm_text)
 	}
+	dev_begin_cleanup()
 	rl.CloseWindow()
 }
