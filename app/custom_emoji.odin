@@ -51,6 +51,7 @@ emoji_preview: struct {
 		builtin: int,
 		image:   rl.Image,
 	},
+	retry_fallbacks: bool,
 }
 @(private = "file")
 emoji_revision: u64
@@ -176,9 +177,8 @@ Emoji_Preview_End :: enum {
 	Discard,
 }
 
-// Lay out messages again: a shortcode's art changed size, or turned out
-// to be a bad file that now renders as text.
-@(private = "file")
+// A tile arriving or disappearing can change line breaks and row heights.
+@(private)
 emoji_reflow :: proc() {
 	wrap_flush = true
 	if g_ui == nil {return}
@@ -212,7 +212,7 @@ emoji_preview_finish :: proc(end: Emoji_Preview_End) {
 		thread.join(emoji_preview.worker)
 		thread.destroy(emoji_preview.worker)
 	}
-	reflow := false
+	reflow := publish && emoji_preview.retry_fallbacks
 	for item in emoji_preview.items[:emoji_preview.count] {
 		keep_key := false
 		if publish {
@@ -253,7 +253,9 @@ emoji_preview_finish :: proc(end: Emoji_Preview_End) {
 			case .Other_Set:
 				if _, cached := emoji_tex_cache[item.key];
 				   !cached && emoji_preview.set == emoji_set {
-					emoji_tex_cache[item.key] = emoji_upload(item.image)
+					tex := emoji_upload(item.image)
+					emoji_tex_cache[item.key] = tex
+					reflow = reflow || tex != nil
 					keep_key = true
 				}
 			}
@@ -269,7 +271,11 @@ emoji_preview_finish :: proc(end: Emoji_Preview_End) {
 
 @(private)
 emoji_preview_queue :: proc(kind: Emoji_Preview_Kind, key: string, builtin := 0) {
-	if emoji_preview.worker != nil || emoji_preview.count == len(emoji_preview.items) {return}
+	if emoji_preview.worker != nil || emoji_preview.count == len(emoji_preview.items) {
+		// Text measured while the batch is busy must look up missing tiles again.
+		if kind == .Other_Set {emoji_preview.retry_fallbacks = true}
+		return
+	}
 	for item in emoji_preview.items[:emoji_preview.count] {
 		if item.key == key &&
 		   item.builtin == builtin &&

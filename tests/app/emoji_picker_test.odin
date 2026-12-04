@@ -10,6 +10,54 @@ import "nendo"
 import rl "sdlrl"
 
 @(test)
+emoji_fallback_after_layout :: proc(t: ^testing.T) {
+	if !test_isolated("emoji_fallback_after_layout") {return}
+	context.allocator = runtime.default_context().allocator
+	rl.InitWindow(320, 120, "Emoji fallback")
+	defer rl.CloseWindow()
+	defer session_textures_clear(&emoji_tex_cache)
+	defer emoji_preview_finish(.Discard)
+	UI_ZOOM, UI_SCALE = 1, 1
+	init_fonts()
+	load_themes(); apply_theme(0, 0)
+	memory: []u8
+	init_layout(&memory, 2048, {320, 120})
+	defer delete(memory)
+	defer wrap_clear()
+
+	OTHER_SET :: "\U0001FAEB" // Noto ships this tile; Twemoji does not.
+	MISSING :: "\uE000\u200D\uE000"
+	draw :: proc() -> bool {
+		nendo.begin()
+		body_line(42, "Emoji: " + OTHER_SET, 16, TEXT)
+		commands := nendo.end(0)
+		rl.BeginDrawing()
+		render_nendo(commands)
+		rl.EndDrawing()
+		for command in commands {
+			if command.kind == .Image {return true}
+		}
+		return false
+	}
+
+	ui: Ui_State
+	emoji_set = .Twemoji
+	testing.expect(t, picker_emoji_tex(MISSING).pending)
+	settings_emoji_tick(&ui)
+	testing.expect_value(t, len(wrapped_lines(OTHER_SET + OTHER_SET, 80, 16, tile_px = 64)), 1)
+	testing.expect(t, !draw(), "layout uses text while the decode batch is busy")
+	emoji_preview_finish(.Publish)
+	testing.expect(t, !picker_emoji_tex(MISSING).pending, "missing art stays cached")
+
+	if wrap_flush {wrap_clear()}
+	testing.expect_value(t, len(wrapped_lines(OTHER_SET + OTHER_SET, 80, 16, tile_px = 64)), 1)
+	settings_emoji_tick(&ui)
+	emoji_preview_finish(.Publish)
+	testing.expect_value(t, len(wrapped_lines(OTHER_SET + OTHER_SET, 80, 16, tile_px = 64)), 2)
+	testing.expect(t, draw(), "the Noto tile replaces the text")
+}
+
+@(test)
 emoji_picker_scroll :: proc(t: ^testing.T) {
 	if !test_isolated("emoji_picker_scroll") {return}
 	context.allocator = runtime.default_context().allocator
