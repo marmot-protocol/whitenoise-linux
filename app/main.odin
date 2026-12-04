@@ -1335,6 +1335,7 @@ app_main :: proc() {
 			contacts_import_drain(&ui, client)
 			contacts_drain(&ui, client)
 			fetch_drain(&ui)
+			pdf_flips_drain(&ui)
 			search_drain(&ui, client)
 			people_search_drain(&ui, client)
 			media_drain(&ui)

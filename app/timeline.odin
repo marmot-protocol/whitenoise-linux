@@ -1389,6 +1389,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 								{font = FONT_ICON, size = 14, color = {255, 255, 255, 230}},
 							)
 						}
+						turning := pdf_flip_target(view)
 						if view.pages > 1 {
 							if nendo.box(nendo.id("MsgPdfNav", id))(
 							{
@@ -1399,6 +1400,33 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 								radius = rr(12),
 							},
 							) {
+								// A turning page keeps its tile; the card sits just
+								// above the chips, which stay in view.
+								if turning >= 0 {
+									if nendo.box(nendo.id("MsgPdfTurn", id))(
+									{
+										direction = .Column,
+										gap = 6,
+										padding = nendo.pad(10),
+										align = {x = .Center},
+										floating = {
+											attach_to = .Parent,
+											clip_to = .Parent,
+											z = 7,
+											offset = {0, -8},
+											attach = {element = .Center_Bottom, parent = .Center_Top},
+										},
+										color = {0, 0, 0, 170},
+										radius = rr(8),
+									},
+									) {
+										nendo.text(
+											fmt.tprintf(tr("Loading page %d…"), turning + 1),
+											{font = FONT_BODY, size = 12, color = {255, 255, 255, 230}},
+										)
+										busy_bar(fmt.tprintf("MsgPdfTurnBar%d", id), 120)
+									}
+								}
 								if nendo.box(nendo.id("MsgPdfPrev", id))(
 								{
 									width = nendo.fit(min = tap_size() ? tap_min() : 0),
@@ -1407,7 +1435,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 									align = {x = .Center, y = .Center},
 								},
 								) {
-									if view.page > 0 && hovered() {
+									if turning < 0 && view.page > 0 && hovered() {
 										pdf_flip_hover = view
 										pdf_flip_dir = -1
 									}
@@ -1416,7 +1444,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 										{
 											font = FONT_TITLE,
 											size = 13,
-											color = {255, 255, 255, view.page > 0 ? 230 : 80},
+											color = {255, 255, 255, turning < 0 && view.page > 0 ? 230 : 80},
 										},
 									)
 								}
@@ -1432,7 +1460,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 									align = {x = .Center, y = .Center},
 								},
 								) {
-									if view.page < view.pages - 1 && hovered() {
+									if turning < 0 && view.page < view.pages - 1 && hovered() {
 										pdf_flip_hover = view
 										pdf_flip_dir = 1
 									}
@@ -1445,7 +1473,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 												255,
 												255,
 												255,
-												view.page < view.pages - 1 ? 230 : 80,
+												turning < 0 && view.page < view.pages - 1 ? 230 : 80,
 											},
 										},
 									)
