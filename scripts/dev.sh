@@ -44,6 +44,13 @@ watch_fd=${WATCH[0]}
 stop() {
 	if [ -n "$pid" ]; then
 		kill "$pid" 2>/dev/null || true
+		# A host hung in a GPU wait never sees SIGTERM. Left running it keeps
+		# the instance lock, and the next just dev refuses to start.
+		for _ in {1..100}; do
+			[[ -r /proc/$pid/stat && $(</proc/$pid/stat) != *") Z "* ]] || break
+			sleep 0.1
+		done
+		kill -KILL "$pid" 2>/dev/null || true
 		wait "$pid" 2>/dev/null || true
 		pid=""
 	fi

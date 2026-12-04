@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <unistd.h>
 
 // Stable C boundary: the window, renderer and native callback trampoline survive
@@ -209,6 +210,9 @@ int main(int argc, char **argv) {
     manifest = argv[1];
     signal(SIGINT, stop);
     signal(SIGTERM, stop);
+    // If just dev is killed before it can stop this host, stop too rather
+    // than keep the instance lock as an orphan.
+    prctl(PR_SET_PDEATHSIG, SIGTERM);
     // just dev sets this when the previous host lost its X display. Wait for
     // the server to accept connections again, on X11 only, so SDL cannot fall
     // through to KMSDRM while the compositor is down.
