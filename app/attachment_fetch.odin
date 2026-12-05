@@ -11,6 +11,7 @@ package main
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:thread"
 
 import marmot "../marmot"
@@ -21,6 +22,9 @@ Fetch_Goal :: enum {
 	Open,
 	Copy,
 }
+
+@(private)
+Attachment_Phase :: enum u32 {Find, Cache, Download}
 
 @(private)
 Attachment_Fetch :: struct {
@@ -37,6 +41,7 @@ Attachment_Fetch :: struct {
 	bytes:           []u8, // fetched, or a Save's bytes already in memory
 	in_memory:       bool, // a Save of bytes the modal holds: no fetch
 	ticket:          u64, // Open: only the latest request lands in the modal
+	phase:           Attachment_Phase,
 	pdf_page:        int, // Open: a PDF page to show fullscreen; -1 for none
 	busy_toast:      string, // the toast this fetch raised, cleared when it lands
 	ok:              bool,
@@ -100,6 +105,7 @@ fetch_start :: proc(
 		reference, retained := held_media_ref(ui, pick.group, pick.msg_id, pick.index)
 		if reference != nil {
 			job.reference, job.has_reference = media_ref_clone(reference), true
+			job.phase = .Cache
 		} else if retained || client == nil {
 			fetch_free(job)
 			return nil
@@ -125,8 +131,15 @@ fetch_worker :: proc(t: ^thread.Thread) {
 	if !job.in_memory {
 		account := strings.clone_to_cstring(job.account, context.temp_allocator)
 		group := strings.clone_to_cstring(job.group, context.temp_allocator)
-		if !job.has_reference && !fetch_lookup(job, account, group) {return}
-		bytes, ok := media_load(job.client, account, group, &job.reference)
+		phase := job.goal == .Open ? &job.phase : nil
+		if !job.has_reference {
+			if !fetch_lookup(job, account, group) {return}
+			if phase != nil {
+				sync.atomic_store(phase, Attachment_Phase.Cache)
+				frame_wake()
+			}
+		}
+		bytes, ok := media_load(job.client, account, group, &job.reference, phase)
 		if !ok {
 			detail := marmot.last_error()
 			defer delete(detail)
@@ -216,6 +229,16 @@ fetch_finish :: proc(ui: ^Ui_State, job: ^Attachment_Fetch) {
 fetch_running :: proc(goal: Fetch_Goal) -> bool {
 	for job in attachment_fetches {if job.goal == goal {return true}}
 	return false
+}
+
+@(private)
+fetch_open_phase :: proc(account: string) -> Attachment_Phase {
+	#reverse for job in attachment_fetches {
+		if job.goal == .Open && job.ticket == fetch_open_ticket && job.account == account {
+			return sync.atomic_load(&job.phase)
+		}
+	}
+	return .Find
 }
 
 // Joins every fetch. Runs at session stop, before the client is freed.
