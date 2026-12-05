@@ -31,18 +31,6 @@ import rl "sdlrl"
 @(private = "file")
 LOCAL_SIGNER_CLIENT :: "White Noise"
 
-// Written by the sign-in worker with atomics; the card shows the step.
-@(private)
-Local_Step :: enum u32 {
-	Approval,
-	Login,
-	Done,
-}
-@(private)
-local_step :: proc(job: ^Auth_Job) -> Local_Step {
-	return sync.atomic_load(&job.local_step)
-}
-
 @(private = "file")
 Local_Signer_Record :: struct {
 	path, name: string,
@@ -319,15 +307,22 @@ login_local_option :: proc() {
 @(private)
 login_local_progress :: proc(job: ^Auth_Job) {
 	label := local_signer_label(job.local_name)
-	approval := local_step(job) == .Approval
+	stage := auth_stage(job)
+	approval := stage == .Approve_Local
+	heading := tr("Signing you in")
+	if approval {heading = fmt.tprintf(tr("Waiting for approval in %s"), label)}
+	if stage == .Save_Signer {heading = tr("Saving your signer on this device")}
 	nendo.text(
-		approval ? fmt.tprintf(tr("Waiting for approval in %s"), label) : tr("Signing you in"),
+		heading,
 		{font = FONT_BODY, size = 15, color = TEXT_DIM},
 	)
-	busy_bar("LoginBusy")
-	nendo.text(
-		approval ? fmt.tprintf(tr("Allow White Noise in %s. Choose to always allow it, so it doesn't ask again for every message."), label) : tr("Checking your key with the relays. This takes a few seconds."),
-		{font = FONT_BODY, size = 12, color = TEXT_DIM, align = .Center},
-	)
+	steps := [?]string{N_("Choose an account"), N_("Sign in"), N_("Save signer")}
+	loading_stages("LoginLocalSteps", approval ? 0 : stage == .Save_Signer ? 2 : 1, steps[:])
+	if approval {
+		nendo.text(
+			fmt.tprintf(tr("Allow White Noise in %s. Choose to always allow it, so it doesn't ask again for every message."), label),
+			{font = FONT_BODY, size = 12, color = TEXT_DIM, align = .Center},
+		)
+	}
 	if approval {login_big_button("LoginCancel", tr("Cancel"), false)}
 }

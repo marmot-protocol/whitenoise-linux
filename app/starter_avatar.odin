@@ -305,7 +305,9 @@ create_starter :: proc(job: ^Auth_Job) {
 	session_string_forget(&job.nsec)
 	delete(job.hex)
 	job.hex = hex
+	auth_stage_set(job, .Upload_Photo)
 	job.pic_url = upload_starter_face(job.client, hex, job.starter_image)
+	auth_stage_set(job, .Publish_Profile)
 	job.profile_confirmed = publish_starter_name(job.client, hex, job.name, job.pic_url)
 }
 
