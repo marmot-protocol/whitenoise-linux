@@ -528,14 +528,15 @@ login_pane :: proc(ui: ^Ui_State) {
 			// back without the nsec.
 			signing_in := account_signing_in()
 			for account, i in ui.signed_out_accounts {
-				busy := signing_in == account.id_hex
+				busy := signing_in != nil && signing_in.account == account.id_hex
+				stage := busy ? account_resume_stage(signing_in) : 0
 				login_big_button(
 					fmt.tprintf("LoginResume%d", i),
-					busy ? tr("Signing you in") : fmt.tprintf(tr("Sign in as %s"), account.name),
+					busy ? account_resume_label(stage) : fmt.tprintf(tr("Sign in as %s"), account.name),
 					false,
-					busy ? .Busy : signing_in != "" ? .Disabled : .Enabled,
+					busy ? .Busy : signing_in != nil ? .Disabled : .Enabled,
 				)
-				if busy {busy_bar("LoginResumeBusy")}
+				if busy {loading_stages("LoginResumeSteps", stage, RESUME_STAGES[:])}
 			}
 			login_caption(tr("Importing a secret key stores it in the vault on this device."))
 			login_big_button("LoginImportBtn", tr("Import a secret key (nsec)"), false)

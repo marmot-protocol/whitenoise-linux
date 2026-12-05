@@ -2,6 +2,7 @@ package main
 
 import "core:fmt"
 import "core:strings"
+import "core:sync"
 import "core:thread"
 import rl "sdlrl"
 
@@ -71,6 +72,7 @@ Account_Job :: struct {
 	key_rows:                                     [dynamic]Kp_Row,
 	contacts:                                     [dynamic]Contact_Ui,
 	chat_list:                                    Chat_List_Work,
+	opening_chats:                                bool,
 	worker:                                       ^thread.Thread,
 	signer:                                       ^Nip46_Account,
 }
@@ -242,7 +244,13 @@ account_worker :: proc(t: ^thread.Thread) {
 		out: ^marmot.Account_Summary
 		status = marmot.sign_in_account(job.client, account, &out)
 		if out != nil {marmot.account_summary_free(out)}
-		if status == .OK {chat_list_read(&job.chat_list)}
+		if status == .OK {
+			if job.kind == .Sign_In {
+				sync.atomic_store(&job.opening_chats, true)
+				frame_wake()
+			}
+			chat_list_read(&job.chat_list)
+		}
 	case .Sign_Out, .Remove, .Wipe, .Wipe_Unlinked:
 		account_exit_worker(job, account)
 	case .Profile:
@@ -1109,11 +1117,21 @@ account_job_drain :: proc(ui: ^Ui_State, live: ^Live = nil) {
 		ordered_remove(&account_jobs, i); account_job_free(job, .Joined)
 	}
 }
-// The signed-out account a running sign-in turns back on, or "".
+// The signed-out account being restored, if any.
 @(private)
-account_signing_in :: proc() -> string {
-	for job in account_jobs {if job.kind == .Sign_In {return job.account}}
-	return ""
+account_signing_in :: proc() -> ^Account_Job {
+	for job in account_jobs {if job.kind == .Sign_In {return job}}
+	return nil
+}
+
+@(private)
+account_resume_stage :: proc(job: ^Account_Job) -> int {
+	return sync.atomic_load(&job.opening_chats) ? 1 : 0
+}
+
+@(private)
+account_resume_label :: proc(stage: int) -> string {
+	return stage == 1 ? tr("Opening your chats") : tr("Signing you in")
 }
 @(private)
 account_pending_label :: proc(kind: Account_Operation) -> string {
@@ -1198,7 +1216,7 @@ account_pending_ui :: proc(ui: ^Ui_State) {
 			nendo.id("AccountPending", u32(i)),
 			fmt.tprintf("AccountPendingBusy%d", i),
 			account_label(ui, job.account),
-			account_pending_label(job.kind),
+			job.kind == .Sign_In ? account_resume_label(account_resume_stage(job)) : account_pending_label(job.kind),
 		)
 	}
 	for item, i in nip46_accounts {

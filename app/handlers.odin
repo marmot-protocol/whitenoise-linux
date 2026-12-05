@@ -270,7 +270,7 @@ handle_login :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		return
 	}
 	if ui.login_method == .Existing {
-		if account_signing_in() == "" {
+		if account_signing_in() == nil {
 			for account, i in ui.signed_out_accounts {
 				if !clicked(fmt.tprintf("LoginResume%d", i)) {continue}
 				ui.login_error = ""
