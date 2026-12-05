@@ -113,9 +113,14 @@ busy_bar :: proc(id_str: string, max_width: f32 = 180, index: u32 = 0) {
 PAIR_QR_SIZE :: f32(190)
 
 @(private = "file")
-login_progress :: proc(job: ^Auth_Job, detail: string) {
-	busy_bar("LoginBusy")
-	if job.session == nil {return}
+login_progress :: proc(job: ^Auth_Job, stage: Auth_Stage, detail: string) {
+	if job.session == nil {
+		steps := [?]string{N_("Check saved accounts"), N_("Sign in")}
+		loading_stages("LoginImportSteps", stage == .Sign_In ? 1 : 0, steps[:])
+		return
+	}
+	steps := [?]string{N_("Allow permissions"), N_("Connect signer"), N_("Sign in")}
+	loading_stages("LoginSignerSteps", stage == .Approve_Remote ? 0 : stage == .Sign_In ? 2 : 1, steps[:])
 	nendo.text(
 		tr("Keep your signer open. Approve the connection and requested signatures there."),
 		{font = FONT_BODY, size = 12, color = TEXT_DIM},
@@ -145,12 +150,18 @@ login_starter :: proc(ui: ^Ui_State, job: ^Auth_Job) {
 		color = TEXT_DIM,
 	}
 	switch job.starter_phase {
-	case .Prepare, .Create:
+	case .Prepare:
+		nendo.text(tr("Preparing your starter profile"), heading)
+		busy_bar("LoginBusy")
+	case .Create:
+		step := auth_stage(job)
 		nendo.text(
-			job.starter_phase == .Prepare ? tr("Preparing your starter profile") : tr("Creating your account and publishing your profile"),
+			step == .Upload_Photo ? tr("Uploading your profile photo") :
+			step == .Publish_Profile ? tr("Publishing your profile") : tr("Creating your account"),
 			heading,
 		)
-		busy_bar("LoginBusy")
+		steps := [?]string{N_("Create account"), N_("Upload photo"), N_("Publish profile")}
+		loading_stages("LoginCreateSteps", step == .Upload_Photo ? 1 : step == .Publish_Profile ? 2 : 0, steps[:])
 	case .Review:
 		nendo.text(tr("Review your public profile"), heading)
 		if nendo.box(nendo.id("LoginStarterProfile"))(
@@ -327,6 +338,9 @@ login_pane :: proc(ui: ^Ui_State) {
 		} else if ui.picking_backup {
 			nendo.text(tr("Opening file picker…"), {font = FONT_BODY, size = 15, color = TEXT})
 			busy_bar("LoginFileBusy")
+		} else if auth_job != nil && auth_job.cancelled {
+			nendo.text(tr("Cancelling sign-in…"), {font = FONT_BODY, size = 15, color = TEXT})
+			busy_bar("LoginCancelBusy")
 		} else if starter {
 			login_starter(ui, auth_job)
 		} else if auth_job != nil && auth_job.reviewing {
@@ -370,17 +384,17 @@ login_pane :: proc(ui: ^Ui_State) {
 			// The round trip runs on the sign-in worker; this is the only
 			// thing the card offers until drain_auth picks it up.
 			remote := auth_job.session != nil
+			stage := auth_stage(auth_job)
 			state, detail := auth_job.signer_state.state, auth_job.signer_state.detail
-			// Approval leaves the session "unavailable" until connect starts.
-			if remote && (state == "" || (state == "unavailable" && detail == "")) {
-				state = "connecting"
-			}
 			heading := tr("Signing you in")
-			if remote &&
-			   !(auth_job.remote_login && state == "ready") {heading = nip46_label(state)}
-			if auth_job.method == .Pair &&
-			   ui.login_uri == "" &&
-			   detail == "" {heading = tr("Preparing your pairing code")}
+			#partial switch stage {
+			case .Check_Accounts: heading = tr("Checking accounts on this device")
+			case .Approve_Remote: heading = tr("Saving your signer permissions")
+			case .Prepare_Code: heading = tr("Preparing your pairing code")
+			case .Connect_Signer:
+				if state == "" || state == "ready" || state == "unavailable" {state = "connecting"}
+				heading = nip46_label(state)
+			}
 			nendo.text(heading, {font = FONT_BODY, size = 15, color = TEXT_DIM})
 			if pairing {
 				if nendo.box(nendo.id("LoginPairBody"))(
@@ -394,7 +408,7 @@ login_pane :: proc(ui: ^Ui_State) {
 					if nendo.box(nendo.id("LoginPairWork"))(
 					{width = nendo.grow(), direction = .Column, gap = 14, align = {x = .Center}},
 					) {
-						login_progress(auth_job, detail)
+						login_progress(auth_job, stage, detail)
 					}
 					if nendo.box(nendo.id("LoginPairCode"))(
 					{
@@ -430,7 +444,7 @@ login_pane :: proc(ui: ^Ui_State) {
 				}
 			} else {
 				if nendo.box(nendo.id("LoginGapA"))({height = nendo.fixed(10)}) {}
-				login_progress(auth_job, detail)
+				login_progress(auth_job, stage, detail)
 			}
 			if remote {
 				if auth_job.signer_state.auth_url !=
@@ -448,7 +462,6 @@ login_pane :: proc(ui: ^Ui_State) {
 				}
 			}
 			if !pairing {if nendo.box(nendo.id("LoginGapB"))({height = nendo.fixed(10)}) {}}
-			if !remote {nendo.text(tr("Checking your key with the relays. This takes a few seconds."), {font = FONT_BODY, size = 12, color = TEXT_LO})}
 		} else if g_client == nil || menu {
 			if g_client == nil {
 				login_caption(
