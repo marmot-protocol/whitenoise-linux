@@ -5,7 +5,6 @@ import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:strings"
-import "core:sync"
 import "core:thread"
 
 import marmot "../marmot"
