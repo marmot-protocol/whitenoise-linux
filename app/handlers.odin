@@ -2831,6 +2831,10 @@ handle_members :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		confirm_ask(ui, kind, chat.group_id, chat.title)
 		return
 	}
+	if clicked("CancelAccountDevicesWait") {
+		activation_cancel_wait(ui)
+		return
+	}
 	if clicked("RetryAccountDevices") {
 		activation_refresh(ui)
 		return

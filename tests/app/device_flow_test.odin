@@ -6,6 +6,8 @@ import "core:strings"
 import "core:sync"
 import "core:testing"
 import "core:text/edit"
+import "core:thread"
+import "core:time"
 
 import marmot "../marmot"
 import "nendo"
@@ -31,11 +33,13 @@ devices_event_dispatch :: proc(t: ^testing.T) {
 	event.tag = .Linked_Devices_Changed
 	testing.expect(t, queue_live_event(&live, &event))
 	event.tag = .Recovery_Status_Changed
-	testing.expect(t, !queue_live_event(&live, &event))
+	testing.expect(t, queue_live_event(&live, &event))
 	event.tag = .Device_Unlinked
 	testing.expect(t, queue_live_event(&live, &event))
 
-	testing.expect_value(t, len(live.dirty_groups), 0)
+	if !testing.expect_value(t, len(live.dirty_groups), 1) {return}
+	testing.expect_value(t, live.dirty_groups[0].group, "")
+	testing.expect(t, live.dirty_groups[0].activation_signal)
 	testing.expect_value(t, len(live.dirty_devices), 1)
 	testing.expect_value(
 		t,
@@ -47,10 +51,11 @@ devices_event_dispatch :: proc(t: ^testing.T) {
 	event.body.group.account = "account-a"
 	event.body.group.group = "older-dm"
 	testing.expect(t, queue_live_event(&live, &event))
-	testing.expect(t, live.dirty_groups[0].activation_signal)
+	testing.expect_value(t, live.dirty_groups[1].group, "older-dm")
+	testing.expect(t, live.dirty_groups[1].activation_signal)
 	event.tag = .Group_Change_Superseded
 	testing.expect(t, queue_live_event(&live, &event))
-	testing.expect(t, live.dirty_groups[1].activation_signal)
+	testing.expect(t, live.dirty_groups[2].activation_signal)
 }
 
 @(test)
@@ -1003,11 +1008,71 @@ devices_chat_activation :: proc(t: ^testing.T) {
 	apply(&ui, .GROUP_CATCHING_UP)
 	activation_drain(&ui, nil)
 	testing.expect_value(t, ui.confirm.kind, Confirm_Kind.None)
+	key := a.key
+	if !testing.expect(t, key in a.pending) {return}
+	text := device_test_frame(&ui)
+	testing.expect(t, strings.contains(text, "Waiting for this chat to finish catching up"))
+	testing.expect(t, nendo.element(nendo.id("InfoLinkedDevicesProgress")).found)
+	cancel_wait := nendo.element(nendo.id("CancelAccountDevicesWait"))
+	if !testing.expect(t, cancel_wait.found) {return}
+	r = cancel_wait.rect
+	nendo.set_pointer({r.x + r.width / 2, r.y + r.height / 2}, .Up)
+	forced_release = true
+	handle_members(&ui, nil)
+	forced_release = false
+	testing.expect(t, key not_in a.pending)
+
+	apply(&ui, .GROUP_CATCHING_UP)
+	activation_live(&ui, {account = "another-account", activation_signal = true})
+	activation_live(&ui, {account = key.account, group = "new-dm", activation_signal = true})
+	testing.expect(t, !a.pending[key].retry)
+	ui.selected = 1
+	activation_drain(&ui, nil)
 	testing.expect_value(t, len(a.pending), 0)
-	testing.expect(
-		t,
-		strings.contains(device_test_frame(&ui), "finish catching up, then try again"),
-	)
+	ui.selected = 0
+	activation_refresh(&ui)
+
+	dir, err := os.make_directory_temp("", "wn-activation-retry-*", context.temp_allocator)
+	if !testing.expect_value(t, err, nil) {return}
+	defer os.remove_all(dir)
+	deployment: ^marmot.Deployment
+	if !testing.expect_value(t, restore_test_deployment(&deployment), .OK) {return}
+	defer marmot.deployment_free(deployment)
+	client: ^marmot.Client
+	if !testing.expect_value(t, marmot.client_new(
+		strings.clone_to_cstring(dir, context.temp_allocator), nil, 0, deployment, &client,
+	), .OK) {return}
+	defer marmot.client_free(client)
+	defer {
+		for worker in send_threads {thread.join(worker); thread.destroy(worker)}
+		delete(send_threads); send_threads = {}
+		ops_stop()
+		if a.read != nil {thread.join(a.read.worker); activation_drain(&ui, nil)}
+	}
+	apply(&ui, .GROUP_CATCHING_UP)
+	recovery := marmot.Runtime_Event{tag = .Recovery_Status_Changed}
+	recovery.body.account.account = "account-a"
+	live: Live
+	defer delete(live.dirty_groups)
+	testing.expect(t, queue_live_event(&live, &recovery))
+	drain_live(&live, &ui, nil)
+	activation_drain(&ui, client)
+	activation_drain(&ui, client)
+	if !testing.expect_value(t, len(send_threads), 1) {return}
+	thread.join(send_threads[0])
+	if !testing.expect_value(t, len(ops_done), 1) {return}
+	testing.expect_value(t, ops_done[0].group, "older-dm")
+	testing.expect_value(t, ops_done[0].account, "account-a")
+	// A second refusal waits for another signal. The previous event is spent.
+	activation_complete(&ui, nil, {
+		account = strings.clone("account-a"), group = strings.clone("older-dm"),
+		ticket = ops_done[0].ticket, activation = {status = .GROUP_CATCHING_UP},
+	})
+	activation_drain(&ui, client)
+	testing.expect_value(t, len(send_threads), 1)
+	activation_cancel_wait(&ui)
+	if a.read != nil {thread.join(a.read.worker); activation_drain(&ui, nil)}
+	read.revision = a.revision
 
 	apply(&ui, .GROUP_COMMIT_UNDELIVERED)
 	activation_drain(&ui, nil)
@@ -1034,7 +1099,7 @@ devices_chat_activation :: proc(t: ^testing.T) {
 	apply(&ui, .ACCOUNT_DEVICES_ACTIVATION_REFUSED)
 	read.eligibility = .MEMBERS_NEED_UPDATE
 	activation_apply_read(&ui, &read)
-	text := device_test_frame(&ui)
+	text = device_test_frame(&ui)
 	testing.expect(t, strings.contains(text, "has reported support for linked devices"))
 	testing.expect(t, strings.contains(text, "If everyone's app is up to date"))
 	testing.expect(t, !nendo.element(nendo.id("EnableAccountDevices")).found)
@@ -1049,7 +1114,7 @@ devices_chat_activation :: proc(t: ^testing.T) {
 		baseline[strings.clone("older-failure")] = true
 		activation_live(&ui, {group = key.group, account = key.account, activation_signal = true})
 		apply(&ui, .OK, .ACCEPTED_PENDING, baseline)
-		testing.expect(t, a.pending[key].settling)
+		testing.expect_value(t, a.pending[key].phase, Activation_Phase.Settling)
 		text := device_test_frame(&ui)
 		testing.expect(t, strings.contains(text, "Checking whether linked devices are on"))
 		a.dirty = false

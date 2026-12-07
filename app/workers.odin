@@ -147,9 +147,12 @@ queue_live_event :: proc(live: ^Live, event: ^marmot.Runtime_Event) -> bool {
 		parts = {.Unlinked}
 	case .Chat_History_Imports_Changed:
 		parts = {.History}
+	case .Recovery_Status_Changed:
+		account = event.body.account.account
+		if account == nil {return false}
+		activation_signal = true
 	case .Account_Error,
 	     .History_Notices_Changed,
-	     .Recovery_Status_Changed,
 	     .Invite_Delivery_Changed,
 	     .Relay_Health_Changed:
 		return false
@@ -166,7 +169,7 @@ queue_live_event :: proc(live: ^Live, event: ^marmot.Runtime_Event) -> bool {
 		sync.unlock(&live.mutex)
 		return true
 	}
-	if group == nil {return false}
+	if group == nil && !activation_signal {return false}
 	sync.lock(&live.mutex)
 	append(
 		&live.dirty_groups,
@@ -392,7 +395,7 @@ drain_live :: proc(live: ^Live, ui: ^Ui_State, client: ^marmot.Client) {
 
 	refresh_members := false
 	for group in groups {
-		if group.account == ui.account_ref {dirty = true}
+		if group.group != "" && group.account == ui.account_ref {dirty = true}
 		if group.activation_signal {activation_live(ui, group)}
 		refresh_members |=
 			group.activation_signal &&
