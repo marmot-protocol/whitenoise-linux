@@ -179,6 +179,7 @@ account_job_start :: proc(job: ^Account_Job) {
 		   string(timeline_job.group) == job.group {
 			timeline_retire()
 		}
+		timeline_cache_drop(job.account, job.group)
 		return
 	}
 	account_worker_start(job)
@@ -1081,6 +1082,7 @@ account_job_drain :: proc(ui: ^Ui_State, live: ^Live = nil) {
 					}
 					if notice != "" {set_status(ui, strings.clone(notice), .Info)}
 				case .Leave, .Decline:
+					timeline_cache_drop(job.account, job.group)
 					if ui.photo.account == job.account &&
 					   ui.photo.group == job.group {photo_cancel(ui)}
 					if ui.selected >= 0 &&

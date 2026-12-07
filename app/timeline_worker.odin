@@ -419,6 +419,12 @@ timeline_start :: proc(client: ^marmot.Client, ui: ^Ui_State, search: string) {
 	timeline_job = job
 	if thread_cur(ui) != "" {thread_check_placement(ui)}
 	thread.start(job.worker)
+	if search == "" && len(job.sources) == 0 {
+		if cached := timeline_cache_take(ui.account_ref, group); cached != nil {
+			timeline_page = cached
+			timeline_apply(client, ui, cached, cached = true)
+		}
+	}
 }
 
 @(private)
@@ -631,7 +637,8 @@ timeline_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	refreshing_cache := initial && timeline_page != nil
 	timeline_release_page(job, timeline_page)
 	timeline_page = page
-	timeline_apply(client, ui, page)
+	live_at := !initial && !paged && job.search == nil ? at : time.Tick{}
+	timeline_apply(client, ui, page, preserve_scroll = refreshing_cache, live_at = live_at)
 	ui.timeline_loading = false
 	if initial {edit_restore(ui)}
 	if paged {

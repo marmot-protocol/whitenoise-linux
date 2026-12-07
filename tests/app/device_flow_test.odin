@@ -1325,3 +1325,127 @@ devices_chat_sync :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(text, "Messages above were restored from a backup"))
 	testing.expect_value(t, ui.messages[3].delivery, marmot.Delivery_State.FAILED)
 }
+
+@(test)
+impact_frames_on_live_changes :: proc(t: ^testing.T) {
+	if !test_isolated("impact_frames_on_live_changes") {return}
+	context.allocator = runtime.default_context().allocator
+	ui: Ui_State
+	memory: []u8
+	old := device_test_ui(&ui, &memory)
+	defer device_test_finish(&ui, memory, old)
+	ui.prefs.motion_override = true
+	defer {
+		for msg in ui.messages {message_free(msg)}
+		messages_collect()
+		delete(ui.messages); delete(ui.messages_group); delete(ui.messages_account)
+		delete(ui.chats)
+		for &p in ui.pending {free_pending(&p)}
+		delete(ui.pending); delete(ui.client_status)
+	}
+
+	me :: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	me_npub := hex_npub(me)
+	defer delete(me_npub)
+	mention := strings.clone_to_cstring(me_npub, context.temp_allocator)
+	ui.page, ui.selected, ui.account_ref = .Chats, 0, me
+	devices_select(&ui)
+	append(&ui.chats, Chat_Row_Ui{group_id = "group", title = "Fixture"})
+	added := marmot.Group_System_Event{system_type = "member_added", text = "New member"}
+	removed := marmot.Group_System_Event{system_type = "member_removed", text = "Member removed"}
+	renamed := marmot.Group_System_Event{system_type = "group_renamed", name = "New name"}
+	rows := [?]marmot.Timeline_Message_Record{
+		{kind = 9, message_id_hex = "old-mention", plaintext = mention, timeline_at = 1},
+		{kind = 1210, message_id_hex = "old-member", group_system = &added, timeline_at = 2},
+		{kind = 9, message_id_hex = "new-message", plaintext = "Hello", timeline_at = 3},
+		{kind = 9, message_id_hex = "new-mention", plaintext = mention, timeline_at = 4},
+		{kind = 1210, message_id_hex = "new-member", group_system = &added, timeline_at = 5},
+		{kind = 1210, message_id_hex = "removed-member", group_system = &removed, timeline_at = 6},
+		{kind = 1210, message_id_hex = "renamed", group_system = &renamed, timeline_at = 7},
+	}
+	page := marmot.Timeline_Page{messages = raw_data(rows[:]), messages_len = 2}
+	timeline_apply(nil, &ui, &page, cached = true)
+	page.messages_len = len(rows)
+	timeline_apply(nil, &ui, &page, live_at = time.tick_now())
+	if !testing.expect_value(t, len(ui.messages), len(rows)) {return}
+
+	frame :: proc(ui: ^Ui_State) -> []nendo.Render_Command {
+		nendo.set_pointer({-100, -100}, .Up)
+		anim_tick(1.0 / 60)
+		frame_deadline = rl.GetTime() + 1
+		banner_tick(ui)
+		commands := build_layout(ui, 0)
+		rl.BeginDrawing()
+		render_nendo(commands)
+		rl.EndDrawing()
+		return commands
+	}
+	ink :: proc(commands: []nendo.Render_Command, id: nendo.Id, kind: nendo.Command_Kind) -> nendo.Color {
+		rect := nendo.element(id).rect
+		for cmd in commands {
+			if cmd.kind != kind {continue}
+			if kind == .Border ? cmd.rect != rect : cmd.id != id.id {continue}
+			return kind == .Border ? cmd.border.color : cmd.rectangle.color
+		}
+		return {}
+	}
+	commands := frame(&ui)
+	for id in ([]nendo.Id{nendo.id("MsgRow", 0), nendo.id("MsgRow", 2)}) {
+		testing.expect(t, nendo.element(id).found)
+		testing.expect_value(t, ink(commands, id, .Border), nendo.Color{})
+	}
+	for i in ([]u32{1, 6}) {
+		testing.expect_value(t, ink(commands, nendo.id("SysPill", i), .Border), FIELD_BORDER)
+	}
+	for i in ([]u32{4, 5}) {
+		border := ink(commands, nendo.id("SysPill", i), .Border)
+		testing.expect(t, border.a > 0 && border != FIELD_BORDER)
+	}
+	mention_id := nendo.id("MsgRow", 3)
+	steady := ink(commands, mention_id, .Border)
+	testing.expect(t, steady.a > 0, "Reduced motion still marks new mentions")
+	ui.messages[3].arrived_at = rl.GetTime() - IMPACT_MARK_SECS - 0.1
+	timeline_apply(nil, &ui, &page, live_at = time.tick_now())
+	testing.expect_value(t, ink(frame(&ui), mention_id, .Border), nendo.Color{})
+
+	profile := device_current(&ui)
+	if !testing.expect(t, profile != nil) {return}
+	devices := [2]marmot.Linked_Device{{slot_id_hex = "local", is_this_device = true}, {slot_id_hex = "remote"}}
+	roster := marmot.Linked_Device_List{items = raw_data(devices[:]), len = 1}
+	updated := marmot.Linked_Device_List{items = raw_data(devices[:]), len = 2}
+	defer profile.view.roster = nil
+	job := Device_Job{account = profile.account, generation = ui.devices.generation, incarnation = profile.incarnation, active = true, reads = {.Roster}, data = {roster = &roster}}
+	device_apply(&ui.devices, profile, &job)
+	linked := nendo.id("DeviceLinkedToast")
+	frame(&ui)
+	testing.expect(t, !nendo.element(linked).found, "Reading the initial roster is not a new link")
+	job.data.roster = &updated
+	device_apply(&ui.devices, profile, &job)
+	frame(&ui)
+	testing.expect(t, nendo.element(linked).found)
+	first_notice := profile.linked_at
+	job.data.roster = &updated
+	device_apply(&ui.devices, profile, &job)
+	testing.expect_value(t, profile.linked_at, first_notice)
+
+	append(&ui.pending, Pending_Send{
+		account_ref = strings.clone(ui.account_ref), group_id = strings.clone("group"),
+		body = strings.clone("Unsent"), ticket = 1, attempts = MAX_SEND_ATTEMPTS - 2,
+	})
+	failed :: proc(ui: ^Ui_State) {
+		append(&sends_done, Send_Done{ticket = 1, status = .TIMEOUT, err = strings.clone("Offline")})
+		drain_sends(ui, nil)
+	}
+	failed(&ui)
+	testing.expect(t, ui.pending[0].queued && !ui.pending[0].failed)
+	frame(&ui)
+	banner := nendo.id("Banner")
+	testing.expect(t, !nendo.element(banner).found)
+	ui.pending[0].queued = false
+	failed(&ui)
+	testing.expect(t, ui.pending[0].failed)
+	failure_ink := ink(frame(&ui), banner, .Rectangle)
+	ui.send_failure_at = rl.GetTime() - IMPACT_MARK_SECS - 0.1
+	settled := ink(frame(&ui), banner, .Rectangle)
+	testing.expect(t, settled.a > 0 && failure_ink.a > settled.a, "The failure banner stays after the cue")
+}

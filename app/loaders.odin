@@ -26,7 +26,7 @@ load_timeline :: proc(client: ^marmot.Client, ui: ^Ui_State, search: string = ""
 	// Local hides, completed sends, media retries, and profile changes only
 	// need to re-project the retained snapshot. Wire changes arrive via next.
 	if timeline_page != nil {
-		timeline_apply(client, ui, timeline_page)
+		timeline_apply(client, ui, timeline_page, cached = ui.timeline_loading, preserve_scroll = true)
 	}
 }
 
@@ -112,8 +112,8 @@ timeline_apply :: proc(
 	ui.messages_account = strings.clone(ui.account_ref)
 	defer append(&retired_messages, ..previous)
 	clear(&ui.messages)
-	xdc_collect_begin()
-	defer xdc_collect_end()
+	if !cached {xdc_collect_begin()}
+	defer if !cached {xdc_collect_end()}
 	for i in 0 ..< page.messages_len {
 		record := &page.messages[i]
 		origin_group := record.group_id_hex != nil ? string(record.group_id_hex) : group_id
@@ -146,8 +146,8 @@ timeline_apply :: proc(
 
 		// Webxdc state updates feed the running app and never render as rows.
 		if class == .Webxdc {
-			if session, payload, ok := xdc_decode(plaintext); ok {
-				xdc_collect(session, payload)
+			if !cached {
+				if session, payload, ok := xdc_decode(plaintext); ok {xdc_collect(session, payload)}
 			}
 			continue
 		}
@@ -490,8 +490,9 @@ timeline_apply :: proc(
 	if received && rl.IsWindowFocused() {play_sound(.Receive)}
 	// Incoming messages follow the tail only while the reader is already there.
 	// Opening a chat and sending explicitly still reveal the newest message.
+	// A refresh over cached rows follows the reader's current position.
 	follow := true
-	if !ui.timeline_loading && nendo.current_context() != nil {
+	if (!ui.timeline_loading || preserve_scroll) && nendo.current_context() != nil {
 		data := nendo.scroll(nendo.id("Timeline"))
 		if data.found {
 			follow = data.position.y <= -max(data.content.height - data.viewport.height, 0) + 1

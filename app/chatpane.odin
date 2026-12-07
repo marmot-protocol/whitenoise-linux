@@ -344,7 +344,7 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 							)
 						}
 					}
-					if ui.timeline_loading {
+					if !timeline_rows_shown(ui) {
 						if nendo.box(nendo.id("TimelineLoading"))(
 						{padding = nendo.pad(16), gap = 10, direction = .Column},
 						) {

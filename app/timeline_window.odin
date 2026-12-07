@@ -181,7 +181,11 @@ reading_clear :: proc(ui: ^Ui_State) {
 timeline_scroll_apply :: proc(ui: ^Ui_State) {
 	if !ui.scroll_pending {ui.scroll_settle = 0}
 	if ui.reading_pending.message != ui.jump_id {ui.reading_pending = {}}
-	if ui.jump_id != "" && !ui.timeline_loading && !ui.timeline_paging && !gs_seek_jump(ui) {
+	// Cached rows can hold the target; one they lack waits for the fresh page.
+	if ui.jump_id != "" &&
+	   (!ui.timeline_loading || (timeline_rows_shown(ui) && timeline_has_jump(ui))) &&
+	   !ui.timeline_paging &&
+	   !gs_seek_jump(ui) {
 		aligned := true
 		for msg, i in ui.messages {
 			if !jump_matches(ui, msg) {continue}
@@ -209,7 +213,7 @@ timeline_scroll_apply :: proc(ui: ^Ui_State) {
 		jump_clear(ui)
 		ui.reading_pending = {}
 	}
-	if ui.scroll_pending && !ui.timeline_loading && !ui.timeline_paging {
+	if ui.scroll_pending && timeline_rows_shown(ui) && !ui.timeline_paging {
 		if data := nendo.scroll(nendo.id("Timeline")); data.found {
 			target := -max(data.content.height - data.viewport.height, 0)
 			// A jump realizes previously virtual rows. Give their actual heights

@@ -1219,6 +1219,7 @@ account_workspace_clear :: proc(ui: ^Ui_State) {
 		stash_staged(ui)
 	}
 	timeline_retire()
+	timeline_cache_clear()
 	append(&retired_messages, ..ui.messages[:]); clear(&ui.messages)
 	messages_rebind(ui); sel_clear(ui)
 	delete(ui.timeline_error); ui.timeline_error = ""

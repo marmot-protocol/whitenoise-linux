@@ -7,6 +7,7 @@ import "core:strings"
 import "core:testing"
 import "core:text/edit"
 import "core:thread"
+import "core:time"
 import "nendo"
 import rl "sdlrl"
 import sdl "vendor:sdl3"
@@ -236,6 +237,57 @@ restore_chat_dispatch :: proc(t: ^testing.T) {
 	) {
 		rl.InjectFinger(phase, point.x, point.y)
 		touch_poll(ui, client)
+	}
+
+	{
+		// Hold back the drain on a warm reopen, just as a slow SDK would.
+		// The production layout must paint the previous page without it.
+		chat := Ui_State{account_ref = account, prefs = ui.prefs, page = .Chats}
+		append(&chat.chats, Chat_Row_Ui{group_id = target, title = "Restored conversation"})
+		append(&chat.chats, Chat_Row_Ui{group_id = other, title = "Other conversation"})
+		g_ui, g_prefs = &chat, &chat.prefs
+		defer {
+			timeline_stop()
+			timeline_clear_content(&chat)
+			messages_collect()
+			delete(chat.chats)
+			delete(chat.messages)
+			delete(chat.messages_account); delete(chat.messages_group)
+			delete(chat.timeline_error)
+			g_ui, g_prefs = &ui, &ui.prefs
+		}
+		account_c := strings.clone_to_cstring(account, context.temp_allocator)
+		group_c := strings.clone_to_cstring(target, context.temp_allocator)
+		send :: proc(t: ^testing.T, client: ^marmot.Client, account, group, text: cstring) -> bool {
+			summary: ^marmot.Send_Summary
+			status := marmot.send_text(client, account, group, text, &summary)
+			if summary != nil {marmot.send_summary_free(summary)}
+			return testing.expect(t, status == .OK, marmot.last_error())
+		}
+		drain :: proc(chat: ^Ui_State, client: ^marmot.Client) {
+			start := time.tick_now()
+			for chat.timeline_loading && time.tick_since(start) < time.Second {
+				timeline_drain(chat, client)
+				if chat.timeline_loading {time.sleep(time.Millisecond)}
+			}
+		}
+		if !send(t, client, account_c, group_c, "Before switching chats") {return}
+		timeline_start(client, &chat, "")
+		testing.expect(t, strings.contains(frame(&chat), "Loading messages"))
+		drain(&chat, client)
+		if !testing.expect(t, strings.contains(frame(&chat), "Before switching chats")) {return}
+		chat.selected = 1
+		timeline_start(client, &chat, "")
+		testing.expect(t, !strings.contains(frame(&chat), "Before switching chats"))
+		if !send(t, client, account_c, group_c, "While this chat was closed") {return}
+		chat.selected = 0
+		timeline_start(client, &chat, "")
+		opened := frame(&chat)
+		testing.expect(t, strings.contains(opened, "Before switching chats"))
+		testing.expect(t, !strings.contains(opened, "While this chat was closed"))
+		testing.expect(t, !strings.contains(opened, "Loading messages"))
+		drain(&chat, client)
+		testing.expect(t, strings.contains(frame(&chat), "While this chat was closed"))
 	}
 
 	ui.page = .Archived
