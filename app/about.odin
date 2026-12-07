@@ -26,7 +26,7 @@ settings_help :: proc(ui: ^Ui_State) {
 	if nendo.box(nendo.id("SettingsTroubleshooting"))(settings_box()) {
 		settings_nav_row("SettingsMuteHelp", tr("Mute a conversation"), "")
 		for link in SETTINGS_TROUBLESHOOTERS {
-			if !settings_task_matches(ui, link, "") {continue}
+			if !settings_task_available(ui, link) {continue}
 			settings_divider()
 			settings_nav_row(link.label, tr(link.label), "")
 		}

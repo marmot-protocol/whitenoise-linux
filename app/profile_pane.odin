@@ -6,8 +6,7 @@ import "nendo"
 
 // The Profile page's rail, in place of the chat list: the accounts on
 // this device (tap to switch), and the two settings sections that own
-// the rest of an identity. A chat filter over "Search messages..."
-// makes no sense while you're looking at your own profile.
+// the rest of an identity. Chat search only belongs on the chat rail.
 profile_rail :: proc(ui: ^Ui_State) {
 	if nendo.box(nendo.id("PrHead"))({padding = {left = 4, top = 6, bottom = 4}}) {
 		nendo.text(

@@ -8,30 +8,19 @@ import "core:testing"
 
 @(test)
 rail_order_pins_first :: proc(t: ^testing.T) {
-	chats := []Chat_Row_Ui{{group_id = "a"}, {group_id = "b"}, {group_id = "c"}, {group_id = "d"}}
-
-	// No pins: marmot's activity order, untouched.
-	none: map[string]bool
-	defer delete(none)
-	plain := rail_order(chats, none, context.allocator)
-	defer delete(plain)
-	testing.expect_value(t, len(plain), 4)
-	for i in 0 ..< 4 {
-		testing.expect_value(t, plain[i], i)
+	ui: Ui_State
+	defer {delete(ui.chats); delete(ui.prefs.pinned)}
+	for group in ([]string{"a", "b", "c", "d"}) {
+		append(&ui.chats, Chat_Row_Ui{group_id = group})
 	}
+	plain, _ := inbox_filter_rows(&ui, {})
+	if !testing.expect_value(t, len(plain), 4) {return}
+	for row, i in plain {testing.expect_value(t, row.index, i)}
 
-	// Pinned rows lead, and both halves keep their relative order.
-	pinned: map[string]bool
-	pinned["c"] = true
-	pinned["b"] = true
-	defer delete(pinned)
-	order := rail_order(chats, pinned, context.allocator)
-	defer delete(order)
-	testing.expect_value(t, len(order), 4)
-	testing.expect_value(t, order[0], 1) // b
-	testing.expect_value(t, order[1], 2) // c
-	testing.expect_value(t, order[2], 0) // a
-	testing.expect_value(t, order[3], 3) // d
+	ui.prefs.pinned["c"], ui.prefs.pinned["b"] = true, true
+	order, _ := inbox_filter_rows(&ui, {})
+	if !testing.expect_value(t, len(order), 4) {return}
+	for index, i in ([4]int{1, 2, 0, 3}) {testing.expect_value(t, order[i].index, index)}
 }
 
 @(test)

@@ -212,27 +212,6 @@ folder_icon_draw :: proc(index: int, size: u16, color: nendo.Color) {
 	},
 	) {}
 }
-// Rail order: pinned chats first, each half keeping marmot's activity
-// order. Returns indices into `chats`.
-rail_order :: proc(
-	chats: []Chat_Row_Ui,
-	pinned: map[string]bool,
-	allocator := context.temp_allocator,
-) -> [dynamic]int {
-	order := make([dynamic]int, 0, len(chats), allocator)
-	for chat, i in chats {
-		if pinned[chat.group_id] {
-			append(&order, i)
-		}
-	}
-	for chat, i in chats {
-		if !pinned[chat.group_id] {
-			append(&order, i)
-		}
-	}
-	return order
-}
-
 // Flip a group id in a local set; returns the new state. The removed
 // key's clone is left to the process, like the other local sets here.
 toggle_flag :: proc(set: ^map[string]bool, group_id: string) -> bool {

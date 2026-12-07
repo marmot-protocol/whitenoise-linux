@@ -40,26 +40,6 @@ Folder_Section :: struct {
 }
 
 @(private)
-chat_rail_matches :: proc(ui: ^Ui_State, lookup: Folder_Lookup) -> (matched: []int, total: int) {
-	filter := strings.to_lower(string(ui.sidebar_filter[:]), context.temp_allocator)
-	chats := ui.chats[:]
-	order := rail_order(chats, ui.prefs.pinned)
-	count := 0
-	for i in order {
-		chat := &chats[i]
-		if chat.archived || chat.search_only {continue}
-		total += 1
-		if len(filter) > 0 &&
-		   !strings.contains(strings.to_lower(chat.title, context.temp_allocator), filter) &&
-		   !(i < len(ui.filter_hits) && ui.filter_hits[i]) {continue}
-		if ui.chat_folder != "" && !folder_member(ui, ui.chat_folder, chat, lookup) {continue}
-		order[count] = i
-		count += 1
-	}
-	return order[:count], total
-}
-
-@(private)
 chat_rail :: proc(ui: ^Ui_State, ordered: []Inbox_Row, total: int) {
 	clear(&ui.rail_rows)
 	pending := onboard_pending(ui)
@@ -92,7 +72,7 @@ chat_rail :: proc(ui: ^Ui_State, ordered: []Inbox_Row, total: int) {
 	}
 	gap := f32(INBOX_GAP)
 	stride := row_h + gap
-	if ui.chat_folder != "" || ui.prefs.recent_chats || len(ui.prefs.folders) == 0 {
+	if len(ui.sidebar_filter) > 0 || ui.chat_folder != "" || ui.prefs.recent_chats || len(ui.prefs.folders) == 0 {
 		for &row, i in ordered {
 			row.top = f32(i) * stride
 			append(&ui.rail_rows, row)

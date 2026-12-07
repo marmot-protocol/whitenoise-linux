@@ -226,7 +226,7 @@ settings_available :: proc(ui: ^Ui_State, section: Settings_Section) -> bool {
 }
 
 @(private)
-settings_task_matches :: proc(ui: ^Ui_State, task: Settings_Task, query: string) -> bool {
+settings_task_available :: proc(ui: ^Ui_State, task: Settings_Task) -> bool {
 	when !TRANSLATION_AVAILABLE {
 		if strings.has_prefix(task.anchor, "RowTranslation") {return false}
 	}
@@ -241,7 +241,13 @@ settings_task_matches :: proc(ui: ^Ui_State, task: Settings_Task, query: string)
 	if task.anchor == "RowEditProfile" && ui.account_ref == "" {return false}
 	if !settings_available(ui, task.section) {return false}
 	if tap_size() && settings_desktop_only(task.anchor) {return false}
-	if query == "" {return true}
+	return true
+}
+
+@(private)
+settings_task_rank :: proc(ui: ^Ui_State, task: Settings_Task, query: Local_Search) -> Search_Rank {
+	if !settings_task_available(ui, task) {return .None}
+	if strings.contains(local_search_fold(tr(task.label)), query.phrase) {return .Title}
 	category := SETTINGS_SECTIONS[settings_category(task.section)]
 	text := fmt.tprintf(
 		"%s %s %s %s %s %s",
@@ -263,11 +269,7 @@ settings_task_matches :: proc(ui: ^Ui_State, task: Settings_Task, query: string)
 		}
 		text = strings.to_string(names)
 	}
-	text = strings.to_lower(text, context.temp_allocator)
-	for word in strings.fields(query) {
-		if !strings.contains(text, word) {return false}
-	}
-	return true
+	return local_search_rank(local_search_fold(text), query)
 }
 
 // Rows that only mean something with a mouse, keyboard or tray: touch
@@ -439,18 +441,19 @@ settings_index :: proc(ui: ^Ui_State) -> bool {
 
 @(private)
 settings_results :: proc(ui: ^Ui_State, matches: []int) -> []int {
-	query := strings.to_lower(settings_query(ui), context.temp_allocator)
-	if query == "" {return matches[:0]}
-	count, direct := 0, 0
+	query := local_search(settings_query(ui))
+	if query.phrase == "" {return matches[:0]}
+	count := 0
+	ranks: [len(SETTINGS_TASKS)]Search_Rank
 	for task, i in SETTINGS_TASKS {
-		if !settings_task_matches(ui, task, query) {continue}
-		if strings.contains(strings.to_lower(tr(task.label), context.temp_allocator), query) {
-			copy(matches[direct + 1:count + 1], matches[direct:count])
-			matches[direct] = i
-			direct += 1
-		} else {
-			matches[count] = i
+		rank := settings_task_rank(ui, task, query)
+		if rank == .None {continue}
+		at := count
+		for at > 0 && ranks[matches[at - 1]] < rank {
+			matches[at] = matches[at - 1]
+			at -= 1
 		}
+		ranks[i], matches[at] = rank, i
 		count += 1
 	}
 	return matches[:count]

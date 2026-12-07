@@ -27,6 +27,7 @@ Inbox_Row :: struct {
 	key:            string,
 	activity_at:    u64,
 	top:            f32, // relative to InboxRows, including folder headers
+	search_rank:    Search_Rank,
 	pinned, unread: bool,
 	archived:       bool,
 }
@@ -56,6 +57,7 @@ inbox_item :: proc(ui: ^Ui_State, chat: ^Chat_Row_Ui, index: int) -> Inbox_Row {
 
 @(private = "file")
 inbox_recent_compare :: proc(a, b: Inbox_Row) -> slice.Ordering {
+	if a.search_rank != b.search_rank {return a.search_rank > b.search_rank ? .Less : .Greater}
 	if a.pinned != b.pinned {return a.pinned ? .Less : .Greater}
 	if a.activity_at != b.activity_at {return a.activity_at > b.activity_at ? .Less : .Greater}
 	if a.archived != b.archived {return a.archived ? .Greater : .Less}
@@ -143,35 +145,43 @@ inbox_sections :: proc(
 }
 
 @(private)
-inbox_folder_rows :: proc(
-	ui: ^Ui_State,
-	indices: []int,
-	lookup: Folder_Lookup,
-) -> (
-	[]Inbox_Row,
-	int,
-) {
-	if ui.chat_folder == "" {return inbox_rows(ui, indices), 0}
+inbox_filter_rows :: proc(ui: ^Ui_State, lookup: Folder_Lookup) -> (rows: []Inbox_Row, total: int) {
+	query := local_search(string(ui.sidebar_filter[:]))
 	archive_limit := folder_needs_archive(ui.prefs, ui.chat_folder) ? len(ui.archived) : 0
-	rows := make([]Inbox_Row, len(indices) + archive_limit, context.temp_allocator)
-	for index, at in indices {rows[at] = inbox_item(ui, &ui.chats[index], index)}
-	count := len(indices)
+	rows = make([]Inbox_Row, len(ui.chats) + archive_limit, context.temp_allocator)
+	count := 0
+	for &chat, i in ui.chats {
+		if chat.archived || chat.search_only {continue}
+		total += 1
+		if ui.chat_folder != "" && !folder_member(ui, ui.chat_folder, &chat, lookup) {continue}
+		rank := Search_Rank.None
+		if query.phrase != "" {
+			rank = local_search_rank(local_search_fold(chat.title), query)
+			if i < len(ui.filter_hits) && ui.filter_hits[i] {rank = .Literal}
+			if rank == .None {continue}
+		}
+		rows[count] = inbox_item(ui, &chat, i)
+		rows[count].search_rank = rank
+		count += 1
+	}
 	if archive_limit > 0 {
-		filter := strings.to_lower(string(ui.sidebar_filter[:]), context.temp_allocator)
 		for &chat, i in ui.archived {
 			if !folder_member(ui, ui.chat_folder, &chat, lookup) {continue}
-			if filter != "" &&
-			   !strings.contains(strings.to_lower(chat.title, context.temp_allocator), filter) &&
-			   !strings.contains(
-					   strings.to_lower(chat.preview, context.temp_allocator),
-					   filter,
-				   ) {continue}
+			total += 1
+			rank := Search_Rank.None
+			if query.phrase != "" {
+				rank = local_search_rank(local_search_fold(chat.title), query)
+				if strings.contains(local_search_fold(chat.preview), query.phrase) {rank = .Literal}
+				if rank == .None {continue}
+			}
 			rows[count] = inbox_item(ui, &chat, i)
+			rows[count].search_rank = rank
 			count += 1
 		}
 	}
 	rows = rows[:count]
 	slice.sort_by_cmp(rows, inbox_recent_compare)
+	if query.phrase != "" || ui.chat_folder == "" {return}
 	start := 0
 	for start < len(rows) && rows[start].pinned {start += 1}
 	#partial switch ui.prefs.folder_sorts[ui.chat_folder] {
@@ -193,7 +203,7 @@ inbox_folder_rows :: proc(
 			return inbox_recent_compare(a, b)
 		})
 	}
-	return rows, count - len(indices)
+	return
 }
 
 @(private)

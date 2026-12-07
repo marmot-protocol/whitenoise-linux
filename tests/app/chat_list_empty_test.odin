@@ -36,9 +36,9 @@ archived_inbox_boundary :: proc(t: ^testing.T) {
 	folder_restore_defaults(&ui)
 	for preset in ([]Folder_Default{.Chats, .Unread, .Groups}) {
 		ui.chat_folder = ui.prefs.folder_defaults[preset]
-		rows, total := chat_rail_matches(&ui, folder_lookup(&ui))
+		rows, total := inbox_filter_rows(&ui, folder_lookup(&ui))
 		testing.expect_value(t, total, 1)
-		testing.expect(t, len(rows) == 1 && ui.chats[rows[0]].group_id == "active")
+		testing.expect(t, len(rows) == 1 && rows[0].key == "active")
 	}
 }
 
@@ -64,33 +64,33 @@ inbox_filter_boundaries :: proc(t: ^testing.T) {
 	ui.prefs.unread_ids["pair"] = true
 	folder_restore_defaults(&ui)
 
-	rows, total := chat_rail_matches(&ui, {})
+	rows, total := inbox_filter_rows(&ui, {})
 	testing.expect_value(t, total, 3)
-	testing.expect(t, len(rows) == 3 && rows[0] == 0 && rows[1] == 1 && rows[2] == 2)
+	testing.expect(t, len(rows) == 3 && rows[0].key == "dm" && rows[1].key == "pair" && rows[2].key == "group")
 
 	ui.chat_folder = ui.prefs.folder_defaults[.Groups]
-	rows, _ = chat_rail_matches(&ui, folder_lookup(&ui))
-	testing.expect(t, len(rows) == 2 && rows[0] == 1 && rows[1] == 2)
+	rows, _ = inbox_filter_rows(&ui, folder_lookup(&ui))
+	testing.expect(t, len(rows) == 2 && rows[0].key == "pair" && rows[1].key == "group")
 
 	append(&ui.sidebar_filter, "project")
-	rows, _ = chat_rail_matches(&ui, folder_lookup(&ui))
-	testing.expect(t, len(rows) == 1 && ui.chats[rows[0]].group_id == "pair")
+	rows, _ = inbox_filter_rows(&ui, folder_lookup(&ui))
+	testing.expect(t, len(rows) == 1 && rows[0].key == "pair")
 
 	clear(&ui.sidebar_filter)
 	ui.chat_folder = ui.prefs.folder_defaults[.Unread]
-	rows, _ = chat_rail_matches(&ui, folder_lookup(&ui))
+	rows, _ = inbox_filter_rows(&ui, folder_lookup(&ui))
 	testing.expect(t, len(rows) == 3)
 	delete_key(&ui.prefs.unread_ids, "pair")
-	rows, _ = chat_rail_matches(&ui, folder_lookup(&ui))
-	testing.expect(t, len(rows) == 2 && rows[0] == 0 && rows[1] == 2)
+	rows, _ = inbox_filter_rows(&ui, folder_lookup(&ui))
+	testing.expect(t, len(rows) == 2 && rows[0].key == "dm" && rows[1].key == "group")
 
 	ui.chat_folder = ui.prefs.folder_defaults[.Groups]
 	append(&ui.sidebar_filter, "alex")
 	ui.filter_hits = make([dynamic]bool, len(ui.chats))
 	defer delete(ui.filter_hits)
 	ui.filter_hits[2] = true
-	rows, _ = chat_rail_matches(&ui, folder_lookup(&ui))
-	testing.expect(t, len(rows) == 1 && ui.chats[rows[0]].group_id == "group")
+	rows, _ = inbox_filter_rows(&ui, folder_lookup(&ui))
+	testing.expect(t, len(rows) == 1 && rows[0].key == "group")
 }
 
 @(test)
@@ -124,9 +124,7 @@ folder_presets_and_overlap :: proc(t: ^testing.T) {
 	lookup = folder_lookup(&ui)
 	testing.expect(t, !folder_member(&ui, unread, &ui.chats[0], lookup))
 	ui.chat_folder = "Work"
-	indices, _ := chat_rail_matches(&ui, lookup)
-	rows, archived_count := inbox_folder_rows(&ui, indices, lookup)
-	testing.expect_value(t, archived_count, 1)
+	rows, _ := inbox_filter_rows(&ui, lookup)
 	if testing.expect_value(t, len(rows), 2) {
 		testing.expect(t, rows[0].key == "live" && rows[1].key == "past")
 	}

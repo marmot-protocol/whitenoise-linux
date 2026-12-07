@@ -36,16 +36,12 @@ rail_content :: proc(ui: ^Ui_State, page: Page) {
 	},
 	) {
 		// The header counts what the chat list below shows.
-		chat_rows: []int
 		inbox: []Inbox_Row
 		chat_total: int
 		if page == .Chats {
 			lookup: Folder_Lookup
 			if ui.chat_folder != "" {lookup = folder_lookup(ui)}
-			chat_rows, chat_total = chat_rail_matches(ui, lookup)
-			archive_count: int
-			inbox, archive_count = inbox_folder_rows(ui, chat_rows, lookup)
-			chat_total += archive_count
+			inbox, chat_total = inbox_filter_rows(ui, lookup)
 		}
 		contact_rows: []Contact_Order
 		if page == .Contacts {
@@ -154,7 +150,7 @@ rail_content :: proc(ui: ^Ui_State, page: Page) {
 					ui,
 					"FilterBox",
 					&ui.sidebar_filter,
-					page == .Contacts ? tr("Search contacts...") : tr("Search messages..."),
+					page == .Contacts ? tr("Search contacts...") : tr("Search chats and messages"),
 					ui.focus == .Filter,
 					13,
 					TEXT_LO,
