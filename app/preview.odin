@@ -1636,11 +1636,17 @@ preview_modal :: proc(ui: ^Ui_State) {
 				busy_bar("PvPrepareBusy")
 
 			case .Downloading:
-				nendo.text(
-					fmt.tprintf(tr("Downloading %s…"), arc_short_name(preview.name)),
-					{font = FONT_BODY, size = 13, color = TEXT},
-				)
-				busy_bar("PvDownloadBusy")
+				phase := fetch_open_phase(ui.account_ref)
+				pattern := N_("Finding %s in the chat…")
+				switch phase {
+				case .Find:
+				case .Cache: pattern = N_("Checking this device for %s…")
+				case .Download: pattern = N_("Downloading and decrypting %s…")
+				}
+				name := arc_short_name(preview.name)
+				nendo.text(fmt.tprintf(tr(pattern), name), {font = FONT_BODY, size = 13, color = TEXT})
+				steps := [?]string{N_("Find attachment"), N_("Check cache"), N_("Download")}
+				loading_stages("PvDownloadSteps", int(phase), steps[:])
 
 			case .Attachment_Loading:
 				nendo.text(tr("Loading…"), {font = FONT_BODY, size = 13, color = TEXT})

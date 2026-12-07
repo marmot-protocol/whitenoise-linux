@@ -600,7 +600,7 @@ history_import_progress :: proc(profile: ^Device_Profile, group: string) {
 				retrying ? tr("Still trying to bring earlier messages from your other device…") : tr("Bringing earlier messages from your other device…"),
 				{font = FONT_BODY, size = 12, color = TEXT},
 			)
-			busy_bar("HistoryImportBusy")
+			loading_stages("HistoryImportSteps", 1, HISTORY_STAGES[:])
 		}
 	}
 }

@@ -235,20 +235,26 @@ devices_post_link_review :: proc(t: ^testing.T) {
 	defer profile.view.link = nil
 	attempt.tag = .WAITING_FOR_ANSWER
 	devices_show(&ui, .New)
-	device_test_frame(&ui)
+	waiting := device_test_frame(&ui)
+	testing.expect(t, strings.contains(waiting, "Connect devices"))
+	testing.expect(t, strings.contains(waiting, "Waiting for the other device to answer."))
 	device_test_click(t, &ui, nil, "DeviceClose")
 	testing.expect_value(t, ui.devices.panel, Device_Panel.None)
 	attempt.tag = .LINKED
 	devices_show(&ui, .New)
-	device_test_frame(&ui)
-	testing.expect(t, nendo.element(nendo.id("DeviceHistoryCheck")).found)
+	checking := device_test_frame(&ui)
+	testing.expect(t, strings.contains(checking, "Checking for earlier messages…"))
+	testing.expect(t, nendo.element(nendo.id("DeviceHistorySteps")).found)
 	testing.expect(t, nendo.element(nendo.id("DeviceStart")).found)
 	profile.known += {.History}
 	profile.view.history_receiving = 2
+	profile.dirty += {.History}
 	append(&ui.chats, Chat_Row_Ui{group_id = "one", title = "Studio chat"})
 	text := device_test_frame(&ui)
 	testing.expect(t, strings.contains(text, "You can open the chats already on this device."))
 	testing.expect(t, strings.contains(text, "Earlier messages are still arriving in 2 chats."))
+	testing.expect(t, !strings.contains(text, "Checking for earlier messages…"))
+	testing.expect(t, strings.contains(text, "Receive history"))
 	device_test_click(t, &ui, nil, "DeviceOpenChats")
 	testing.expect_value(t, ui.page, Page.Chats)
 	testing.expect_value(t, ui.devices.panel, Device_Panel.None)
@@ -426,6 +432,7 @@ devices_pairing_projection :: proc(t: ^testing.T) {
 		after = after[at + len(label):]
 	}
 	testing.expect(t, strings.contains(text, "They match, link device"))
+	testing.expect(t, strings.contains(text, "Compare codes"))
 	testing.expect(t, ui.devices.add_to_all && ui.devices.bring_history)
 	device_test_click(t, &ui, nil, "DeviceBringHistory")
 	testing.expect(t, ui.devices.add_to_all && !ui.devices.bring_history)
@@ -441,6 +448,10 @@ devices_pairing_projection :: proc(t: ^testing.T) {
 	text = device_test_frame(&ui)
 	testing.expect(t, !strings.contains(text, "They match, link device"))
 	testing.expect(t, strings.contains(text, "Not now"))
+	prompt.state.tag = .LINKING
+	text = device_test_frame(&ui)
+	testing.expect(t, strings.contains(text, "Linking the other device…"))
+	testing.expect(t, nendo.element(nendo.id("DeviceLinkSteps")).found)
 	prompt.state.tag = .LINKED
 	text = device_test_frame(&ui)
 	testing.expect(t, strings.contains(text, "Device linked"))

@@ -243,6 +243,7 @@ MDK_PATCHES=(
   "$HERE/patches/mdk-native-epoch-events.patch"
   "$HERE/patches/mdk-local-signer.patch"
   "$HERE/patches/mdk-client-call-observer.patch"
+  "$HERE/patches/mdk-directory-sync.patch"
 )
 
 if [ ! -d "$MDK" ]; then

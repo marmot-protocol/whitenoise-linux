@@ -2309,6 +2309,20 @@ Starter_Phase :: enum {
 	Result,
 }
 
+@(private)
+Auth_Stage :: enum u32 {
+	Check_Accounts,
+	Approve_Local,
+	Approve_Remote,
+	Prepare_Code,
+	Connect_Signer,
+	Sign_In,
+	Save_Signer,
+	Create_Account,
+	Upload_Photo,
+	Publish_Profile,
+}
+
 Auth_Job :: struct {
 	client:                    ^marmot.Client,
 	nsec:                      string,
@@ -2339,8 +2353,19 @@ Auth_Job :: struct {
 	refused_unlinked:          bool,
 	wiping, wipe_retried:      bool,
 	local_path, local_name:    string, // .Local: the signer socket and its display name
-	local_step:                Local_Step, // .Local: atomic, written by the worker
+	stage:                     Auth_Stage,
 	local_saved:               bool, // .Local: the vault keeps the signer record
+}
+
+@(private)
+auth_stage_set :: proc(job: ^Auth_Job, stage: Auth_Stage) {
+	sync.atomic_store(&job.stage, stage)
+	frame_wake()
+}
+
+@(private)
+auth_stage :: proc(job: ^Auth_Job) -> Auth_Stage {
+	return sync.atomic_load(&job.stage)
 }
 
 // Non-nil while a sign-in is in flight; the login pane reads it.
@@ -2410,6 +2435,7 @@ auth_worker :: proc(t: ^thread.Thread) {
 	case .Import:
 		before: ^marmot.Account_Summary_List
 		known := marmot.list_accounts(job.client, &before) == .OK
+		auth_stage_set(job, .Sign_In)
 		hex, status, detail := import_identity_blocking(job.client, job.nsec)
 		job.hex = hex
 		if status != .OK {
@@ -2453,6 +2479,7 @@ auth_worker :: proc(t: ^thread.Thread) {
 			job.approved = job.err == ""
 			// Pairing shows its code before connecting; drain_auth restarts.
 			if job.approved && job.method == .Pair {
+				auth_stage_set(job, .Prepare_Code)
 				uri: cstring
 				if marmot.nip46_pairing_offer(job.session, &uri) != .OK {
 					job.err = marmot.last_error()
@@ -2587,6 +2614,7 @@ auth_wipe_finished :: proc(ui: ^Ui_State, client: ^marmot.Client, account: strin
 
 @(private = "file")
 auth_connect :: proc(job: ^Auth_Job) {
+	auth_stage_set(job, .Connect_Signer)
 	user: cstring
 	if marmot.nip46_connect(job.session, &user) != .OK {job.err = marmot.last_error(); return}
 	job.hex = strings.clone(string(user)); marmot.string_free(user)
@@ -2609,7 +2637,7 @@ auth_local :: proc(job: ^Auth_Job) {
 	// Backing out during the prompt ends it; one answered just as the
 	// user backed out creates nothing either.
 	if sync.atomic_load(&job.cancelled) {return}
-	sync.atomic_store(&job.local_step, Local_Step.Login)
+	auth_stage_set(job, .Sign_In)
 	issued := identity.secret != nil ? string(identity.secret) : ""
 	if issued != "" {
 		local_signer_config_wipe(&config)
@@ -2634,7 +2662,7 @@ auth_local :: proc(job: ^Auth_Job) {
 		return
 	}
 	marmot.account_summary_free(summary)
-	sync.atomic_store(&job.local_step, Local_Step.Done)
+	auth_stage_set(job, .Save_Signer)
 	job.local_saved = local_signer_save(job.hex, job.local_path, job.local_name, issued)
 }
 
@@ -2658,6 +2686,7 @@ start_auth :: proc(
 		for account in ui.accounts {append(&auth_job.prior_accounts, strings.clone(account.id_hex))}
 	}
 	if auth_job.method == .Local {
+		auth_job.stage = .Approve_Local
 		auth_job.local_path = strings.clone(local_signer_path)
 		auth_job.local_name = strings.clone(local_signer_name)
 	}
@@ -2675,6 +2704,7 @@ auth_allow :: proc() {
 		return
 	}
 	auth_job.reviewing = false
+	auth_stage_set(auth_job, .Approve_Remote)
 	auth_thread = thread.create(auth_worker)
 	auth_thread.data = auth_job
 	thread.start(auth_thread)
@@ -2696,6 +2726,7 @@ auth_create_start :: proc(ui: ^Ui_State, name: string) {
 	auth_job.consent_rect = {}
 	delete(auth_job.err); auth_job.err = ""
 	auth_job.starter_phase = .Create
+	auth_stage_set(auth_job, .Create_Account)
 	auth_thread = thread.create(auth_worker)
 	auth_thread.data = auth_job
 	thread.start(auth_thread)
@@ -2730,7 +2761,7 @@ drain_auth :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		defer auth_job_free(job)
 		// Backing out leaves an account that already existed intact, and
 		// signs a new one out again.
-		created := job.method == .Import || (job.method == .Local && local_step(job) == .Done)
+		created := job.method == .Import || (job.method == .Local && auth_stage(job) == .Save_Signer)
 		if created && job.hex != "" {
 			known := false
 			for id in job.prior_accounts {if id == job.hex {known = true; break}}
@@ -2784,6 +2815,7 @@ drain_auth :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				job.previous_session = previous
 			}
 			job.remote_login = true
+			auth_stage_set(job, .Sign_In)
 			auth_thread = thread.create(
 				auth_worker,
 			); auth_thread.data = job; thread.start(auth_thread)

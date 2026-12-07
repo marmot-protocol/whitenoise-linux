@@ -10,6 +10,7 @@ import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:thread"
 import "core:time"
 
@@ -51,6 +52,7 @@ media_load :: proc(
 	client: ^marmot.Client,
 	account, group: cstring,
 	reference: ^marmot.Media_Attachment_Reference,
+	phase: ^Attachment_Phase = nil,
 ) -> (
 	[]u8,
 	bool,
@@ -71,6 +73,10 @@ media_load :: proc(
 		}
 	}
 
+	if phase != nil {
+		sync.atomic_store(phase, Attachment_Phase.Download)
+		frame_wake()
+	}
 	result: ^marmot.Media_Download_Result
 	if marmot.download_media(client, account, group, reference, &result) != .OK {
 		return nil, false

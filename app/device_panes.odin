@@ -561,7 +561,9 @@ device_modal_new :: proc(ui: ^Ui_State, profile: ^Device_Profile) {
 					"Waiting for the other device to answer. Open White Noise there to review the request.",
 				),
 			)
+			loading_stages("DeviceLinkSteps", 0, DEVICE_LINK_STAGES[:])
 		case .COMPARING:
+			loading_stages("DeviceLinkSteps", 1, DEVICE_LINK_STAGES[:], working = false)
 			if device_render_code(attempt.body.comparing) {
 				settings_button(
 					"DeviceMatch",
@@ -575,9 +577,10 @@ device_modal_new :: proc(ui: ^Ui_State, profile: ^Device_Profile) {
 			device_copy(
 				tr("You confirmed the code. Waiting for the other device to approve the request."),
 			)
+			loading_stages("DeviceLinkSteps", 2, DEVICE_LINK_STAGES[:])
 		case .JOINING:
 			device_copy(tr("Joining the other device…"))
-			busy_bar("DeviceJoining")
+			loading_stages("DeviceLinkSteps", 2, DEVICE_LINK_STAGES[:])
 		case .LINKED:
 			device_link_handoff(ui, profile)
 			if device_roster_ready(profile) && device_own_slot(profile) != nil {
@@ -588,7 +591,7 @@ device_modal_new :: proc(ui: ^Ui_State, profile: ^Device_Profile) {
 		}
 	} else if moving {
 		device_copy(tr("Waiting to join the other device group…"))
-		busy_bar("DeviceMoving")
+		loading_stages("DeviceLinkSteps", 2, DEVICE_LINK_STAGES[:])
 	} else if ui.devices.show_attempt {
 		device_copy(tr("The link attempt ended."))
 	} else {
@@ -667,14 +670,15 @@ device_link_handoff :: proc(ui: ^Ui_State, profile: ^Device_Profile) {
 		device_copy(
 			available ? tr("You can open the chats already on this device.") : tr("No chats are available in your inbox yet."),
 		)
-		if device_read_pending(profile, .History) ||
-		   (.History not_in profile.known && .History not_in profile.stale) {
-			device_copy(tr("Checking for chat history…"))
-			busy_bar("DeviceHistoryCheck")
+		count := profile.view.history_receiving
+		if (.History not_in profile.known && .History not_in profile.stale) ||
+		   ((count == 0 || .History in profile.stale) && device_read_pending(profile, .History)) {
+			device_copy(tr("Checking for earlier messages…"))
+			loading_stages("DeviceHistorySteps", 0, HISTORY_STAGES[:])
 		} else if .History in profile.stale {
 			device_copy(tr("Couldn't check chat history. Please try again."), DANGER)
 			settings_button("DeviceRetryHistory", tr("Retry"))
-		} else if count := profile.view.history_receiving; count != 0 {
+		} else if count != 0 {
 			device_copy(
 				fmt.tprintf(
 					tr(
@@ -683,7 +687,7 @@ device_link_handoff :: proc(ui: ^Ui_State, profile: ^Device_Profile) {
 					count,
 				),
 			)
-			busy_bar("DeviceHistoryReceiving")
+			loading_stages("DeviceHistorySteps", 1, HISTORY_STAGES[:])
 		}
 		device_copy(
 			tr(
@@ -1368,7 +1372,10 @@ device_modal_approve :: proc(
 	state := &prompt.state
 	if state.tag != .COMPARING {device_copy(device_prompt_text(state), TEXT)}
 	#partial switch state.tag {
+	case .PREPARING:
+		loading_stages("DeviceLinkSteps", 0, DEVICE_LINK_STAGES[:])
 	case .COMPARING:
+		loading_stages("DeviceLinkSteps", 1, DEVICE_LINK_STAGES[:], working = false)
 		if device_render_code(state.body.comparing) {
 			device_copy(tr("New device name"))
 			gate_field(
@@ -1468,7 +1475,7 @@ device_modal_approve :: proc(
 			for capability in missing.missing[:missing.missing_len] {device_copy(string(capability))}
 		}
 	case .LINKING:
-		busy_bar("DeviceApprovalLinking")
+		loading_stages("DeviceLinkSteps", 2, DEVICE_LINK_STAGES[:])
 	case .ADDED_ELSEWHERE:
 		elsewhere := state.body.added_elsewhere
 		device := string(elsewhere.device_label)
@@ -1673,7 +1680,13 @@ devices_modal :: proc(ui: ^Ui_State) {
 				settings_button("DeviceClose", tr("Close"))
 			} else if action := device_busy(profile); action != .None {
 				device_copy(device_busy_text(action), TEXT)
-				busy_bar("DeviceActionBusy")
+				#partial switch action {
+				case .Start, .Confirm, .Link:
+					stage := action == .Start ? 0 : action == .Confirm ? 1 : 2
+					loading_stages("DeviceLinkSteps", stage, DEVICE_LINK_STAGES[:])
+				case:
+					busy_bar("DeviceActionBusy")
+				}
 			} else {
 				if profile != nil &&
 				   profile.action_error != "" {device_copy(profile.action_error, DANGER)}

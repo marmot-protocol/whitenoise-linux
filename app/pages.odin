@@ -1148,7 +1148,7 @@ handle_accounts :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	// landing on the account closes it.
 	for row, i in ui.signed_out_accounts {
 		if !nendo.pointer_over(nendo.id("AccountRow", u32(len(ui.accounts) + i))) {continue}
-		if account_signing_in() == "" {
+		if account_signing_in() == nil {
 			account_job_start(account_job_new(ui, client, .Sign_In, row.id_hex))
 		}
 		return

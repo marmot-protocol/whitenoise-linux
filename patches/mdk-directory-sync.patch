@@ -1,0 +1,381 @@
+diff --git a/crates/nostr-directory/src/sync.rs b/crates/nostr-directory/src/sync.rs
+index 1fedccda..ab914bd2 100644
+--- a/crates/nostr-directory/src/sync.rs
++++ b/crates/nostr-directory/src/sync.rs
+@@ -15,7 +15,9 @@ use super::observer::DirectoryObserver;
+ use super::records::MUTE_LIST_KIND;
+ use super::resources::{BlockListSink, DirectoryResources};
+ use crate::{KIND_NOSTR_CONTACT_LIST, KIND_NOSTR_METADATA};
+-use transport_nostr::{DirectorySyncBatch, DirectorySyncPlan, MarmotRelayPlane};
++use transport_nostr::{
++    DirectoryEventQuery, DirectorySyncBatch, DirectorySyncPlan, MarmotRelayPlane,
++};
+ use transport_nostr_adapter::{
+     KIND_MARMOT_INBOX_RELAY_LIST, KIND_MARMOT_KEY_PACKAGE, KIND_NIP65_RELAY_LIST,
+ };
+@@ -75,9 +77,9 @@ struct DirectoryRecoveryRebuildQueue {
+     pending: bool,
+ }
+ 
+-struct DirectoryRecoveryRebuildTask(JoinHandle<Result<DirectorySyncRunSummary, DirectoryError>>);
++struct DirectoryRecoveryTask(JoinHandle<Result<(), DirectoryError>>);
+ 
+-impl Drop for DirectoryRecoveryRebuildTask {
++impl Drop for DirectoryRecoveryTask {
+     fn drop(&mut self) {
+         self.0.abort();
+     }
+@@ -324,7 +326,8 @@ pub async fn run_directory_sync_worker<
+     rebuild_queued: Arc<AtomicBool>,
+ ) {
+     let mut recovery_rebuilds = DirectoryRecoveryRebuildQueue::default();
+-    let mut recovery_task: Option<DirectoryRecoveryRebuildTask> = None;
++    let mut recovery_task: Option<DirectoryRecoveryTask> = None;
++    let (recovered_tx, mut recovered_rx) = mpsc::channel(1);
+     let mut block_rebuilds = DirectoryRecoveryRebuildQueue::default();
+     let mut block_task: Option<BlockListReconcileTask> = None;
+     // JoinSet aborts all remaining adoption tasks when the worker is dropped.
+@@ -337,7 +340,7 @@ pub async fn run_directory_sync_worker<
+                     Some(DirectorySyncCommand::Rebuild { respond }) => {
+                         rebuild_queued.store(false, Ordering::SeqCst);
+                         let result =
+-                            run_directory_sync_once(directory.clone(), relay_plane.clone(), false).await;
++                            run_directory_sync_once(directory.clone(), relay_plane.clone()).await;
+                         request_block_reconcile(&directory, &mut block_rebuilds, &mut block_task);
+                         if let Some(respond) = respond {
+                             let _ = respond.send(result.map_err(|err| err.to_string()));
+@@ -360,13 +363,14 @@ pub async fn run_directory_sync_worker<
+                     tracing::warn!(
+                         target: "nostr_directory::sync",
+                         method = "run_directory_sync_worker",
+-                        "directory subscription recovery rebuild failed",
++                        "directory catch-up failed",
+                     );
+                 }
+                 if recovery_rebuilds.complete() {
+-                    recovery_task = Some(spawn_directory_recovery_rebuild(
++                    recovery_task = Some(spawn_directory_recovery(
+                         directory.clone(),
+                         relay_plane.clone(),
++                        recovered_tx.clone(),
+                     ));
+                 }
+             }
+@@ -386,6 +390,9 @@ pub async fn run_directory_sync_worker<
+                     tracing::warn!(target: "nostr_directory::sync", method = "run_directory_sync_worker", "block list event adoption failed");
+                 }
+             }
++            Some(record) = recovered_rx.recv() => {
++                ingest_record(&directory, record).await;
++            }
+             event = directory_events.recv() => {
+                 match event {
+                     Ok(transport_nostr::DirectoryRelayPlaneEvent::Record(record)) => {
+@@ -399,20 +406,17 @@ pub async fn run_directory_sync_worker<
+                                 request_block_reconcile(&directory, &mut block_rebuilds, &mut block_task);
+                             }
+                         } else {
+-                            if record.event.kind == KIND_MARMOT_KEY_PACKAGE {
+-                                directory.resources.account_key_package_published(&record.event.pubkey);
+-                            }
+-                            let directory = directory.clone();
+-                            let _ = blocking_directory_task(move || directory.ingest_directory_relay_event(record)).await;
++                            ingest_record(&directory, record).await;
+                         }
+                     }
+                     Ok(transport_nostr::DirectoryRelayPlaneEvent::RecoveryRequired)
+                     | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                         request_block_reconcile(&directory, &mut block_rebuilds, &mut block_task);
+                         if recovery_rebuilds.request() {
+-                            recovery_task = Some(spawn_directory_recovery_rebuild(
++                            recovery_task = Some(spawn_directory_recovery(
+                                 directory.clone(),
+                                 relay_plane.clone(),
++                                recovered_tx.clone(),
+                             ));
+                         }
+                     }
+@@ -426,26 +430,81 @@ pub async fn run_directory_sync_worker<
+     }
+ }
+ 
+-fn spawn_directory_recovery_rebuild<R: DirectoryResources + DirectoryObserver + BlockListSink>(
++async fn ingest_record<R: DirectoryResources + DirectoryObserver>(
++    directory: &Directory<R>,
++    record: transport_nostr::DirectoryRelayEventRecord,
++) {
++    if record.event.kind == KIND_MARMOT_KEY_PACKAGE {
++        directory
++            .resources
++            .account_key_package_published(&record.event.pubkey);
++    }
++    let directory = directory.clone();
++    let _ = blocking_directory_task(move || directory.ingest_directory_relay_event(record)).await;
++}
++
++fn spawn_directory_recovery<R: DirectoryResources + DirectoryObserver + BlockListSink>(
+     directory: Directory<R>,
+     relay_plane: MarmotRelayPlane,
+-) -> DirectoryRecoveryRebuildTask {
+-    DirectoryRecoveryRebuildTask(tokio::spawn(run_directory_sync_once(
+-        directory,
+-        relay_plane,
+-        true,
+-    )))
++    recovered: mpsc::Sender<transport_nostr::DirectoryRelayEventRecord>,
++) -> DirectoryRecoveryTask {
++    DirectoryRecoveryTask(tokio::spawn(async move {
++        let planner = directory.clone();
++        let plan = blocking_directory_task(move || planner.directory_sync_plan()).await?;
++        if plan.endpoints.is_empty() {
++            return Ok(());
++        }
++        // Reissuing live subscriptions after a gap can overflow the same
++        // receiver again. Pull one batch at a time outside that stream.
++        relay_plane
++            .with_member_lookup(async {
++                for batch in plan.batches {
++                    let authors = batch.authors.len();
++                    let queries = if batch.reference.is_some() {
++                        vec![DirectoryEventQuery::key_package_deletions(
++                            batch.authors,
++                            authors,
++                        )]
++                    } else {
++                        batch
++                            .kinds
++                            .iter()
++                            .copied()
++                            .filter(|&kind| kind != MUTE_LIST_KIND)
++                            .map(|kind| {
++                                let limit = if kind == KIND_MARMOT_KEY_PACKAGE {
++                                    authors * batch.kinds.len()
++                                } else {
++                                    authors
++                                };
++                                DirectoryEventQuery::new(kind, batch.authors.clone(), limit)
++                            })
++                            .collect()
++                    };
++                    let outcome = relay_plane
++                        .fetch_directory_recovery(plan.endpoints.clone(), queries)
++                        .await
++                        .map_err(DirectoryError::RelayDirectory)?;
++                    for record in outcome.records {
++                        if recovered.send(record).await.is_err() {
++                            return Ok(());
++                        }
++                    }
++                }
++                Ok(())
++            })
++            .await
++    }))
+ }
+ 
+ async fn run_directory_sync_once<R: DirectoryResources + DirectoryObserver + BlockListSink>(
+     directory: Directory<R>,
+     relay_plane: MarmotRelayPlane,
+-    force_rebuild: bool,
+ ) -> Result<DirectorySyncRunSummary, DirectoryError> {
+     let plan = blocking_directory_task(move || directory.directory_sync_plan()).await?;
+     let watched_user_count = plan.watched_user_count;
+     let subscriptions = relay_plane
+-        .sync_directory_user_subscriptions(plan, force_rebuild)
++        .sync_directory_user_subscriptions(plan, false)
+         .await
+         .map_err(DirectoryError::RelayDirectory)?;
+     Ok(DirectorySyncRunSummary {
+diff --git a/crates/transport-nostr/src/directory.rs b/crates/transport-nostr/src/directory.rs
+index e36b508e..97891984 100644
+--- a/crates/transport-nostr/src/directory.rs
++++ b/crates/transport-nostr/src/directory.rs
+@@ -236,6 +236,7 @@ pub struct DirectoryFetchRequest {
+     pub(crate) verify_inbox: bool,
+     /// Stop waiting for slow relays once one answered (see [`Self::settling`]).
+     pub(crate) settle: bool,
++    retry_timed_out: bool,
+ }
+ 
+ #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+@@ -243,6 +244,7 @@ struct DirectoryFetchKey {
+     endpoints: Vec<TransportEndpoint>,
+     queries: Vec<DirectoryEventQuery>,
+     settle: bool,
++    retry_timed_out: bool,
+ }
+ 
+ #[derive(Clone)]
+@@ -712,6 +714,7 @@ impl DirectoryFetchRequest {
+             inspection_budget: None,
+             verify_inbox: false,
+             settle: false,
++            retry_timed_out: false,
+         })
+     }
+ 
+@@ -744,11 +747,17 @@ impl DirectoryFetchRequest {
+         self
+     }
+ 
++    pub(crate) fn retry_timed_out(mut self) -> Self {
++        self.retry_timed_out = true;
++        self
++    }
++
+     fn key(&self) -> DirectoryFetchKey {
+         DirectoryFetchKey {
+             endpoints: self.endpoints.clone(),
+             queries: self.queries.clone(),
+             settle: self.settle,
++            retry_timed_out: self.retry_timed_out,
+         }
+     }
+ }
+@@ -1891,8 +1900,9 @@ impl DirectoryRelayFetcher for NostrSdkDirectoryRelayFetcher {
+             let queries = request.queries.clone();
+             let task_cancel = cancel.clone();
+             let key = key.clone();
++            let retry_timed_out = request.retry_timed_out;
+             tasks.spawn(async move {
+-                strict_fetch_endpoint(relay_url, queries, task_cancel, key).await
++                strict_fetch_endpoint(relay_url, queries, task_cancel, key, retry_timed_out).await
+             });
+         }
+ 
+@@ -2251,6 +2261,7 @@ async fn strict_fetch_endpoint(
+     queries: Vec<DirectoryEventQuery>,
+     cancel: CancellationToken,
+     key: Option<LookupSocketKey>,
++    retry_timed_out: bool,
+ ) -> DirectoryFetchOutcome {
+     if cancel.is_cancelled() {
+         return DirectoryFetchOutcome::default();
+@@ -2289,7 +2300,7 @@ async fn strict_fetch_endpoint(
+             filters.push(filter);
+         }
+ 
+-        let max_records = queries.iter().map(|query| query.limit).sum::<usize>();
++        let mut max_records = queries.iter().map(|query| query.limit).sum::<usize>();
+         let limits = FiniteLimits {
+             max_items: usize::MAX,
+             max_event_bytes: DIRECTORY_REPLY_MAX_BYTES,
+@@ -2366,6 +2377,45 @@ async fn strict_fetch_endpoint(
+                     )
+                     .await;
+             }
++            let chunk_limit = if retry_timed_out {
++                queries.iter().map(|query| query.limit).sum::<usize>()
++            } else {
++                0
++            };
++            if retry_timed_out && reply.end == FiniteEnd::TimedOut && !cancel.is_cancelled() {
++                let retry = connection
++                    .client
++                    .finite
++                    .fetch(
++                        &connection.client.relays[0],
++                        filters.to_vec(),
++                        limits,
++                        &cancel,
++                    )
++                    .await;
++                let prefix = std::mem::replace(&mut reply, retry).events;
++                let before = records.len();
++                records.extend(
++                    prefix
++                        .iter()
++                        .filter_map(|event| NostrTransportEvent::from_nostr_event(event).ok())
++                        .filter(|event| {
++                            queries.iter().any(|query| query.matches(event))
++                                && seen_event_ids.insert(event.id.clone())
++                        })
++                        .take(chunk_limit)
++                        .map(|event| DirectoryRelayEventRecord {
++                            endpoints: vec![endpoint.clone()],
++                            event,
++                        }),
++                );
++                max_records += records.len() - before;
++            }
++            let record_limit = if retry_timed_out {
++                max_records.min(records.len() + chunk_limit)
++            } else {
++                max_records
++            };
+             // Counted per REQ: an event an earlier chunk already returned still
+             // fills this chunk's queries toward their limits. Only the returned
+             // records are deduplicated across chunks.
+@@ -2389,7 +2439,7 @@ async fn strict_fetch_endpoint(
+                 if !seen_event_ids.insert(converted.id.clone()) {
+                     continue;
+                 }
+-                if records.len() < max_records {
++                if records.len() < record_limit {
+                     records.push(DirectoryRelayEventRecord {
+                         endpoints: vec![endpoint.clone()],
+                         event: converted,
+@@ -2403,7 +2453,7 @@ async fn strict_fetch_endpoint(
+             // - every wire EVENT frame for the REQ passed SDK limits, signature
+             //   verification, and filter matching (`raw_items == received_items`),
+             // - every kept event converted and matched one of this chunk's queries
+-            //   without overflowing `max_records`, and
++            //   without overflowing the record limit, and
+             // - no query reached its requested limit or the silent relay clamp.
+             let chunk_complete = reply.end == FiniteEnd::Eose
+                 && !reply.more
+diff --git a/crates/transport-nostr/src/lib.rs b/crates/transport-nostr/src/lib.rs
+index 989548f2..56a424cc 100644
+--- a/crates/transport-nostr/src/lib.rs
++++ b/crates/transport-nostr/src/lib.rs
+@@ -2590,7 +2590,7 @@ impl MarmotRelayPlane {
+         endpoints: Vec<TransportEndpoint>,
+         queries: Vec<DirectoryEventQuery>,
+     ) -> Result<DirectoryFetchOutcome, String> {
+-        self.fetch_strict_directory_events(endpoints, queries, false)
++        self.fetch_strict_directory_events(endpoints, queries, std::convert::identity)
+             .await
+     }
+ 
+@@ -2605,24 +2605,35 @@ impl MarmotRelayPlane {
+         endpoints: Vec<TransportEndpoint>,
+         queries: Vec<DirectoryEventQuery>,
+     ) -> Result<DirectoryFetchOutcome, String> {
+-        self.fetch_strict_directory_events(endpoints, queries, true)
++        self.fetch_strict_directory_events(endpoints, queries, DirectoryFetchRequest::settling)
+             .await
+     }
+ 
++    #[doc(hidden)]
++    pub async fn fetch_directory_recovery(
++        &self,
++        endpoints: Vec<TransportEndpoint>,
++        queries: Vec<DirectoryEventQuery>,
++    ) -> Result<DirectoryFetchOutcome, String> {
++        self.fetch_strict_directory_events(
++            endpoints,
++            queries,
++            DirectoryFetchRequest::retry_timed_out,
++        )
++        .await
++    }
++
+     async fn fetch_strict_directory_events(
+         &self,
+         endpoints: Vec<TransportEndpoint>,
+         queries: Vec<DirectoryEventQuery>,
+-        settle: bool,
++        configure: impl FnOnce(DirectoryFetchRequest) -> DirectoryFetchRequest,
+     ) -> Result<DirectoryFetchOutcome, String> {
+         let endpoints = self
+             .inner
+             .relay_safety
+             .sanitize_endpoints(endpoints, "directory fetch")?;
+-        let mut request = DirectoryFetchRequest::new(endpoints, queries)?;
+-        if settle {
+-            request = request.settling();
+-        }
++        let request = configure(DirectoryFetchRequest::new(endpoints, queries)?);
+         self.inner
+             .directory
+             .fetch_events_with_completion(request)

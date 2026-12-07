@@ -352,4 +352,38 @@ login_input_required :: proc(t: ^testing.T) {
 		defer marmot.account_summary_list_free(accounts)
 		testing.expect_value(t, accounts.len, uint(0))
 	}
+	rl.SetWindowSize(390, 740)
+	nendo.set_dimensions({390, 740})
+	session: marmot.Nip46_Session
+	job: Auth_Job
+	auth_job = &job
+	defer {auth_job = nil}
+	for tc in ([]struct {
+		method: Login_Method,
+		stage: Auth_Stage,
+		heading, active: string,
+	}{
+		{.Import, .Check_Accounts, "Checking accounts on this device", "Check saved accounts"},
+		{.Import, .Sign_In, "Signing you in", "Sign in"},
+		{.Pair, .Prepare_Code, "Preparing your pairing code", "Connect signer"},
+		{.Pair, .Sign_In, "Signing you in", "Sign in"},
+		{.Local, .Save_Signer, "Saving your signer on this device", "Save signer"},
+		{.Create, .Create_Account, "Creating your account", "Create account"},
+		{.Create, .Upload_Photo, "Uploading your profile photo", "Upload photo"},
+		{.Create, .Publish_Profile, "Publishing your profile", "Publish profile"},
+	}) {
+		job.method, job.stage, job.starter_phase = tc.method, tc.stage, .Create
+		job.session = tc.method == .Pair ? &session : nil
+		commands := frame(&ui)
+		heading, active := false, false
+		for command in commands {
+			if command.kind != .Text {continue}
+			heading ||= command.text.text == tc.heading
+			active ||= command.text.text == tc.active && command.text.font == FONT_TITLE && command.text.size == 11
+		}
+		testing.expect(t, heading && active, tc.heading)
+		rl.BeginDrawing()
+		render_nendo(commands)
+		rl.EndDrawing()
+	}
 }

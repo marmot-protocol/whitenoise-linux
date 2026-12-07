@@ -98,17 +98,24 @@ attachment_fetch_lands :: proc(t: ^testing.T) {
 	}
 	older := open(&ui, "old.md", "old")
 	newer := open(&ui, "new.md", "new")
+	fetch_wait(older)
+	fetch_wait(newer)
+	older.phase, newer.phase = .Download, .Cache
 	shown: [dynamic]string
 	defer delete(shown)
 	for _ in 0 ..< 3 {anim_tick(1.0 / 60); build_layout(&ui, 0)}
 	for command in build_layout(&ui, 0) {
 		if command.kind == .Text {append(&shown, command.text.text)}
 	}
-	testing.expect(t, slice.contains(shown[:], "Downloading new.md…"), "the modal names the download")
+	testing.expect(t, slice.contains(shown[:], "Checking this device for new.md…"))
+	testing.expect(t, !slice.contains(shown[:], "Downloading and decrypting old.md…"))
 	testing.expect(t, !slice.contains(shown[:], "Save"), "nothing to save before the bytes land")
-	// The older open lands first and must not take the modal.
-	fetch_wait(older)
-	fetch_wait(newer)
+	newer.phase = .Download
+	clear(&shown)
+	for command in build_layout(&ui, 0) {
+		if command.kind == .Text {append(&shown, command.text.text)}
+	}
+	testing.expect(t, slice.contains(shown[:], "Downloading and decrypting new.md…"))
 	fetch_drain(&ui)
 	testing.expect_value(t, preview.kind, Preview_Kind.Preparing)
 	preview_load_wait()

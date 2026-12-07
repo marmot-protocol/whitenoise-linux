@@ -629,9 +629,10 @@ account_row :: proc(
 			nendo.text(account.name, {font = FONT_TITLE, size = 14, color = TEXT})
 			nendo.text(npub_tail(account.npub), {font = FONT_MONO, size = 11, color = TEXT_LO})
 			if account.external {nip46_status_ui(ui, account.id_hex, index)}
-			if signed_out && account_signing_in() == account.id_hex {
-				nendo.text(tr("Signing you in"), {font = FONT_BODY, size = 11, color = TEXT_DIM})
-				busy_bar(fmt.tprintf("AccountRowBusy%d", index))
+			if job := account_signing_in(); signed_out && job != nil && job.account == account.id_hex {
+				stage := account_resume_stage(job)
+				nendo.text(account_resume_label(stage), {font = FONT_BODY, size = 11, color = TEXT_DIM})
+				loading_stages(fmt.tprintf("AccountResume%d", index), stage, RESUME_STAGES[:])
 			} else if signed_out {
 				nendo.text(
 					tr("Signed out. Choose it to sign back in."),
