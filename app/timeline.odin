@@ -665,7 +665,7 @@ count_roll :: proc(slot: u32, count: string, was: string, t: f32) {
 // image is promoted to a full-width hero and a greedy fill packs the
 // rest 2-3 per row, stopping once the row is tight enough. The shape
 // therefore varies with the aspect mix, like the telegram album
-// layouter. Failed cells ride along as 4:3 retry plates. `cells` is a
+// layouter. Loading and failed cells keep their place. `cells` is a
 // run of image slots starting at source index `first`.
 @(private)
 Album_Source :: enum {
@@ -689,6 +689,7 @@ image_album :: proc(
 		}
 	}
 	aspect :: proc(cell: Att_Slot) -> f32 {
+		if cell.image_aspect > 0 {return clamp(cell.image_aspect, 0.5, 3)}
 		if tex, ok := cell.view.(^rl.Texture2D); ok && tex.height > 0 {
 			return clamp(f32(tex.width) / f32(tex.height), 0.5, 3)
 		}
@@ -751,7 +752,9 @@ image_album :: proc(
 					cell_id := id_base + u32(att)
 					cw := row.h * aspect(cell)
 					tex, ready := cell.view.(^rl.Texture2D)
-					if !ready {
+					loading := source == .Attachments && cell.state == .Loading
+					if loading {tex = thumbhash_texture(cell.thumb)}
+					if !ready && !loading {
 						if nendo.box(
 							nendo.id(source == .Links ? "LinkImgFallback" : "MsgImgFail", cell_id),
 						)(
@@ -782,19 +785,30 @@ image_album :: proc(
 						}
 						continue
 					}
-					view := new(Image_Crop, context.temp_allocator)
-					view^ = {
-						kind = .Image_Crop,
-						tex  = tex,
+					view: ^Image_Crop
+					if tex != nil {
+						view = new(Image_Crop, context.temp_allocator)
+						view^ = {kind = .Image_Crop, tex = tex}
 					}
 					if nendo.box(nendo.id(source == .Links ? "LinkImage" : "MsgImage", cell_id))(
 					{
 						width = nendo.fixed(cw),
 						height = nendo.fixed(row.h),
 						custom = view,
+						align = {x = .Center, y = .Center},
+						color = loading && tex == nil ? PLATE : {},
 						radius = rr(8),
 					},
 					) {
+						if loading {
+							if nendo.box(nendo.id("ImageLoading", cell_id))(
+								{padding = nendo.pad(6), gap = 4, direction = .Column, color = BG, radius = rr(5)},
+							) {
+								nendo.text(tr("Loading…"), {font = FONT_BODY, size = 11, color = TEXT})
+								busy_bar("ImageLoadingBar", min(48, max(1, cw - 12)), index = cell_id)
+							}
+							continue
+						}
 						if source == .Links {
 							if hovered() {
 								img_link_hover, img_link_cells = cell.key, cells
@@ -1221,7 +1235,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 					}
 					continue
 				}
-				if slot.state == .Loading {
+				if slot.state == .Loading && slot.kind != .Image {
 					if nendo.box(nendo.id("MediaLoading", id))(
 					{padding = nendo.pad(12), color = PLATE, radius = rr(6)},
 					) {
@@ -1232,13 +1246,10 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 					}
 					continue
 				}
-				// Only adjacent image slots share an album; a loading or
-				// other slot ends it (rejected slots carry no kind).
 				if slot.kind == .Image {
 					end := att + 1
 					for end < len(msg.attachments) &&
-					    msg.attachments[end].kind == .Image &&
-					    msg.attachments[end].state != .Loading {
+					    msg.attachments[end].kind == .Image {
 						end += 1
 					}
 					image_album(index, msg, att, msg.attachments[att:end])

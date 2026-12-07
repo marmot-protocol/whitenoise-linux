@@ -3,6 +3,7 @@ package main
 import marmot "../marmot"
 import "core:mem"
 import "core:strings"
+import rl "sdlrl"
 
 // A reload may run inside a click handler. Keep the previous rows alive
 // until every handler and render command for that frame has finished.
@@ -155,10 +156,14 @@ message_free :: proc(msg: Msg_Ui) {
 		blocks_free(opt.blocks)
 	}
 	delete(msg.poll_opts)
-	// Views and textures belong to the session caches; slots own only strings.
+	// Full-size views belong to the session caches.
 	for slot in msg.attachments {
 		delete(slot.name)
 		delete(slot.key)
+		if slot.thumb != nil {
+			rl.UnloadTexture(slot.thumb.tex)
+			free(slot.thumb)
+		}
 	}
 	delete(msg.attachments)
 }

@@ -5,6 +5,7 @@ import "core:time"
 
 import "core:slice"
 import "core:strings"
+import "core:strconv"
 import "core:sync"
 import "core:thread"
 
@@ -239,18 +240,31 @@ media_attach :: proc(
 	// never in the row, so its slot needs no loading state.
 	cache_key := key
 	if emoji != "" {kind, cache_key = .Emoji, emoji}
-	append(
-		&msg.attachments,
-		Att_Slot {
-			name = strings.clone(name != "" ? name : "attachment"),
-			key = strings.clone(key),
-			kind = kind,
-		},
-	)
+	slot := Att_Slot {
+		name = strings.clone(name != "" ? name : "attachment"),
+		key = strings.clone(key),
+		kind = kind,
+	}
 	view, seen := media_cached(kind, cache_key)
+	if kind == .Image {
+		dim := string(ref.dim)
+		if separator := strings.index_byte(dim, 'x'); separator >= 0 {
+			w, w_ok := strconv.parse_int(dim[:separator], 10)
+			h, h_ok := strconv.parse_int(dim[separator + 1:], 10)
+			if w_ok && h_ok && w > 0 && h > 0 {slot.image_aspect = f32(w) / f32(h)}
+		}
+		if ref.thumbhash != nil && (!seen || slot.image_aspect == 0) {
+			hash := thumbhash_parse(string(ref.thumbhash))
+			if slot.image_aspect == 0 {slot.image_aspect = hash.aspect}
+			if !seen && hash.aspect > 0 {
+				slot.thumb = new(Thumbhash_Preview)
+				slot.thumb.hash = hash
+			}
+		}
+	}
 	if !seen {media_enqueue(client, account, group, ref, kind, cache_key)}
-	if !seen && kind != .Emoji {return}
-	media_ready(&msg.attachments[len(msg.attachments) - 1], view)
+	if seen || kind == .Emoji {media_ready(&slot, view)}
+	append(&msg.attachments, slot)
 }
 
 // Resolve a slot from its cache entry. A nil view is a failed download

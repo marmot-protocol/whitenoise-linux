@@ -278,9 +278,10 @@ media_slots_mixed :: proc(t: ^testing.T) {
 		return {b.x + b.width / 2, b.y + b.height / 2}
 	}
 
-	// A loading slot splits the image run.
+	// The loading image already occupies its cell beside the ready one.
 	layout(msg^)
-	testing.expect(t, box("MsgAlbum", 1).found && box("MediaLoading", 2).found)
+	testing.expect(t, box("MsgAlbum", 1).found && box("ImageLoading", 2).found)
+	testing.expect_value(t, box("MsgImage", 2).rect.y, box("MsgImage", 1).rect.y)
 	testing.expect(t, box("MsgAlbum", 4).found && box("MediaLoading", 6).found)
 	quote := box("MsgReplyPrev", 0)
 	testing.expect(t, quote.found)
@@ -310,7 +311,7 @@ media_slots_mixed :: proc(t: ^testing.T) {
 		name: string,
 		att:  u32,
 	}
-	for element in ([]Element{{"MsgFile", 0}, {"MsgImage", 1}, {"MediaRejected", 3}, {"MsgImage", 4}, {"MsgAudio", 5}, {"MsgTxt", 6}, {"MediaLoading", 7}}) {
+	for element in ([]Element{{"MsgFile", 0}, {"MsgImage", 1}, {"MediaRejected", 3}, {"MsgImage", 4}, {"MsgAudio", 5}, {"MsgTxt", 6}, {"MsgImage", 7}}) {
 		data := box(element.name, element.att)
 		testing.expect(t, data.found, element.name)
 		testing.expect(t, data.rect.y >= last_bottom, element.name)
