@@ -171,14 +171,14 @@ gs_check_account :: proc(ui: ^Ui_State) {
 	clear(&ui.gs_senders)
 	ui.gs_filters_open = false
 	delete(ui.gs_flash_id); ui.gs_flash_id = ""
+	delete(ui.gs_flash_group); ui.gs_flash_group = ""
 	ui.gs_flash_until = 0
 	for text in ([]^string{&ui.gs_group, &ui.gs_sender, &ui.gs_cursor_id, &ui.gs_cursor_group, &ui.gs_error, &ui.gs_account}) {delete(text^); text^ = ""}
 	for buffer in ([]^[dynamic]u8{&ui.gs_input, &ui.gs_sender_input, &ui.gs_since, &ui.gs_until}) {clear(buffer)}
 	ui.gs_more, ui.gs_loading, ui.gs_append, ui.gs_resume = false, false, false, false
 	ui.gs_attachment, ui.gs_picker, ui.gs_cursor_at = 0, 0, 0
 	if ui.gs_jump_pending {
-		delete(ui.jump_id)
-		ui.jump_id = ""
+		jump_clear(ui)
 		ui.gs_jump_pending = false
 	}
 	ui.gs_account = strings.clone(ui.account_ref)
@@ -425,6 +425,23 @@ gs_refresh :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	search_request(ui, client, .Global)
 }
 
+@(private)
+gs_notes_updated :: proc(ui: ^Ui_State, client: ^marmot.Client) {
+	search_revision += 1
+	#reverse for chat, i in ui.gs_chats {
+		if notes_destination(ui, chat.group_id) == chat.group_id {continue}
+		append(&retired_chats, chat)
+		ordered_remove(&ui.gs_chats, i)
+	}
+	if ui.gs_open && client != nil {
+		gs_refresh(ui, client)
+	} else if ui.gs_account == ui.account_ref {
+		gs_clear_hits(ui)
+		gs_reset_page(ui)
+		ui.gs_resume = len(ui.gs_input) > 0 || gs_has_filters(ui)
+	}
+}
+
 gs_next :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if ui.gs_loading || !ui.gs_more || ui.gs_error != "" {return}
 	ui.gs_append, ui.gs_loading = true, true
@@ -454,6 +471,9 @@ gs_remember :: proc(ui: ^Ui_State) {
 // Select the hit's chat and hand the message id to the frame loop,
 // which centers the row once the new timeline has laid out.
 gs_jump :: proc(ui: ^Ui_State, client: ^marmot.Client, group, msg_id: string) {
+	if notes_unverified(ui, group) {return}
+	source := notes_have_group(ui, group) ? strings.clone(group) : ""
+	group := notes_destination(ui, group)
 	id := strings.clone(msg_id)
 	gs_close(ui)
 	chat_index := -1
@@ -464,12 +484,13 @@ gs_jump :: proc(ui: ^Ui_State, client: ^marmot.Client, group, msg_id: string) {
 	}
 	if chat_index < 0 {
 		delete(id)
+		delete(source)
 		return
 	}
 	select_chat(ui, client, chat_index)
 	ui.page = .Chats
-	delete(ui.jump_id)
-	ui.jump_id = id
+	jump_clear(ui)
+	ui.jump_id, ui.jump_group = id, source
 	ui.reading_pending = {}
 	ui.gs_jump_pending = true
 	ui.scroll_pending = false
@@ -480,14 +501,14 @@ gs_jump :: proc(ui: ^Ui_State, client: ^marmot.Client, group, msg_id: string) {
 gs_seek_jump :: proc(ui: ^Ui_State) -> bool {
 	if !ui.gs_jump_pending {return false}
 	for msg in ui.messages {
-		if msg.id == ui.jump_id {
-			if thread_cur(ui) != msg.thread_of {
+		if msg.id == ui.jump_id && (ui.jump_group == "" || msg.group == ui.jump_group) {
+			if thread_cur(ui) != msg.thread_of || (msg.thread_of != "" && thread_source(ui) != msg.group) {
 				thread_clear(ui)
-				if msg.thread_of != "" {thread_push(ui, msg.thread_of)}
+				if msg.thread_of != "" {thread_push(ui, msg.thread_of, msg.group)}
 				ui.scroll_pending = false
 				return true // the next layout must render the selected thread
 			}
-			gs_flash_jump(ui, msg.id)
+			gs_flash_jump(ui, msg.id, msg.group)
 			ui.gs_jump_pending = false
 			return false
 		}
@@ -510,15 +531,17 @@ GS_ATTACHMENT_LABELS := [6]string {
 }
 
 @(private)
-gs_flash_jump :: proc(ui: ^Ui_State, id: string) {
-	delete(ui.gs_flash_id)
-	ui.gs_flash_id = strings.clone(id)
+gs_flash_jump :: proc(ui: ^Ui_State, id: string, group := "") {
+	id, group := strings.clone(id), strings.clone(group)
+	delete(ui.gs_flash_id); delete(ui.gs_flash_group)
+	ui.gs_flash_id, ui.gs_flash_group = id, group
 	ui.gs_flash_until = rl.GetTime() + 2.5
 }
 
 @(private)
-gs_jump_glow :: proc(id: string) -> f32 {
-	if g_ui == nil || id == "" || id != g_ui.gs_flash_id {return 0}
+gs_jump_glow :: proc(id: string, group := "") -> f32 {
+	if g_ui == nil || id == "" || id != g_ui.gs_flash_id ||
+	   (g_ui.gs_flash_group != "" && group != g_ui.gs_flash_group) {return 0}
 	left := g_ui.gs_flash_until - rl.GetTime()
 	if left <= 0 {return 0}
 	anim_moving += 1
@@ -528,7 +551,14 @@ gs_jump_glow :: proc(id: string) -> f32 {
 // An archived destination is navigation state, not an unarchive operation.
 gs_keep_open_chat :: proc(ui: ^Ui_State, group: string) {
 	if group == "" {return}
+	if notes_unverified(ui, group) {return}
 	for chat in ui.chats {if chat.group_id == group {return}}
+	if group == ui.notes_archive.group_id {
+		copy := chat_clone(ui.notes_archive)
+		copy.search_only = true
+		append(&ui.chats, copy)
+		return
+	}
 	for source in ([][]Chat_Row_Ui{ui.gs_chats[:], ui.archived[:]}) {
 		for chat in source {
 			if chat.group_id != group {continue}
@@ -546,7 +576,8 @@ gs_chat_choices :: proc(ui: ^Ui_State) -> []Chat_Row_Ui {
 
 gs_chat_label :: proc(ui: ^Ui_State) -> string {
 	if ui.gs_group == "" {return tr("All chats")}
-	for chat in gs_chat_choices(ui) {if chat.group_id == ui.gs_group {return chat.title}}
+	group := notes_destination(ui, ui.gs_group)
+	for chat in gs_chat_choices(ui) {if chat.group_id == group {return chat.title}}
 	return ui.gs_group
 }
 

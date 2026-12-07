@@ -1,6 +1,7 @@
 package main
 
 import "core:sync"
+import "core:strings"
 import "core:testing"
 
 import marmot "../marmot"
@@ -28,6 +29,7 @@ compose_up_edits_latest_own :: proc(t: ^testing.T) {
 		focus       = .Compose,
 	}
 	defer {
+		clear_edit_target(&ui)
 		delete(ui.accounts)
 		delete(ui.chats)
 		delete(ui.drafts)
@@ -64,9 +66,9 @@ compose_up_edits_latest_own :: proc(t: ^testing.T) {
 	testing.expect_value(t, string(ui.compose[:]), "latest")
 
 	// Inside thread b, the only own row is e.
-	ui.editing = ""
+	clear_edit_target(&ui)
 	clear(&ui.compose)
-	append(&ui.thread_stack, "b")
+	append(&ui.thread_stack, Thread_Root{id = "b"})
 	press_up(&ui, &client)
 	testing.expect_value(t, ui.editing, "e")
 	testing.expect_value(t, string(ui.compose[:]), "in thread")
@@ -100,7 +102,8 @@ ctx_reply_edit_focus :: proc(t: ^testing.T) {
 		delete(ui.chats)
 		delete(ui.messages)
 		delete(ui.compose)
-		delete(ui.reply_hint)
+		clear_reply(&ui)
+		clear_edit_target(&ui)
 	}
 	append(&ui.chats, Chat_Row_Ui{group_id = "test"})
 	append(&ui.messages, Msg_Ui{id = "m", sender = "you", body = "hello", mine = true})
@@ -131,7 +134,7 @@ ctx_reply_edit_focus :: proc(t: ^testing.T) {
 	testing.expect_value(t, ui.editing, "m")
 	testing.expect_value(t, string(ui.compose[:]), "hello")
 
-	append(&ui.thread_stack, "m")
+	append(&ui.thread_stack, Thread_Root{id = "m"})
 	defer delete(ui.thread_stack)
 	open_msg_menu(&ui, "m", .Pointer)
 	nendo.begin()
@@ -181,7 +184,7 @@ escape_keeps_draft :: proc(t: ^testing.T) {
 	testing.expect_value(t, ui.focus, Focus.Compose)
 	testing.expect_value(t, string(ui.compose[:]), "draft")
 
-	ui.replying = "m"
+	ui.replying = strings.clone("m")
 	press_escape(&ui, &client)
 	testing.expect_value(t, ui.replying, "")
 	testing.expect_value(t, string(ui.compose[:]), "draft")

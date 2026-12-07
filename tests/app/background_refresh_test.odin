@@ -270,12 +270,14 @@ reload_rebinds_picker_target :: proc(t: ^testing.T) {
 		messages_len = 1,
 	}
 	timeline_apply(nil, &ui, &page)
-	ui.picker_open, ui.picker_target = true, ui.messages[0].id
+	ui.picker_open = true
+	ui.picker_target, ui.picker_target_group = ui.messages[0].id, ui.messages[0].group
 
 	// Same row again: the target follows it into the new storage.
 	timeline_apply(nil, &ui, &page)
 	messages_collect()
 	testing.expect(t, raw_data(ui.picker_target) == raw_data(ui.messages[0].id))
+	testing.expect(t, raw_data(ui.picker_target_group) == raw_data(ui.messages[0].group))
 	testing.expect(t, ui.picker_open)
 
 	// Row gone: nothing to react to, so the picker closes.
@@ -465,9 +467,7 @@ agent_item_timeline_visibility :: proc(t: ^testing.T) {
 	}
 	job := new(Transcript_Job)
 	ui.transcript = job
-	job.page = &page
-	export_page_snapshot(&ui, job)
-	job.page = nil
+	export_pages_snapshot(&ui, job, {&page})
 	if testing.expect_value(t, len(job.messages), 1) {
 		testing.expect_value(t, job.messages[0].body, "Finished checking files")
 	}
@@ -482,9 +482,7 @@ agent_item_timeline_visibility :: proc(t: ^testing.T) {
 
 	job = new(Transcript_Job)
 	ui.transcript = job
-	job.page = &page
-	export_page_snapshot(&ui, job)
-	job.page = nil
+	export_pages_snapshot(&ui, job, {&page})
 	defer export_stop(&ui)
 	if testing.expect_value(t, len(job.messages), 1) {
 		testing.expect(t, job.messages[0].deleted)

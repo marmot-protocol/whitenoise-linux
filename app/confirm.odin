@@ -57,6 +57,7 @@ Confirm :: struct {
 	name:    string, // what the copy names ("Ana", "wss://relay.example")
 	idx:     int, // relay index, retention seconds, or other-admin count
 	account: string, // owning account for account-scoped actions
+	group:   string,
 }
 
 // Title, body, and the danger button's label per kind.
@@ -217,11 +218,13 @@ confirm_ask :: proc(
 	arg: string,
 	name: string = "",
 	idx: int = -1,
+	source_group: string = "",
 ) {
 	if kind == .Wipe_Unlinked && !account_revoked(ui, arg) {return}
 	// Frees the previous ask's payload, which confirm_close left alone.
 	delete(ui.confirm.arg)
 	delete(ui.confirm.name)
+	delete(ui.confirm.group)
 	delete(ui.confirm.account)
 	ui.confirm = Confirm {
 		kind = kind,
@@ -230,9 +233,16 @@ confirm_ask :: proc(
 		idx  = idx,
 	}
 	#partial switch kind {
-	case .Leave_Group,
-	     .Leave_Chat,
-	     .Delete_Group,
+	case .Delete_All, .Delete_Me:
+		ui.confirm.account = strings.clone(ui.account_ref)
+		ui.confirm.group = strings.clone(message_group(ui, source_group))
+	case .Leave_Group, .Leave_Chat:
+		ui.confirm.account = strings.clone(ui.account_ref)
+		ui.confirm.group = strings.clone(arg)
+	case .Remove_Member:
+		ui.confirm.account = strings.clone(ui.account_ref)
+		ui.confirm.group = strings.clone(message_group(ui))
+	case .Delete_Group,
 	     .Remove_Relay,
 	     .Remove_Inbox,
 	     .Reset_Devices,
@@ -263,6 +273,8 @@ confirm_close :: proc(ui: ^Ui_State) {
 	// so its subject text has to outlive the close. The next ask frees
 	// it.
 	ui.confirm.kind = .None
+	delete(ui.confirm.group)
+	ui.confirm.group = ""
 }
 
 confirm_modal :: proc(ui: ^Ui_State) {
@@ -403,10 +415,11 @@ run_confirm :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			gm_send(ui, client)
 		}
 	case .Delete_All, .Delete_Me:
+		if c.account != ui.account_ref || !timeline_group_matches(ui, c.group) {return}
 		if c.kind == .Delete_All {
-			message_op(ui, client, .Delete, c.arg, "")
+			message_op(ui, client, .Delete, c.arg, "", c.group)
 		}
-		ui.hidden[strings.clone(c.arg)] = true
+		message_hide(ui, c.group, c.arg)
 		save_hidden(ui)
 		load_timeline(client, ui)
 	case .Leave_Group, .Leave_Chat, .Delete_Group:

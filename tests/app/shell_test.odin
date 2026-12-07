@@ -3,6 +3,7 @@ package main
 import "base:runtime"
 import "core:fmt"
 import "core:os"
+import "core:strings"
 import "core:sync"
 import "core:testing"
 
@@ -179,6 +180,10 @@ rail_default_window :: proc(t: ^testing.T) {
 			}
 		}
 	}
+	testing.expect(t, nendo.element(nendo.id("RailNotes")).found, "Notes can be opened before it has a chat")
+	ui.notes_primary = "test"
+	build_layout(&ui, 0)
+	testing.expect(t, !nendo.element(nendo.id("RailNotes")).found, "The existing Notes row replaces the shortcut")
 	toggle_rail(&ui)
 	anim_tick(1.0 / 60)
 	build_layout(&ui, 0)
@@ -679,9 +684,12 @@ test_phone_detail :: proc(t: ^testing.T) {
 	// the composer state that was behind the picker.
 	append(&ui.compose, "unsent draft")
 	append(&ui.staged, Staged_File{name = "attachment.txt"})
-	append(&ui.thread_stack, "thread")
-	defer {delete(ui.compose); delete(ui.staged); delete(ui.thread_stack)}
-	ui.replying = "reply"
+	append(&ui.thread_stack, Thread_Root{id = strings.clone("thread")})
+	defer {
+		delete(ui.compose); delete(ui.staged); delete(ui.thread_stack)
+		jump_clear(&ui); delete(ui.gs_flash_id); delete(ui.gs_flash_group)
+	}
+	ui.replying = strings.clone("reply")
 	ui.location_open, ui.location_busy = true, true
 	ui.location_request = 7
 	testing.expect(t, modal_open(&ui), "location is a modal")

@@ -18,30 +18,38 @@ Timeline_Direction :: enum {
 Timeline_Thread_Request :: struct {
 	revision: u64,
 	parent:   cstring, // owned by the mailbox, then by the worker
+	group:    cstring, // borrowed from the job
 }
 @(private)
 Timeline_Thread_Result :: struct {
 	revision: u64,
 	state:    Thread_Placement,
 }
+@(private = "file")
+Timeline_Read :: struct {
+	read_request:          cstring,
+	read_request_revision: u64,
+	read_latest:           string, // UI-thread deduplication
+	read_row:              ^marmot.Chat_List_Row,
+	read_result_revision:  u64,
+	read_error:            string,
+}
+
 @(private)
 Timeline_Work :: struct {
 	mutex:                  sync.Mutex,
 	worker:                 ^thread.Thread,
 	client:                 ^marmot.Client,
 	account, group, search: cstring, // immutable, owned until the worker joins
+	sources:                []cstring, // owned native group IDs for merged Notes
 	cancel:                 bool,
 	request:                Timeline_Direction,
 	page:                   ^marmot.Timeline_Page, // mailbox owns the latest complete snapshot
 	err:                    string,
 	paged:                  bool,
 	at:                     time.Tick,
-	read_request:           cstring,
-	read_request_revision:  u64,
-	read_latest:            string, // UI-thread deduplication, newest eligible id queued
-	read_row:               ^marmot.Chat_List_Row,
-	read_result_revision:   u64,
-	read_error:             string,
+	using read:             Timeline_Read,
+	source_reads:           []Timeline_Read,
 	thread_request:         Timeline_Thread_Request,
 	thread_result:          Timeline_Thread_Result,
 	closed:                 bool,
@@ -53,8 +61,81 @@ timeline_retired: [dynamic]^Timeline_Work
 @(private)
 timeline_page: ^marmot.Timeline_Page // UI-owned; local actions can re-project it
 
+// Keep only the latest unfiltered window. A search result or an older
+// window cannot stand in for the first page when a chat opens.
+@(private = "file")
+TIMELINE_CACHE_MAX :: 4
+
+@(private = "file")
+timeline_cacheable :: proc(page: ^marmot.Timeline_Page) -> bool {
+	if page.has_more_after || page.messages_len > TL_PAGE {return false}
+	// Retention belongs to the runtime. Never replay a snapshot that
+	// might bring back a disappearing message or quoted preview.
+	for record in page.messages[:page.messages_len] {
+		if record.has_retention_expires_at ||
+		   (record.reply_preview != nil && record.reply_preview.has_retention_expires_at) ||
+		   (record.body_quote_preview != nil && record.body_quote_preview.has_retention_expires_at) {
+			return false
+		}
+	}
+	return true
+}
+
+@(private = "file")
+Timeline_Cached :: struct {
+	account, group: string,
+	page:           ^marmot.Timeline_Page,
+}
+
+@(private = "file")
+timeline_cache: [dynamic]Timeline_Cached // least recently left first
+
+@(private = "file")
+timeline_cache_take :: proc(account, group: string) -> ^marmot.Timeline_Page {
+	for entry, i in timeline_cache {
+		if entry.account != account || entry.group != group {continue}
+		delete(entry.account); delete(entry.group)
+		ordered_remove(&timeline_cache, i)
+		return entry.page
+	}
+	return nil
+}
+
+@(private = "file")
+timeline_cache_put :: proc(account, group: string, page: ^marmot.Timeline_Page) {
+	if stale := timeline_cache_take(account, group); stale != nil {marmot.timeline_page_free(stale)}
+	if len(timeline_cache) >= TIMELINE_CACHE_MAX {
+		oldest := timeline_cache[0]
+		delete(oldest.account); delete(oldest.group)
+		marmot.timeline_page_free(oldest.page)
+		ordered_remove(&timeline_cache, 0)
+	}
+	append(&timeline_cache, Timeline_Cached{strings.clone(account), strings.clone(group), page})
+}
+
 @(private)
-timeline_group_scope :: proc(ui: ^Ui_State, job: ^Timeline_Work) -> bool {
+timeline_cache_drop :: proc(account, group: string) {
+	if page := timeline_cache_take(account, group); page != nil {marmot.timeline_page_free(page)}
+}
+
+@(private)
+timeline_cache_clear :: proc() {
+	for entry in timeline_cache {
+		delete(entry.account); delete(entry.group)
+		marmot.timeline_page_free(entry.page)
+	}
+	delete(timeline_cache)
+	timeline_cache = {}
+}
+
+// Cached rows can scroll before the subscription is ready to page or mark read.
+@(private)
+timeline_rows_shown :: proc(ui: ^Ui_State) -> bool {
+	return !ui.timeline_loading || (timeline_page != nil && len(ui.messages) > 0)
+}
+
+@(private)
+timeline_chat_scope :: proc(ui: ^Ui_State, job: ^Timeline_Work) -> bool {
 	return(
 		job != nil &&
 		ui.selected >= 0 &&
@@ -62,6 +143,16 @@ timeline_group_scope :: proc(ui: ^Ui_State, job: ^Timeline_Work) -> bool {
 		string(job.account) == ui.account_ref &&
 		string(job.group) == ui.chats[ui.selected].group_id \
 	)
+}
+
+@(private)
+timeline_group_scope :: proc(ui: ^Ui_State, job: ^Timeline_Work) -> bool {
+	if !timeline_chat_scope(ui, job) {return false}
+	sources := notes_sources(ui)
+	if len(sources) < 2 {return len(job.sources) == 0}
+	if len(sources) != len(job.sources) {return false}
+	for source, i in sources {if source != string(job.sources[i]) {return false}}
+	return true
 }
 
 @(private)
@@ -82,22 +173,33 @@ thread_check_placement :: proc(ui: ^Ui_State) -> bool {
 		return false
 	}
 	parent := thread_cur(ui)
+	native_group := cstring(nil)
+	source := thread_source(ui)
+	if parent == "" || source == string(job.group) {native_group = job.group}
+	for candidate in job.sources {
+		if string(candidate) == source {native_group = candidate; break}
+	}
+	if native_group == nil {
+		ui.thread_placement = .Error
+		return false
+	}
 	delete(job.thread_request.parent)
 	job.thread_request = {
 		revision = ui.thread_placement_revision,
 		parent   = parent == "" ? nil : strings.clone_to_cstring(parent),
+		group    = native_group,
 	}
 	return true
 }
 
 @(private)
-timeline_check_thread :: proc(job: ^Timeline_Work, parent: cstring) -> Thread_Placement {
+timeline_check_thread :: proc(job: ^Timeline_Work, request: Timeline_Thread_Request) -> Thread_Placement {
 	available: u8
 	status := marmot.thread_reply_context(
 		job.client,
 		job.account,
-		job.group,
-		parent,
+		request.group,
+		request.parent,
 		&available,
 		nil,
 	)
@@ -110,6 +212,47 @@ timeline_check_thread :: proc(job: ^Timeline_Work, parent: cstring) -> Thread_Pl
 	return available != 0 ? .Ready : .Unavailable
 }
 
+@(private = "file")
+timeline_release_page :: proc(job: ^Timeline_Work, page: ^marmot.Timeline_Page) {
+	if page == nil {return}
+	if len(job.sources) > 0 {
+		notes_timeline_page_free(page)
+	} else {
+		marmot.timeline_page_free(page)
+	}
+}
+
+@(private = "file")
+timeline_read_state :: proc(job: ^Timeline_Work, i: int) -> (cstring, ^Timeline_Read) {
+	if len(job.sources) == 0 {return job.group, &job.read}
+	return job.sources[i], &job.source_reads[i]
+}
+
+@(private = "file")
+timeline_commit_reads :: proc(job: ^Timeline_Work) {
+	for i in 0 ..< max(1, len(job.sources)) {
+		group, read := timeline_read_state(job, i)
+		sync.lock(&job.mutex)
+		request, revision := read.read_request, read.read_request_revision
+		read.read_request = nil
+		sync.unlock(&job.mutex)
+		if request == nil {continue}
+		row: ^marmot.Chat_List_Row
+		status := marmot.mark_timeline_message_read(job.client, job.account, group, request, &row)
+		delete(request)
+		err := status != .OK ? marmot.last_error() : ""
+		sync.lock(&job.mutex)
+		if row != nil {
+			if read.read_row != nil {marmot.chat_list_row_free(read.read_row)}
+			read.read_row, read.read_result_revision = row, revision
+		}
+		delete(read.read_error)
+		read.read_error = err
+		sync.unlock(&job.mutex)
+		frame_wake()
+	}
+}
+
 @(private)
 timeline_worker :: proc(t: ^thread.Thread) {
 	context.allocator = reload_allocator()
@@ -117,11 +260,26 @@ timeline_worker :: proc(t: ^thread.Thread) {
 	defer frame_wake()
 	open_start := time.tick_now()
 	sub: ^marmot.Timeline_Subscription
-	status := marmot.timeline_subscribe(job.client, job.account, job.group, true, TL_PAGE, &sub)
-	defer {if sub != nil {marmot.timeline_sub_free(sub)}}
+	status: marmot.Status
 	page: ^marmot.Timeline_Page
-	if status == .OK {
-		status = marmot.timeline_snapshot(sub, &page)
+	merged := len(job.sources) > 0
+	notes := Notes_Timeline_Window{limit = TL_PAGE}
+	wake_subs := make([]^marmot.Timeline_Subscription, len(job.sources))
+	wake_index := 0
+	defer {
+		if sub != nil {marmot.timeline_sub_free(sub)}
+		for wake in wake_subs {if wake != nil {marmot.timeline_sub_free(wake)}}
+		delete(wake_subs)
+	}
+	if merged {
+		for group, i in job.sources {
+			status = marmot.timeline_subscribe(job.client, job.account, group, true, 1, &wake_subs[i])
+			if status != .OK {break}
+		}
+		if status == .OK {status = notes_timeline_refresh(job, &notes, .None, &page)}
+	} else {
+		status = marmot.timeline_subscribe(job.client, job.account, job.group, true, TL_PAGE, &sub)
+		if status == .OK {status = marmot.timeline_snapshot(sub, &page)}
 	}
 	local_timing_end(.timeline_open, open_start)
 	direction := Timeline_Direction.None
@@ -130,7 +288,7 @@ timeline_worker :: proc(t: ^thread.Thread) {
 	for {
 		// A live update can affect placement even if none of its rows are in the window.
 		refresh_placement := status == .OK && page != nil && direction == .None
-		if status == .OK && page != nil && string(job.search) != "" {
+		if !merged && status == .OK && page != nil && string(job.search) != "" {
 			marmot.timeline_page_free(page)
 			page = nil
 			query := marmot.Timeline_Message_Query {
@@ -153,7 +311,7 @@ timeline_worker :: proc(t: ^thread.Thread) {
 		check_placement := refresh_placement && placement.parent != nil && !job.closed
 		if check_placement {job.thread_result = {placement.revision, .Checking}}
 		if status == .OK && page != nil {
-			if job.page != nil {marmot.timeline_page_free(job.page)}
+			timeline_release_page(job, job.page)
 			job.page = page
 			page = nil
 			job.at = time.tick_now()
@@ -166,64 +324,61 @@ timeline_worker :: proc(t: ^thread.Thread) {
 		}
 		direction = job.request
 		job.request = .None
-		read_request, read_revision := job.read_request, job.read_request_revision
-		job.read_request = nil
 		sync.unlock(&job.mutex)
 		if status != .TIMEOUT || check_placement {frame_wake()}
 		if check_placement {
-			state := timeline_check_thread(job, placement.parent)
+			state := timeline_check_thread(job, placement)
 			sync.lock(&job.mutex)
 			job.thread_result = {placement.revision, state}
 			sync.unlock(&job.mutex)
 			frame_wake()
 		}
-		if read_request != nil {
-			row: ^marmot.Chat_List_Row
-			read_status := marmot.mark_timeline_message_read(
-				job.client,
-				job.account,
-				job.group,
-				read_request,
-				&row,
-			)
-			delete(read_request)
-			err := read_status != .OK ? marmot.last_error() : ""
-			sync.lock(&job.mutex)
-			if row != nil {
-				if job.read_row != nil {marmot.chat_list_row_free(job.read_row)}
-				job.read_row, job.read_result_revision = row, read_revision
-			}
-			delete(job.read_error)
-			job.read_error = err
-			sync.unlock(&job.mutex)
-			frame_wake()
-		}
+		timeline_commit_reads(job)
 		if cancel || (status != .OK && status != .TIMEOUT) {break}
 		page_start := time.tick_now()
-		switch direction {
-		case .Older:
-			status = marmot.timeline_back(sub, TL_PAGE, &page)
-		case .Newer:
-			status = marmot.timeline_forward(sub, TL_PAGE, &page)
-		case .None:
-			status = marmot.timeline_next(sub, 100, &page)
+		if merged {
+			if direction == .None {
+				wake: ^marmot.Timeline_Page
+				status = marmot.timeline_next(wake_subs[wake_index], 100, &wake)
+				wake_index = (wake_index + 1) % len(wake_subs)
+				if wake != nil {marmot.timeline_page_free(wake)}
+			}
+			if direction != .None || status == .OK {
+				status = notes_timeline_refresh(job, &notes, direction, &page)
+			}
+		} else {
+			switch direction {
+			case .Older:
+				status = marmot.timeline_back(sub, TL_PAGE, &page)
+			case .Newer:
+				status = marmot.timeline_forward(sub, TL_PAGE, &page)
+			case .None:
+				status = marmot.timeline_next(sub, 100, &page)
+			}
 		}
 		if direction != .None {local_timing_end(.timeline_page, page_start)}
 		free_all(context.temp_allocator)
 	}
-	if page != nil {marmot.timeline_page_free(page)}
+	timeline_release_page(job, page)
 }
 
 @(private)
-timeline_retire :: proc() {
+timeline_retire :: proc(keep_page := false) {
 	if timeline_job == nil {return}
 	sync.lock(&timeline_job.mutex)
 	timeline_job.cancel = true
 	sync.unlock(&timeline_job.mutex)
+	if timeline_page != nil {
+		if keep_page && len(timeline_job.sources) == 0 && string(timeline_job.search) == "" &&
+		   timeline_cacheable(timeline_page) {
+			timeline_cache_put(string(timeline_job.account), string(timeline_job.group), timeline_page)
+		} else {
+			timeline_release_page(timeline_job, timeline_page)
+		}
+	}
+	timeline_page = nil
 	append(&timeline_retired, timeline_job)
 	timeline_job = nil
-	if timeline_page != nil {marmot.timeline_page_free(timeline_page)}
-	timeline_page = nil
 }
 
 @(private)
@@ -238,9 +393,11 @@ timeline_clear_content :: proc(ui: ^Ui_State) {
 @(private)
 timeline_start :: proc(client: ^marmot.Client, ui: ^Ui_State, search: string) {
 	group := ui.chats[ui.selected].group_id
-	timeline_retire()
+	sources := notes_sources(ui)
+	scope_changed := timeline_chat_scope(ui, timeline_job) && !timeline_group_scope(ui, timeline_job)
+	timeline_retire(keep_page = !scope_changed)
 	delete(ui.timeline_error); ui.timeline_error = ""
-	if ui.messages_account != ui.account_ref || ui.messages_group != group {
+	if scope_changed || ui.messages_account != ui.account_ref || ui.messages_group != group {
 		timeline_clear_content(ui)
 	}
 	ui.timeline_loading, ui.timeline_paging = true, false
@@ -251,6 +408,12 @@ timeline_start :: proc(client: ^marmot.Client, ui: ^Ui_State, search: string) {
 	job.account = strings.clone_to_cstring(ui.account_ref)
 	job.group = strings.clone_to_cstring(group)
 	job.search = strings.clone_to_cstring(search)
+	if len(sources) > 1 {
+		timeline_cache_drop(ui.account_ref, group)
+		job.sources = make([]cstring, len(sources))
+		job.source_reads = make([]Timeline_Read, len(sources))
+		for source, i in sources {job.sources[i] = strings.clone_to_cstring(source)}
+	}
 	job.worker = thread.create(timeline_worker)
 	job.worker.data = job
 	timeline_job = job
@@ -262,11 +425,12 @@ timeline_start :: proc(client: ^marmot.Client, ui: ^Ui_State, search: string) {
 timeline_paginate :: proc(ui: ^Ui_State, direction: Timeline_Direction, preserve_anchor := false) {
 	if timeline_job == nil || ui.timeline_loading || ui.timeline_paging {return}
 	if !preserve_anchor {
-		delete(ui.jump_id)
-		ui.jump_id = ""
 		if len(ui.messages) > 0 {
 			index := direction == .Older ? 0 : len(ui.messages) - 1
-			ui.jump_id = strings.clone(ui.messages[index].id)
+			msg := ui.messages[index]
+			jump_set(ui, msg.id, msg.group)
+		} else {
+			jump_clear(ui)
 		}
 	}
 	ui.timeline_paging = true
@@ -276,14 +440,31 @@ timeline_paginate :: proc(ui: ^Ui_State, direction: Timeline_Direction, preserve
 }
 
 @(private)
+jump_clear :: proc(ui: ^Ui_State) {
+	delete(ui.jump_id); delete(ui.jump_group)
+	ui.jump_id, ui.jump_group = "", ""
+}
+
+@(private)
+jump_set :: proc(ui: ^Ui_State, id, group: string) {
+	jump_clear(ui)
+	ui.jump_id, ui.jump_group = strings.clone(id), strings.clone(group)
+}
+
+@(private)
 timeline_free :: proc(job: ^Timeline_Work) {
 	thread.join(job.worker)
 	thread.destroy(job.worker)
-	if job.page != nil {marmot.timeline_page_free(job.page)}
+	timeline_release_page(job, job.page)
 	delete(job.account); delete(job.group); delete(job.search); delete(job.err)
-	delete(job.read_request); delete(job.read_latest); delete(job.read_error)
+	for i in 0 ..< max(1, len(job.sources)) {
+		_, read := timeline_read_state(job, i)
+		delete(read.read_request); delete(read.read_latest); delete(read.read_error)
+		if read.read_row != nil {marmot.chat_list_row_free(read.read_row)}
+	}
+	for source in job.sources {delete(source)}
+	delete(job.sources); delete(job.source_reads)
 	delete(job.thread_request.parent)
-	if job.read_row != nil {marmot.chat_list_row_free(job.read_row)}
 	free(job)
 }
 
@@ -294,27 +475,53 @@ timeline_mark_read :: proc(ui: ^Ui_State) {
 	job := timeline_job
 	if job == nil || !timeline_scope(ui, "") || ui.timeline_loading || ui.tl_has_after {return}
 	chat := &ui.chats[ui.selected]
-	last := -1
-	for &msg, i in ui.messages {
-		if msg.read_markable &&
-		   (!msg.system || chat.group_read_activity) &&
-		   msg.id != "" &&
-		   (last < 0 || msg.mls_order > ui.messages[last].mls_order) {last = i}
+	readable: map[[2]string]bool
+	if len(job.sources) > 0 {
+		if timeline_page == nil {return}
+		readable = make(map[[2]string]bool, context.temp_allocator)
+		for msg in ui.messages {
+			if msg.read_markable && (!msg.system || chat.group_read_activity) {
+				readable[{msg.group, msg.id}] = true
+			}
+		}
 	}
-	if last < 0 {return}
-	id := ui.messages[last].id
-	if id == job.read_latest {return}
-	delete(job.read_latest)
-	job.read_latest = strings.clone(id)
-	if chat.group_id in ui.prefs.unread_ids {
+	queued := false
+	for i in 0 ..< max(1, len(job.sources)) {
+		group, read := timeline_read_state(job, i)
+		id := ""
+		if len(job.sources) > 0 {
+			#reverse for &row in timeline_page.messages[:timeline_page.messages_len] {
+				if string(row.group_id_hex) != string(group) || !timeline_record_markable(&row) {continue}
+				if candidate := string(row.message_id_hex); ([2]string{string(group), candidate}) in readable {
+					id = candidate
+					break
+				}
+			}
+		} else {
+			last := -1
+			for &msg, index in ui.messages {
+				if msg.read_markable &&
+				   (!msg.system || chat.group_read_activity) &&
+				   msg.id != "" &&
+				   (last < 0 || msg.mls_order > ui.messages[last].mls_order) {last = index}
+			}
+			if last >= 0 {id = ui.messages[last].id}
+		}
+		if id == "" {continue}
+		if id == read.read_latest {continue}
+		delete(read.read_latest)
+		read.read_latest = strings.clone(id)
+		sync.lock(&job.mutex)
+		delete(read.read_request)
+		read.read_request = strings.clone_to_cstring(id)
+		read.read_request_revision = chat_list_revision
+		sync.unlock(&job.mutex)
+		queued = true
+	}
+	if queued && chat.group_id in ui.prefs.unread_ids {
 		delete_key(&ui.prefs.unread_ids, chat.group_id)
 		ui.settings_dirty = true
 	}
-	sync.lock(&job.mutex)
-	delete(job.read_request)
-	job.read_request = strings.clone_to_cstring(id)
-	job.read_request_revision = chat_list_revision
-	sync.unlock(&job.mutex)
 }
 
 @(private)
@@ -336,23 +543,27 @@ timeline_read_apply :: proc(
 @(private)
 timeline_read_drain_job :: proc(ui: ^Ui_State, job: ^Timeline_Work, chat: ^Chat_Row_Ui) {
 	if string(job.account) != ui.account_ref {return}
-	sync.lock(&job.mutex)
-	row, err, revision := job.read_row, job.read_error, job.read_result_revision
-	job.read_row, job.read_error = nil, ""
-	sync.unlock(&job.mutex)
-	if row != nil {
-		timeline_read_apply(ui, row, chat, revision)
-		marmot.chat_list_row_free(row)
-	}
-	if err != "" {
-		if chat != nil {
-			set_status(
-				ui,
-				fmt.aprintf("%s %s", tr("Couldn't mark the chat read. Please try again."), err),
-				.Error,
-			)
+	for i in 0 ..< max(1, len(job.sources)) {
+		group, read := timeline_read_state(job, i)
+		sync.lock(&job.mutex)
+		row, err, revision := read.read_row, read.read_error, read.read_result_revision
+		read.read_row, read.read_error = nil, ""
+		sync.unlock(&job.mutex)
+		if row != nil {
+			target := chat != nil && chat.group_id == string(group) ? chat : nil
+			timeline_read_apply(ui, row, target, revision)
+			marmot.chat_list_row_free(row)
 		}
-		delete(err)
+		if err != "" {
+			if chat != nil {
+				set_status(
+					ui,
+					fmt.aprintf("%s %s", tr("Couldn't mark the chat read. Please try again."), err),
+					.Error,
+				)
+			}
+			delete(err)
+		}
 	}
 }
 
@@ -419,7 +630,8 @@ timeline_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	initial := ui.timeline_loading
 	// An explicit latest click must survive a page already in flight.
 	latest := ui.scroll_pending && ui.jump_id == ""
-	if timeline_page != nil {marmot.timeline_page_free(timeline_page)}
+	refreshing_cache := initial && timeline_page != nil
+	timeline_release_page(job, timeline_page)
 	timeline_page = page
 	timeline_apply(client, ui, page)
 	ui.timeline_loading = false
@@ -441,6 +653,7 @@ timeline_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 @(private)
 timeline_stop :: proc() {
 	timeline_retire()
+	timeline_cache_clear()
 	for job in timeline_retired {timeline_free(job)}
 	delete(timeline_retired)
 	timeline_retired = {}

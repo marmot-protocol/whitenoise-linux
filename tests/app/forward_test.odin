@@ -36,7 +36,7 @@ forward_picker_subject :: proc(t: ^testing.T) {
 		Chat_Row_Ui{group_id = "source"},
 		Chat_Row_Ui{title = "Destination", group_id = "destination"},
 	)
-	append(&ui.messages, Msg_Ui{id = "neighbor", body = "Wrong message"}, Msg_Ui{id = "wanted"})
+	append(&ui.messages, Msg_Ui{group = "source", id = "neighbor", body = "Wrong message"}, Msg_Ui{group = "source", id = "wanted"})
 	defer {delete(ui.chats); delete(ui.messages[1].attachments); delete(ui.messages)}
 	defer {delete(ui.fwd_hit_rows); delete(ui.fwd_hit_keys)}
 	old_ui, old_prefs := g_ui, g_prefs
@@ -127,7 +127,7 @@ forward_picker_virtual_rows :: proc(t: ^testing.T) {
 		group_id = TARGET_GROUP,
 	}
 	ui.chats[OTHER].title = "Süd Öst"
-	append(&ui.messages, Msg_Ui{id = "wanted", body = "Forward this"})
+	append(&ui.messages, Msg_Ui{group = "source", id = "wanted", body = "Forward this"})
 	frame := proc(ui: ^Ui_State, wheel: f32 = 0) -> []nendo.Render_Command {
 		anim_tick(1.0 / 60)
 		open_now(nendo.id("FwdModal"), true)
@@ -265,7 +265,7 @@ forward_snapshot_survives_source_changes :: proc(t: ^testing.T) {
 		fwd_source  = "source",
 	}
 	append(&ui.chats, Chat_Row_Ui{group_id = "source"}, Chat_Row_Ui{group_id = "other"})
-	append(&ui.messages, Msg_Ui{id = "newer"}, Msg_Ui{id = "wanted"})
+	append(&ui.messages, Msg_Ui{group = "source", id = "newer"}, Msg_Ui{group = "source", id = "wanted"})
 	defer {delete(ui.chats); delete(ui.messages)}
 	testing.expect_value(t, forward_source(&ui), 1)
 	locator := marmot.Media_Locator {
@@ -285,6 +285,7 @@ forward_snapshot_survives_source_changes :: proc(t: ^testing.T) {
 	}
 	record := marmot.Timeline_Message_Record {
 		message_id_hex = "wanted",
+		group_id_hex   = "source",
 		media          = &media,
 		media_len      = 1,
 	}
@@ -305,6 +306,7 @@ forward_snapshot_survives_source_changes :: proc(t: ^testing.T) {
 	testing.expect_value(t, forward_source(&ui), -1)
 	testing.expect_value(t, string(job.account), "original-account")
 	testing.expect_value(t, string(job.source), "source")
+	if !testing.expect_value(t, len(job.refs), 1) {return}
 	testing.expect_value(t, string(job.refs[0].file_name), "original.png")
 	testing.expect_value(t, string(job.refs[0].locators[0].value), "https://example.com/original")
 	testing.expect_value(t, string(job.refs[0].plaintext_sha256), "original-sha")

@@ -56,8 +56,8 @@ group_files_filter_history :: proc(t: ^testing.T) {
 		messages     = &records[0],
 		messages_len = 1,
 	}
-	group_files_collect(&job, &newer)
-	group_files_collect(&job, &older)
+	group_files_collect(&job, "group", &newer)
+	group_files_collect(&job, "group", &older)
 	testing.expect_value(t, len(job.files), 8)
 	testing.expect_value(t, string(job.files[0].record.message_id_hex), "new")
 	testing.expect_value(t, string(job.files[7].record.message_id_hex), "old")
@@ -79,11 +79,49 @@ group_files_filter_history :: proc(t: ^testing.T) {
 }
 
 @(test)
+notes_files_order_and_save_reference :: proc(t: ^testing.T) {
+	sync.lock(&nendo_test_mutex)
+	defer sync.unlock(&nendo_test_mutex)
+	job := Group_Files_Job{account = "notes-account"}
+	old_job := group_files_job
+	group_files_job = &job
+	defer {group_files_job = old_job; delete(job.files)}
+	outcomes := [?]marmot.Media_Attachment_Outcome {
+		{body = {accepted = {0, {file_name = "first.pdf"}}}},
+		{body = {accepted = {0, {file_name = "last.pdf"}}}},
+		{body = {accepted = {0, {file_name = "middle.pdf"}}}},
+	}
+	records := [?]marmot.Timeline_Message_Record {
+		{message_id_hex = "shared-id", timeline_at = 1, media = &outcomes[0], media_len = 1},
+		{message_id_hex = "last", timeline_at = 3, media = &outcomes[1], media_len = 1},
+		{message_id_hex = "shared-id", timeline_at = 2, media = &outcomes[2], media_len = 1},
+	}
+	primary := marmot.Timeline_Page{messages = &records[0], messages_len = 2}
+	legacy := marmot.Timeline_Page{messages = &records[2], messages_len = 1}
+	group_files_collect(&job, "primary", &primary)
+	group_files_collect(&job, "legacy", &legacy)
+	group_files_sort(job.files[:])
+	if !testing.expect_value(t, len(job.files), 3) {return}
+	for name, i in ([3]string{"last.pdf", "middle.pdf", "first.pdf"}) {
+		file := job.files[i]
+		testing.expect_value(t, string(media_reference(file.record, file.index).file_name), name)
+	}
+	ui := Ui_State{account_ref = "notes-account"}
+	testing.expect(t, group_file_ref(&ui, "legacy", "shared-id", 0) == &outcomes[2].body.accepted.reference)
+	testing.expect(t, group_file_ref(&ui, "primary", "shared-id", 0) == &outcomes[0].body.accepted.reference)
+	testing.expect(t, group_file_ref(&ui, "other", "shared-id", 0) == nil)
+}
+
+@(test)
 group_files_cancel_scope :: proc(t: ^testing.T) {
+	sync.lock(&nendo_test_mutex)
+	defer sync.unlock(&nendo_test_mutex)
 	context.allocator = runtime.default_context().allocator
 	gate: sync.Sema
 	job := new(Group_Files_Job)
-	job.account, job.group = strings.clone_to_cstring("old"), strings.clone_to_cstring("group")
+	job.account = strings.clone_to_cstring("old")
+	job.groups = make([]cstring, 1)
+	job.groups[0] = strings.clone_to_cstring("group")
 	job.worker = thread.create(
 		proc(t: ^thread.Thread) {sync.sema_wait_with_timeout((^sync.Sema)(t.data), time.Second)},
 	)
@@ -186,7 +224,6 @@ group_files_layout :: proc(t: ^testing.T) {
 		}}
 	job := Group_Files_Job {
 		account = "account",
-		group   = "group",
 	}
 	for i in 0 ..< 600 {
 		j := i % len(records)
@@ -195,6 +232,7 @@ group_files_layout :: proc(t: ^testing.T) {
 			&job.files,
 			Group_File {
 				&records[j],
+				"group",
 				0,
 				group_file_type(string(ref.file_name), string(ref.media_type)),
 			},
@@ -398,7 +436,6 @@ group_file_preview_clicks :: proc(t: ^testing.T) {
 	job := Group_Files_Job {
 		client  = client,
 		account = "offline-fixture",
-		group   = "group",
 	}
 	group_files_job = &job
 	defer {group_files_job = nil; delete(job.files)}
@@ -465,7 +502,7 @@ trailer
 		media          = &media,
 		media_len      = 1,
 	}
-	append(&job.files, Group_File{&record, 0, .Documents})
+	append(&job.files, Group_File{&record, "group", 0, .Documents})
 	frame(&ui)
 	if !point(t, nendo.id("GroupFilePreview", 0)) {return}
 	handle_group_files(&ui)

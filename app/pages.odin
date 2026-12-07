@@ -1226,6 +1226,9 @@ account_workspace_clear :: proc(ui: ^Ui_State) {
 	ui.tl_has_more, ui.tl_has_after = false, false
 	thread_clear(ui)
 	chat_list_revision += 1
+	notes_clear(ui)
+	notes_probes_free(&ui.notes_probes)
+	ui.notes_open_pending = false
 	archive_press_clear(ui)
 	if ui.toast_archive.group != "" {ui.toast_until = 0}
 	chats_replace(&ui.chats, {}); chats_replace(&ui.archived, {})
@@ -1260,7 +1263,11 @@ account_workspace_clear :: proc(ui: ^Ui_State) {
 	touch_field = {}
 	compose_keyboard = false
 	ui.focus = .Compose
-	ui.editing, ui.replying = "", ""
+	clear_edit_target(ui)
+	clear_reply(ui)
+	jump_clear(ui)
+	session_string_forget(&ui.gs_flash_id)
+	session_string_forget(&ui.gs_flash_group)
 	photo_cancel(ui)
 	keys_forget(ui); close_export(ui)
 	kp_rows_free(&ui.kp_list); ui.kp_fetched = false
@@ -1867,8 +1874,11 @@ row_to_ui :: proc(
 	previews: map[string]^marmot.Timeline_Page = nil,
 	reading_previews: map[string]Chat_Preview = nil,
 	members: map[string][]string = nil,
+	activity: ^marmot.Chat_List_Row = nil,
 ) -> Chat_Row_Ui {
 	row := &presented.row
+	last_row := activity == nil ? row : activity
+	last := last_row.last_message
 	presentation := &presented.presentation
 	kind, peer := chat_row_identity(presented, account_ref, members)
 	avatar_key := string(row.group_id_hex)
@@ -1903,44 +1913,38 @@ row_to_ui :: proc(
 
 	preview: Chat_Preview
 	mine, blocked: bool
-	if row.last_message != nil {
-		mine = message_is_mine(nil, row.last_message.sender, account_ref)
-		blocked =
-			!mine &&
-			row.last_message.sender != nil &&
-			g_ui != nil &&
-			g_ui.blocked[string(row.last_message.sender)]
+	if last != nil {
+		mine = message_is_mine(nil, last.sender, account_ref)
+		blocked = !mine && last.sender != nil && g_ui != nil && g_ui.blocked[string(last.sender)]
 	}
-	if prepared, read := reading_previews[string(row.group_id_hex)]; read {
+	if prepared, read := reading_previews[string(last_row.group_id_hex)]; read {
 		preview = prepared
 	} else {
 		blocked_senders: map[string]bool
 		if g_ui != nil {blocked_senders = g_ui.blocked}
 		preview, _ = chat_row_preview(
 			client,
-			row,
+			last_row,
 			account_ref,
 			blocked_senders,
-			previews[string(row.group_id_hex)],
+			previews[string(last_row.group_id_hex)],
 		)
 	}
 	if kind == .GROUP &&
 	   !mine &&
 	   !blocked &&
 	   preview.text != "" &&
-	   row.last_message != nil &&
-	   row.last_message.sender != nil &&
-	   record_class(row.last_message.kind, string(row.last_message.plaintext)) == .Message {
+	   last != nil &&
+	   last.sender != nil &&
+	   record_class(last.kind, string(last.plaintext)) == .Message {
 		// A group row names who sent its last message, when that is a message.
-		if sender := sender_label(string(row.last_message.sender)); sender != "" {
+		if sender := sender_label(string(last.sender)); sender != "" {
 			prefix_chat_preview(&preview, fmt.tprintf(tr("%s: %s"), sender, preview.text))
 		}
 	}
 
 	tick := marmot.Delivery_State.NOT_APPLICABLE
-	if row.last_message != nil {
-		tick = row.last_message.delivery_state
-	}
+	if last != nil {tick = last.delivery_state}
 
 	return Chat_Row_Ui {
 		group_id            = strings.clone(string(row.group_id_hex)),
@@ -1951,8 +1955,8 @@ row_to_ui :: proc(
 		title               = strings.clone(title),
 		preview             = strings.clone(preview.text),
 		preview_icon        = preview.icon,
-		at                  = format_activity(row.activity_sort_at),
-		activity_at         = row.activity_sort_at,
+		at                  = format_activity(last_row.activity_sort_at),
+		activity_at         = last_row.activity_sort_at,
 		unread              = row.unread_count,
 		unread_mentions     = row.unread_mention_count,
 		archived            = row.archived,
@@ -1972,9 +1976,9 @@ row_to_ui :: proc(
 		has_muted_until     = row.has_muted_until_ms,
 		muted_until         = row.muted_until_ms,
 		last_id             = strings.clone(
-			row.last_message != nil && row.last_message.message_id_hex != nil ? string(row.last_message.message_id_hex) : "",
+			last != nil ? string(last.message_id_hex) : "",
 		),
-		last_kind           = row.last_message != nil ? row.last_message.kind : 0,
+		last_kind           = last != nil ? last.kind : 0,
 		last_mine           = mine,
 		last_blocked        = blocked,
 	}
@@ -2002,6 +2006,14 @@ chat_work_row_to_ui :: proc(
 	row: ^marmot.Presented_Chat_Row,
 	previous: map[string]Folder_Async_Facts = nil,
 ) -> Chat_Row_Ui {
+	activity := &row.row
+	if len(job.notes_rows) > 1 && job.notes_rows[0] == activity {
+		for source in job.notes_rows[1:] {
+			if (activity.last_message == nil && source.last_message != nil) ||
+			   ((activity.last_message == nil) == (source.last_message == nil) &&
+					   source.activity_sort_at > activity.activity_sort_at) {activity = source}
+		}
+	}
 	chat := row_to_ui(
 		job.client,
 		row,
@@ -2009,6 +2021,7 @@ chat_work_row_to_ui :: proc(
 		job.previews,
 		job.reading_previews,
 		job.members,
+		activity,
 	)
 	facts := job.folder_facts[chat.group_id] + previous[chat.group_id]
 	chat.unread_mention = .Mention in facts && row.row.unread_mention_count > 0
@@ -2021,10 +2034,10 @@ chat_list_apply :: proc(ui: ^Ui_State, job: ^Chat_List_Work) {
 	ui.chat_list_pending = false
 	// Adopt the job's member lists even on failure: the flag records that
 	// they were asked for, so a failing read isn't retried every frame.
-	if job.include_archived && job.err == "" {archived_apply(ui, job)}
 	chat_members_free(&ui.chat_members)
 	ui.chat_folder_reads = folder_read_status(job)
 	if job.err != "" {
+		ui.notes_open_pending = false
 		if job.include_archived {ui.archive_folder_reads = ui.chat_folder_reads}
 		set_status(ui, fmt.aprintf(tr("Chat list failed: %s"), job.err), .Error)
 		return
@@ -2038,6 +2051,8 @@ chat_list_apply :: proc(ui: ^Ui_State, job: ^Chat_List_Work) {
 	}
 	rows := job.rows
 	if rows == nil {return}
+	notes_probes_free(&ui.notes_probes)
+	ui.notes_probes, job.notes_probes = job.notes_probes, nil
 	selected_group: string
 	search_only := false
 	if ui.selected >= 0 && ui.selected < len(ui.chats) {
@@ -2045,17 +2060,57 @@ chat_list_apply :: proc(ui: ^Ui_State, job: ^Chat_List_Work) {
 		selected_group = selected.group_id
 		search_only = selected.search_only
 	}
+	was_notes := len(notes_sources(ui)) > 0
+	was_incomplete := ui.notes_incomplete
+	notes_changed, reselect: bool
+	if job.notes_complete {
+		primary := len(job.notes_rows) == 0 ? "" : string(job.notes_rows[0].group_id_hex)
+		selected_notes := was_notes
+		for row in job.notes_rows {selected_notes ||= selected_group == string(row.group_id_hex)}
+		reselect = selected_notes && selected_group != primary
+		if reselect {
+			park_conversation(ui)
+			selected_group, search_only = "", false
+		}
+		notes_changed = notes_adopt(ui, job)
+		ui.notes_incomplete = false
+		notes_cache_archive(ui, job)
+	} else {
+		ui.notes_incomplete = true
+		if was_notes {
+			park_conversation(ui)
+			selected_group, search_only = "", false
+			set_status(ui, tr("Couldn't verify your notes. Please try again."), .Error)
+		}
+	}
+	if notes_changed || was_incomplete != ui.notes_incomplete {chat_list_revision += 1}
+	if job.include_archived {
+		archived_apply(ui, job)
+	} else if notes_changed || ui.notes_incomplete {
+		#reverse for chat, i in ui.archived {
+			if !notes_have_group(ui, chat.group_id) {continue}
+			append(&retired_chats, chat)
+			ordered_remove(&ui.archived, i)
+		}
+		if !ui.notes_incomplete && ui.notes_archive.group_id != "" {
+			append(&ui.archived, chat_clone(ui.notes_archive))
+		}
+	}
 	previous := chat_facts_previous(ui.chats[:], job.failed_facts)
 	fresh := make([dynamic]Chat_Row_Ui, 0, int(rows.rows_len))
 	selected_index := -1
 	for i in 0 ..< rows.rows_len {
-		if rows.rows[i].row.archived {continue}
+		row := &rows.rows[i]
+		group := string(row.row.group_id_hex)
+		if row.row.archived || notes_destination(ui, group) != group {continue}
+		if ui.notes_incomplete &&
+		   (notes_have_group(ui, group) || job.notes_known[group] || string(row.row.group_name) == NOTES_TITLE) {continue}
 		chat := chat_work_row_to_ui(job, &rows.rows[i], previous)
 		if selected_group != "" && chat.group_id == selected_group {selected_index = len(fresh)}
 		append(&fresh, chat)
 	}
 	// A read can see an archive before the account worker delivers its result.
-	if selected_group != "" && selected_index < 0 && !search_only {park_conversation(ui)}
+	if !reselect && selected_group != "" && selected_index < 0 && !search_only {park_conversation(ui)}
 	if index := ui.row_menu;
 	   index >= 0 &&
 	   (index >= len(ui.chats) ||
@@ -2066,14 +2121,25 @@ chat_list_apply :: proc(ui: ^Ui_State, job: ^Chat_List_Work) {
 	ui.chat_members, job.members = job.members, nil
 	chats_replace(&ui.chats, fresh, fence_reads = true)
 	ui.selected = selected_index
-	if search_only && selected_index < 0 {
+	if reselect {
+		notes_open_selected(ui, job.client)
+	} else if search_only && selected_index < 0 {
 		count := len(ui.chats)
 		gs_keep_open_chat(ui, selected_group)
 		if len(ui.chats) > count {ui.selected = count}
 	}
+	if ui.notes_open_pending {
+		ui.notes_open_pending = false
+		if ui.page == .Chats && !notes_open_selected(ui, job.client) {
+			set_status(ui, tr("Couldn't open your notes. Please try again."), .Error)
+		}
+	} else if notes_changed && (was_notes || len(notes_sources(ui)) > 0) && !reselect {
+		load_timeline(job.client, ui, string(ui.search_input[:]))
+	}
 	ui.my_pic_url = profile_info(job.client, string(job.account)).pic_url
 	queue_group_pics(ui, job.client)
 
+	if notes_changed {gs_notes_updated(ui, job.client)}
 	// Keep the rail-filter flags aligned with the fresh row set.
 	refresh_filter_hits(job.client, ui)
 }

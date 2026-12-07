@@ -234,6 +234,7 @@ handle_img_retry :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 // Reply preview under the pointer (the parent's message id), rebound
 // every build.
 reply_jump_hover: string
+reply_jump_group: string
 
 // Click a reply preview: center a parent in this view, or explain why
 // the quote cannot jump without changing another pending scroll.
@@ -241,20 +242,19 @@ handle_reply_jump :: proc(ui: ^Ui_State) {
 	if reply_jump_hover == "" || !mouse_released() {
 		return
 	}
-	defer reply_jump_hover = ""
+	defer reply_jump_hover, reply_jump_group = "", ""
 	for msg, i in ui.messages {
-		if msg.id != reply_jump_hover {continue}
+		if msg.id != reply_jump_hover || msg.group != reply_jump_group {continue}
 		mounted := nendo.element(nendo.id("MsgRow", u32(i))).found
 		cached :=
-			msg.thread_of == thread_cur(ui) &&
+			thread_contains(ui, msg.thread_of, msg.group) &&
 			msg.row_height > 0 &&
 			msg.row_measure == ui.timeline_metric &&
 			!msg.system &&
 			nendo.element(nendo.id("TimelineRows")).found
 		if !mounted && !cached {break}
-		delete(ui.jump_id)
-		ui.jump_id = strings.clone(reply_jump_hover)
-		gs_flash_jump(ui, ui.jump_id)
+		jump_set(ui, msg.id, msg.group)
+		gs_flash_jump(ui, msg.id, msg.group)
 		ui.reading_pending = {}
 		return
 	}
@@ -330,7 +330,7 @@ audio_tile :: proc(
 		radius = rr(8),
 	},
 	) {
-		att_dl_button("DlAud", id, msg_id, att, name)
+		att_dl_button("DlAud", id, msg_id, att, name, msg.group)
 		if nendo.box(nendo.id("MsgAudioControls", id))(
 		{width = nendo.grow(), gap = 10, align = {y = .Top}},
 		) {
@@ -407,6 +407,7 @@ audio_tile :: proc(
 					active :=
 						g_ui.stt.file != nil &&
 						g_ui.stt.message == msg_id &&
+						g_ui.stt.message_group == msg.group &&
 						g_ui.stt.attachment == att
 					button := fmt.tprintf("AudioTranscribe%d", id)
 					// Keep every card the same height while recognition starts and stops.
@@ -431,6 +432,7 @@ audio_tile :: proc(
 							micro_button(cancel, tr("Cancel"))
 							if nendo.pointer_over(nendo.id(cancel)) {stt_hover = {
 									message    = msg_id,
+									group      = msg.group,
 									attachment = att,
 									action     = .Cancel,
 								}}
@@ -441,6 +443,7 @@ audio_tile :: proc(
 					   (view.transcript_done || g_ui.stt.file == nil) {
 						stt_hover = {
 							message    = msg_id,
+							group      = msg.group,
 							attachment = att,
 							view       = view,
 							action     = view.transcript_done ? .Toggle : .Transcribe,
@@ -519,9 +522,9 @@ blocked_run_len :: proc(ui: ^Ui_State, start: int) -> int {
 	first := ui.messages[start]
 	count := 0
 	for msg, j in ui.messages[start:] {
-		if msg.thread_of != first.thread_of {continue}
+		if !thread_contains(ui, msg.thread_of, msg.group) {continue}
 		if msg.day != first.day || !msg_blocked(ui, msg) {break}
-		if j > 0 && msg.id == ui.unread_mark_id {break}
+		if j > 0 && message_is_unread_anchor(ui, msg) {break}
 		count += 1
 	}
 	return count
@@ -605,7 +608,7 @@ TOMBSTONE_H :: f32(34) // the height of the "message was deleted" line
 // before.
 // ponytail: one entry per deleted message, never collected. Deletes are
 // rare; a per-chat map is the upgrade if that stops being true.
-del_seen: map[string]struct {
+del_seen: map[[2]string]struct {
 	at:   f64,
 	from: f32,
 }
@@ -613,26 +616,19 @@ del_seen: map[string]struct {
 // Height for a row mid-collapse, and whether it is still collapsing.
 // The body is already gone from the model by the time the tombstone
 // arrives, so what animates is the row closing to the tombstone's size.
-delete_collapse :: proc(
-	id: string,
-	previous_height: f32,
-) -> (
-	h: f32,
-	active: bool,
-	started: bool,
-) {
-	entry, seen := del_seen[id]
-	started = !seen
+delete_collapse :: proc(id, group: string, previous_height: f32) -> (h: f32, active: bool) {
+	if !motion_on() {return}
+	entry, seen := del_seen[{group, id}]
 	if !seen {
 		entry = {rl.GetTime(), max(TOMBSTONE_H, previous_height)}
-		del_seen[strings.clone(id)] = entry
+		del_seen[{strings.clone(group), strings.clone(id)}] = entry
 	}
 	t := f32(clamp((rl.GetTime() - entry.at) / DEL_SECS, 0, 1))
 	if t >= 1 || entry.from <= TOMBSTONE_H {
-		return 0, false, started
+		return 0, false
 	}
 	anim_moving += 1
-	return entry.from + (TOMBSTONE_H - entry.from) * ease_out(t), true, started
+	return entry.from + (TOMBSTONE_H - entry.from) * ease_out(t), true
 }
 
 COUNT_FS :: u16(12)
@@ -821,10 +817,11 @@ image_album :: proc(
 						if hovered() {
 							img_hover = {
 								msg_id = msg.id,
+								group  = msg.group,
 								att    = att,
 							}
 						}
-						att_dl_button("DlImg", cell_id, msg.id, att, cell.name)
+						att_dl_button("DlImg", cell_id, msg.id, att, cell.name, msg.group)
 					}
 				}
 			}
@@ -895,8 +892,13 @@ msg_actions :: proc(index: u32, msg: Msg_Ui) {
 }
 
 @(private)
-message_more_id :: proc(message: string) -> nendo.Id {
-	return nendo.id("MsgMore", nendo.id(message).id)
+message_seed :: proc(message, group: string) -> u32 {
+	return group == "" ? nendo.id(message).id : nendo.id(message, nendo.id(group).id).id
+}
+
+@(private)
+message_more_id :: proc(message: string, group := "") -> nendo.Id {
+	return nendo.id("MsgMore", message_seed(message, group))
 }
 
 @(private)
@@ -906,9 +908,9 @@ message_menu_allowed :: proc(ui: ^Ui_State, msg: Msg_Ui) -> bool {
 
 @(private = "file")
 message_actions_button :: proc(ui: ^Ui_State, msg: Msg_Ui, reveal: bool, height: f32) {
-	id := message_more_id(msg.id)
+	id := message_more_id(msg.id, msg.group)
 	focused := ui.timeline_focus.id.id == id.id
-	shown := reveal || focused || (ui.ctx_open && ui.ctx_message == msg.id)
+	shown := reveal || focused || (ui.ctx_open && ui.ctx_message == msg.id && ui.ctx_group == msg.group)
 	if nendo.box(id)(
 	{
 		width = nendo.fixed(max(28, height)),
@@ -937,27 +939,18 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 	// A deleted row shrinks into its tombstone rather than snapping to
 	// it, so the message visibly goes away instead of being swapped.
 	collapse_h, collapsing := f32(0), false
-	if msg.deleted {
-		started := false
-		collapse_h, collapsing, started = delete_collapse(msg.id, msg.row_height)
-		// A message deleted while it was on screen comes apart. One
-		// already deleted when the chat opened just is a tombstone:
-		// `landed` marks the first sighting, which is that case.
-		if started && collapsing && !landed {
-			dissolve(msg.id)
-		}
-	}
+	if msg.deleted {collapse_h, collapsing = delete_collapse(msg.id, msg.group, msg.row_height)}
 	// A continued row sits tight under the one above it.
 	pad_top := head == .Continued ? 0 : MSG_PAD_Y
 	// The row whose text is in the composer holds the selected fill and
 	// an accent rule, so it is clear which message the edit replaces.
-	editing := g_ui != nil && len(msg.id) > 0 && g_ui.editing == msg.id
-	replying := g_ui != nil && len(msg.id) > 0 && g_ui.replying == msg.id
+	editing := g_ui != nil && msg.id != "" && g_ui.editing == msg.id && g_ui.editing_group == msg.group
+	replying := g_ui != nil && msg.id != "" && g_ui.replying == msg.id && g_ui.replying_group == msg.group
 	notes :=
 		g_ui != nil &&
 		g_ui.selected >= 0 &&
 		g_ui.selected < len(g_ui.chats) &&
-		g_ui.chats[g_ui.selected].group_id == g_ui.prefs.notes_group
+		g_ui.chats[g_ui.selected].group_id == g_ui.notes_primary
 	base := THEME_WALLPAPER != nil || BACKDROP != "" ? fade(BG, 0.94) : nendo.Color{}
 	if MESSAGE_SURFACE_TEXT {
 		base = CARD
@@ -989,7 +982,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 			message_ink = readable_ink(CARD_TEXT, solid, high_contrast_enabled(g_prefs) ? 7 : 4.5)
 		}
 		markdown_ink := MESSAGE_SURFACE_TEXT ? message_ink : nendo.Color{}
-		burst_layer(index, msg.id) // particle effect anchored to this row
+		burst_layer(index, msg.id, msg.group)
 		if notes {
 			// Self notes need no repeated sender identity or avatar gutter.
 		} else if head == .Full {
@@ -1125,7 +1118,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 				},
 				) {
 					if jumpable && hovered() {
-						reply_jump_hover = msg.reply_id
+						reply_jump_hover, reply_jump_group = msg.reply_id, msg.group
 					}
 					if nendo.box(nendo.id("MsgReplyBar", index))(
 					{
@@ -1177,7 +1170,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 								if seen {
 									if hovered() {
 										img_retry_hover = reply_image
-										reply_jump_hover = ""
+										reply_jump_hover, reply_jump_group = "", ""
 									}
 									nendo.text(
 										tr("Couldn't load image. Click to retry."),
@@ -1287,7 +1280,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 						radius = rr(8),
 					},
 					) {
-						att_dl_button("DlVid", id, msg.id, att, slot.name)
+						att_dl_button("DlVid", id, msg.id, att, slot.name, msg.group)
 						if hovered() {
 							video_hover = view
 						}
@@ -1372,7 +1365,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 						radius = rr(8),
 					},
 					) {
-						att_dl_button("DlPdf", id, msg.id, att, slot.name)
+						att_dl_button("DlPdf", id, msg.id, att, slot.name, msg.group)
 						if nendo.box(nendo.id("MsgPdfFull", id))(
 						{
 							width = nendo.fit(min = tap_size() ? tap_min() : 0),
@@ -1391,7 +1384,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 						},
 						) {
 							if hovered() {
-								pdf_full_hover = {msg.id, att, slot.name}
+								pdf_full_hover = {msg.id, att, slot.name, msg.group}
 								pdf_full_page = view.page
 								tooltip(tr("Fullscreen"))
 							}
@@ -1507,13 +1500,13 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 						radius = rr(8),
 					},
 					) {
-						att_dl_button("DlMesh", id, msg.id, att, slot.name)
+						att_dl_button("DlMesh", id, msg.id, att, slot.name, msg.group)
 						if nendo.box(nendo.id("MsgModelView", id))(
 						{width = nendo.grow(), height = nendo.grow(), custom = view},
 						) {
 							if hovered() {
 								orbit_hover = &view.orbit
-								model_hover = {msg.id, att, slot.name}
+								model_hover = {msg.id, att, slot.name, msg.group}
 							}
 						}
 					}
@@ -1528,7 +1521,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 						radius = rr(8),
 					},
 					) {
-						att_dl_button("DlGc", id, msg.id, att, slot.name)
+						att_dl_button("DlGc", id, msg.id, att, slot.name, msg.group)
 						if nendo.box(nendo.id("MsgGcodeView", id))(
 						{width = nendo.grow(), height = nendo.grow(), custom = view},
 						) {
@@ -1572,6 +1565,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 							att,
 							slot.name,
 							rom[strings.last_index_byte(rom, '/') + 1:],
+							msg.group,
 						)
 					} else if nendo.box(nendo.id("MsgArc", id))(
 					{
@@ -1583,7 +1577,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 						radius = rr(8),
 					},
 					) {
-						att_dl_button("DlArc", id, msg.id, att, slot.name)
+						att_dl_button("DlArc", id, msg.id, att, slot.name, msg.group)
 						// The archive's own name, above its listing.
 						if nendo.box(nendo.id("MsgArcName", id))(
 						{
@@ -1657,15 +1651,15 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 
 				// Torrent tiles: name, file listing, copyable magnet link.
 				case ^Tor_View:
-					tor_tile(view, id, msg.id, att, slot.name)
+					tor_tile(view, id, msg.id, att, slot.name, msg.group)
 
 				// Webxdc app tiles: icon + name, no execution.
 				case ^Xdc_View:
-					xdc_tile(view, id, msg.id, att, slot.name)
+					xdc_tile(view, id, msg.id, att, slot.name, msg.group)
 
 				// NES cartridge tiles: Play runs it in the player modal.
 				case ^Nes_View:
-					nes_tile(view, id, msg.id, att, slot.name, slot.name)
+					nes_tile(view, id, msg.id, att, slot.name, slot.name, msg.group)
 
 				// Markdown tiles: wrap to the plate, with a bounded scroll area.
 				case ^Txt_View:
@@ -1681,7 +1675,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 						radius = rr(8),
 					},
 					) {
-						att_dl_button("DlTxt", id, msg.id, att, slot.name)
+						att_dl_button("DlTxt", id, msg.id, att, slot.name, msg.group)
 						shown := min(len(view.blocks), TXT_TILE_BLOCKS)
 						md_blocks(
 							view.blocks[:shown],
@@ -1713,9 +1707,9 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 					},
 					) {
 						if hovered() {
-							code_hover = {msg.id, att, slot.name}
+							code_hover = {msg.id, att, slot.name, msg.group}
 						}
-						att_dl_button("DlCode", id, msg.id, att, slot.name)
+						att_dl_button("DlCode", id, msg.id, att, slot.name, msg.group)
 						if nendo.box(nendo.id("MsgCodeName", id))(
 						{padding = {bottom = 4}, gap = 8},
 						) {
@@ -1750,7 +1744,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 						radius = rr(8),
 					},
 					) {
-						att_dl_button("DlFont", id, msg.id, att, slot.name)
+						att_dl_button("DlFont", id, msg.id, att, slot.name, msg.group)
 					}
 
 				// File chips (no inline renderer, or a failed download of a
@@ -1769,8 +1763,8 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 					},
 					) {
 						if hovered() {
-							// group is filled at click time (no ui here).
 							att_hover = {
+								group  = msg.group,
 								msg_id = msg.id,
 								index  = att,
 								name   = slot.name,
@@ -1983,7 +1977,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 			}
 			// Reactions close the row, under the body.
 			if len(msg.reactions) > 0 {
-				seed := nendo.id(msg.id).id
+				seed := message_seed(msg.id, msg.group)
 				strip := nendo.id("MsgReactions", seed)
 				if nendo.box(strip)(
 				{width = nendo.grow(), gap = 6, clip = {x = true, scroll = true}},
@@ -2059,7 +2053,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 									(hovered() || reaction_peek_held(id)) &&
 									!rl.TouchActive() &&
 									g_ui.timeline_focus.strip.id == 0
-								if focused || pointed {reaction_peek(id, strip, msg.id, chip, pointed)}
+								if focused || pointed {reaction_peek(id, strip, msg.id, chip, pointed, msg.group)}
 							}
 						}
 					}
@@ -2068,7 +2062,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 			}
 
 			// Thread reply count, click opens the panel on this root.
-			if msg.thread_replies > 0 && msg.id != thread_cur(g_ui) {
+			if msg.thread_replies > 0 && (msg.id != thread_cur(g_ui) || msg.group != thread_source(g_ui)) {
 				if nendo.box(nendo.id("MsgThreadChip", index))(
 				{
 					height = nendo.fit(min = tap_size() ? tap_min() : 0),

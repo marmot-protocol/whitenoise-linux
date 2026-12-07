@@ -380,7 +380,7 @@ reset_build_hovers :: proc() {
 	pdf_full_hover = {}
 	img_retry_hover = ""
 	media_retry_hover = false
-	reply_jump_hover = ""
+	reply_jump_hover, reply_jump_group = "", ""
 	mention_hover = ""
 	profile_card_hover = ""
 	reaction_peek_hover = {}
@@ -1037,7 +1037,7 @@ app_main :: proc() {
 			if marmot.create_group(
 				   client,
 				   account,
-				   "Notes to self",
+				   NOTES_TITLE,
 				   nil,
 				   0,
 				   "test group",
@@ -1146,8 +1146,6 @@ app_main :: proc() {
 				}
 			}
 		}
-
-		ensure_notes(&ui, client) // the rail always has the user's own notepad
 
 		test_send := os.get_env("WN_TEST_SEND", context.allocator)
 
@@ -1328,7 +1326,7 @@ app_main :: proc() {
 				test_thread_pending = false
 				for i := len(ui.messages) - 1; i >= 0; i -= 1 {
 					if ui.messages[i].thread_of == "" && !ui.messages[i].system {
-						thread_push(&ui, ui.messages[i].id)
+						thread_push(&ui, ui.messages[i].id, ui.messages[i].group)
 						break
 					}
 				}
@@ -1571,7 +1569,7 @@ app_main :: proc() {
 			   nendo.pointer_over(nendo.id("Timeline")) {
 				ui.reading_pending = {}
 				ui.gs_jump_pending, ui.scroll_pending = false, false
-				delete(ui.jump_id); ui.jump_id = ""
+				jump_clear(&ui)
 			}
 			// Wheel notches land in a residual that drains a fraction per
 			// frame, so a scroll glides to a stop instead of stepping.
@@ -2051,7 +2049,7 @@ app_main :: proc() {
 					} else if stt_hover.action == .Cancel {
 						stt_stop(&ui)
 					} else {
-						stt_start(&ui, stt_hover.message, stt_hover.attachment)
+						stt_start(&ui, stt_hover.message, stt_hover.attachment, source_group = stt_hover.group)
 					}
 				}
 				handle_video()
@@ -2269,10 +2267,9 @@ app_main :: proc() {
 				}
 			}
 			if frame == 22 && os.get_env("WN_TEST_HIST", context.temp_allocator) != "" {
-				for msg, i in ui.messages {
+				for msg in ui.messages {
 					if msg.edited {
 						ui.hist_open = true
-						ui.hist_msg = i
 						break
 					}
 				}
@@ -2281,20 +2278,22 @@ app_main :: proc() {
 			   ui.selected >= 0 &&
 			   len(ui.messages) > 0 &&
 			   os.get_env("WN_TEST_CTX", context.temp_allocator) != "" {
-				open_msg_menu(&ui, ui.messages[len(ui.messages) - 1].id, .Pointer)
+				msg := ui.messages[len(ui.messages) - 1]
+				open_msg_menu(&ui, msg.id, .Pointer, msg.group)
 				ui.ctx_x = 400
 				ui.ctx_y = 120
 			}
 			if frame == 12 && ui.selected >= 0 && len(ui.messages) > 0 {
 				if os.get_env("WN_TEST_REACT", context.allocator) != "" {
-					message_op(&ui, client, .React, ui.messages[len(ui.messages) - 1].id, "👍")
+					msg := ui.messages[len(ui.messages) - 1]
+					message_op(&ui, client, .React, msg.id, "👍", msg.group)
 				}
 				if edit_to := os.get_env("WN_TEST_EDIT", context.allocator); edit_to != "" {
 					for msg in ui.messages {
 						if msg.mine {
 							clear(&ui.compose)
 							append(&ui.compose, edit_to)
-							ui.editing = msg.id
+							set_edit_target(&ui, msg)
 							break
 						}
 					}

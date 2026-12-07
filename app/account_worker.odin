@@ -28,6 +28,7 @@ Account_Operation :: enum {
 	Read_Contacts,
 	Read_Archived,
 	Create_Chat,
+	Open_Notes,
 	Open_DM,
 	Open_Chat,
 	Accept,
@@ -65,7 +66,7 @@ Account_Job :: struct {
 	accounts_read:                                bool,
 	wipe_report:                                  string,
 	wipe_report_error:                            bool,
-	fresh, notes, open_chat, departed:            bool,
+	fresh, open_chat, departed:                   bool,
 	form:                                         Maybe(Nc_Page),
 	accepted:                                     u64,
 	skipped:                                      int, // requested members the create left out
@@ -340,6 +341,8 @@ account_worker :: proc(t: ^thread.Thread) {
 		if out != nil {job.result = strings.clone(string(out)); marmot.string_free(out)}
 	case .Open_Chat:
 	// The canonical id is already in job.result. Only read it below.
+	case .Open_Notes:
+		notes_create_or_open(job)
 	case .Create_Chat:
 		members := make([dynamic]cstring, context.temp_allocator)
 		seen := make(map[string]bool, context.temp_allocator)
@@ -433,9 +436,7 @@ account_worker :: proc(t: ^thread.Thread) {
 	}
 	if summary != nil {marmot.send_summary_free(summary)}
 	if status == .OK &&
-	   (job.kind == .Open_DM ||
-			   job.kind == .Open_Chat ||
-			   (job.kind == .Create_Chat && !job.notes)) &&
+	   (job.kind == .Open_DM || job.kind == .Open_Chat || job.kind == .Create_Chat) &&
 	   job.result != "" {
 		id := strings.clone_to_cstring(job.result, context.temp_allocator)
 		if marmot.presented_chat_list_row(job.client, account, id, &job.opened_row) != .OK ||
@@ -770,6 +771,8 @@ conversation_deleted_persist :: proc(ui: ^Ui_State, job: ^Account_Job) {
 	if queue_changed {save_offline(ui)}
 	if ui.account_ref != job.account {return}
 	if ui.prefs.last_chat == job.group {delete(ui.prefs.last_chat); ui.prefs.last_chat = ""}
+	notes_key, _ := delete_key(&ui.prefs.notes_known, key)
+	delete(notes_key)
 	if ui.prefs.notes_group == job.group {delete(ui.prefs.notes_group); ui.prefs.notes_group = ""}
 	owned, _ := delete_key(&ui.prefs.pinned, job.group)
 	delete(owned)
@@ -1021,28 +1024,22 @@ account_job_drain :: proc(ui: ^Ui_State, live: ^Live = nil) {
 					job.contacts = {}
 					nc_add_chat_peers(ui, job.client, job.chat_list.members)
 				case .Read_Archived:
+					if !visible_archive_data(ui) {break}
 					if job.chat_list.revision == chat_list_revision {
-						archived_apply(ui, &job.chat_list)
-						if job.chat_list.failed_facts != {} {
-							set_status(
-								ui,
-								strings.clone(
-									tr("Couldn't refresh automatic folders. Please try again."),
-								),
-								.Error,
-							)
-						}
+						chat_list_apply(ui, &job.chat_list)
 					} else if live != nil {
 						live.refresh_dirty = true
 					}
-				case .Create_Chat, .Open_DM, .Open_Chat:
-					if job.notes {
-						delete(ui.prefs.notes_group)
-						ui.prefs.notes_group = strings.clone(job.result)
-						ui.prefs.pinned[strings.clone(job.result)] = true
-						save_settings(ui)
+				case .Open_Notes:
+					ui.notes_open_pending = ui.page == .Chats
+					if job.result != "" || job.chat_list.revision != chat_list_revision {
 						chat_list_request(ui)
+					} else {
+						chat_list_revision += 1
+						if live != nil {live.refresh_dirty = true}
+						chat_list_apply(ui, &job.chat_list)
 					}
+				case .Create_Chat, .Open_DM, .Open_Chat:
 					if job.open_chat && (job.form == nil || form_active) {
 						if ui.new_chat_open {close_new_chat(ui)}
 						ui.page, ui.focus = .Chats, .Compose
@@ -1162,6 +1159,8 @@ account_pending_label :: proc(kind: Account_Operation) -> string {
 		return tr("Loading your archived chats")
 	case .Create_Chat:
 		return tr("Creating your chat")
+	case .Open_Notes:
+		return tr("Opening your notes")
 	case .Open_DM, .Open_Chat:
 		return tr("Opening your chat")
 	case .Accept:

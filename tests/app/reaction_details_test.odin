@@ -40,7 +40,7 @@ reaction_details_dispatch :: proc(t: ^testing.T) {
 		forced_press, forced_release, long_pressed, menu_press = false, false, false, {}
 		close_msg_menu(&ui)
 		delete(ui.ctx_items)
-		delete(ui.reply_hint)
+		clear_reply(&ui)
 		edit.destroy(&ui.ed)
 		delete(ui.compose); delete(ui.accounts); delete(ui.chats)
 		delete(ui.messages_account); delete(ui.messages_group)
@@ -122,7 +122,8 @@ reaction_details_dispatch :: proc(t: ^testing.T) {
 	}
 	layout(&ui)
 	key(&ui, &client, .TAB)
-	more := message_more_id("trailhead")
+	more := message_more_id("trailhead", "test")
+	seed := message_seed("trailhead", "test")
 	if !testing.expect_value(t, ui.timeline_focus.id.id, more.id) {return}
 	commands := layout(&ui)
 	testing.expect(t, shows(commands, "⋯"), "the focused message exposes More actions")
@@ -176,7 +177,7 @@ reaction_details_dispatch :: proc(t: ^testing.T) {
 	key(&ui, &client, .ENTER)
 	if !testing.expect_value(t, ui.replying, "trailhead") {return}
 	testing.expect_value(t, string(ui.compose[:]), "Unsent draft")
-	ui.replying = ""
+	clear_reply(&ui)
 	page.messages, page.messages_len = &record, 1
 	timeline_apply(nil, &ui, &page)
 	layout(&ui)
@@ -185,7 +186,7 @@ reaction_details_dispatch :: proc(t: ^testing.T) {
 	key(&ui, &client, .TAB)
 	commands = layout(&ui)
 	testing.expect(t, !shows(commands, first_name), "the roster starts hidden")
-	chip := nendo.element(reaction_chip_id(nendo.id("trailhead").id, "👍"))
+	chip := nendo.element(reaction_chip_id(seed, "👍"))
 	if !testing.expect(t, chip.found) {return}
 	nendo.set_pointer({chip.rect.x + chip.rect.width / 2, chip.rect.y + chip.rect.height / 2}, .Up)
 	commands = layout(&ui)
@@ -243,7 +244,7 @@ reaction_details_dispatch :: proc(t: ^testing.T) {
 	record.reactions = {by_emoji = raw_data(pixel[:]), by_emoji_len = 1}
 	timeline_apply(nil, &ui, &page)
 	layout(&ui)
-	pixel_chip := nendo.element(reaction_chip_id(nendo.id("trailhead").id, ":vector_pixel:")).rect
+	pixel_chip := nendo.element(reaction_chip_id(seed, ":vector_pixel:")).rect
 	nendo.set_pointer(
 		{pixel_chip.x + pixel_chip.width / 2, pixel_chip.y + pixel_chip.height / 2},
 		.Up,
@@ -356,7 +357,7 @@ reaction_details_dispatch :: proc(t: ^testing.T) {
 	testing.expect_value(t, ui.reaction_details_id, "")
 	layout(&ui)
 
-	chip = nendo.element(reaction_chip_id(nendo.id("trailhead").id, "👍"))
+	chip = nendo.element(reaction_chip_id(seed, "👍"))
 	chip_point := nendo.Vector2 {
 		chip.rect.x + chip.rect.width / 2,
 		chip.rect.y + chip.rect.height / 2,
@@ -518,13 +519,13 @@ reaction_details_dispatch :: proc(t: ^testing.T) {
 	key(&ui, &client, .TAB)
 	key(&ui, &client, .TAB)
 	testing.expect(t, shows(layout(&ui), first_name), "the first chip is focused before scrolling")
-	strip := nendo.scroll(nendo.id("MsgReactions", nendo.id("trailhead").id))
+	strip := nendo.scroll(nendo.id("MsgReactions", seed))
 	if !testing.expect(t, strip.found && strip.content.width > strip.viewport.width + 20) {return}
 	for _ in 1 ..< len(wide) {
 		key(&ui, &client, .TAB)
 		layout(&ui)
 	}
-	last_chip := reaction_chip_id(nendo.id("trailhead").id, string(wide[len(wide) - 1].emoji))
+	last_chip := reaction_chip_id(seed, string(wide[len(wide) - 1].emoji))
 	testing.expect_value(t, ui.timeline_focus.id, last_chip)
 	testing.expect(
 		t,
@@ -544,7 +545,7 @@ reaction_details_dispatch :: proc(t: ^testing.T) {
 	)
 	append(
 		&ui.react_pending,
-		Pending_React{ticket = 1, msg_id = "trailhead", emoji = string(wide[len(wide) - 1].emoji)},
+		Pending_React{ticket = 1, msg_id = "trailhead", group = "test", emoji = string(wide[len(wide) - 1].emoji)},
 	)
 	defer delete(ui.react_pending)
 	rows[1].reactions.by_emoji_len -= 1
@@ -563,7 +564,7 @@ reaction_details_dispatch :: proc(t: ^testing.T) {
 	strip.position.x = last_scroll
 	ui.timeline_focus = {
 		id    = last_chip,
-		strip = nendo.id("MsgReactions", nendo.id("trailhead").id),
+		strip = nendo.id("MsgReactions", seed),
 	}
 	layout(&ui)
 	strip.position.x = -20
@@ -665,7 +666,7 @@ reaction_details_dispatch :: proc(t: ^testing.T) {
 
 	// Notes use a small floating overflow control. On touch its hidden
 	// geometry must not intercept a swipe or the long-press timer.
-	ui.prefs.notes_group = "test"
+	ui.notes_primary = "test"
 	view.position.y = 0
 	layout(&ui)
 	box = nendo.element(more).rect

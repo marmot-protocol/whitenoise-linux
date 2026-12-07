@@ -55,7 +55,14 @@ message_origin_view :: proc(record: ^marmot.Timeline_Message_Record) -> Message_
 }
 
 @(private)
-timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Timeline_Page) {
+timeline_apply :: proc(
+	client: ^marmot.Client,
+	ui: ^Ui_State,
+	page: ^marmot.Timeline_Page,
+	cached := false,
+	preserve_scroll := false,
+	live_at: time.Tick = {},
+) {
 	timing_start := time.tick_now()
 	defer local_timing_end(.timeline_apply, timing_start)
 	account := strings.clone_to_cstring(ui.account_ref, context.temp_allocator)
@@ -77,22 +84,22 @@ timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Time
 	// copy so the grayed pending row stays alone until the ack.
 	old_times := make(map[string]time.Tick, context.temp_allocator)
 	group_id := ui.chats[ui.selected].group_id
-	inflight := make(map[string]int, context.temp_allocator)
+	inflight := make(map[[2]string]int, context.temp_allocator)
 	for p in ui.pending {
-		if !p.failed && len(p.atts) == 0 && pending_in_workspace(ui, p, group_id) {
-			inflight[p.body] += 1
+		if !p.failed && len(p.atts) == 0 && pending_in_timeline(ui, p) {
+			inflight[{p.group_id, p.body}] += 1
 		}
 	}
 	// Thread replies fold into their parent rows after the page is built.
-	thread_counts := make(map[string]int, context.temp_allocator)
+	thread_counts := make(map[[2]string]int, context.temp_allocator)
 
 	previous := make([]Msg_Ui, len(ui.messages), context.temp_allocator)
 	copy(previous, ui.messages[:])
-	previous_ids := make(map[string]int, context.temp_allocator)
+	previous_ids := make(map[[2]string]int, context.temp_allocator)
 	if ui.messages_group == group_id && ui.messages_account == ui.account_ref {
 		for msg, i in previous {
-			old_times[msg.id] = msg.visible_since
-			previous_ids[msg.id] = i
+			key := [2]string{msg.group, msg.id}
+			previous_ids[key] = i
 		}
 	} else {
 		// Revealed blocked runs collapse again when you leave the chat.
@@ -109,6 +116,7 @@ timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Time
 	defer xdc_collect_end()
 	for i in 0 ..< page.messages_len {
 		record := &page.messages[i]
+		origin_group := record.group_id_hex != nil ? string(record.group_id_hex) : group_id
 		plaintext := string(record.plaintext)
 		class := timeline_record_class(record, plaintext)
 		if class == .Modifier || class == .Hidden {
@@ -116,6 +124,7 @@ timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Time
 		}
 
 		id_str := record.message_id_hex != nil ? string(record.message_id_hex) : ""
+		key := [2]string{origin_group, id_str}
 		sender := record.sender != nil ? string(record.sender) : "?"
 		sent := string(record.direction) == "sent"
 		mine := sent || message_is_mine(nil, record.sender, ui.account_ref)
@@ -131,7 +140,7 @@ timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Time
 		}
 
 		// Also discard our persisted tombstones from before local hiding.
-		if ui.hidden[id_str] || (mine && record.deleted) {
+		if message_hidden(ui.hidden, origin_group, id_str) || (mine && record.deleted) {
 			continue
 		}
 
@@ -156,6 +165,7 @@ timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Time
 			is_add := kind == "member_added" && len(subject) > 0
 			msg := Msg_Ui {
 				id            = strings.clone(id_str),
+				group         = strings.clone(origin_group),
 				body          = strings.clone(system_text(client, sys)),
 				sys_text      = strings.clone(system_text(client, sys, .Mentions)),
 				at            = format_when(record.timeline_at),
@@ -196,6 +206,7 @@ timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Time
 				&ui.messages,
 				Msg_Ui {
 					id = strings.clone(id_str),
+					group = strings.clone(origin_group),
 					sender = strings.clone(label),
 					sender_id = strings.clone(sender),
 					pic_url = strings.clone(info.pic_url),
@@ -226,7 +237,7 @@ timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Time
 			label = nick
 		}
 
-		if old, found := previous_ids[id_str];
+		if old, found := previous_ids[key];
 		   found &&
 		   message_matches(previous[old], record, label, info.pic_url, mine, delivery, origin) {
 			msg := previous[old]
@@ -243,6 +254,7 @@ timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Time
 				&ui.messages,
 				Msg_Ui {
 					id = strings.clone(id_str),
+					group = strings.clone(origin_group),
 					sender = strings.clone(label),
 					sender_id = strings.clone(sender),
 					pic_url = strings.clone(info.pic_url),
@@ -267,13 +279,15 @@ timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Time
 
 		// The local copy of an in-flight optimistic send: skip it, the
 		// pending row is its visual until the ack lands.
-		if sent && class != .Unsupported && !(id_str in old_times) && inflight[body] > 0 {
-			inflight[body] -= 1
+		pending_key := [2]string{origin_group, body}
+		if sent && class != .Unsupported && !(key in previous_ids) && inflight[pending_key] > 0 {
+			inflight[pending_key] -= 1
 			continue
 		}
 
 		msg := Msg_Ui {
 			id            = strings.clone(id_str),
+			group         = strings.clone(origin_group),
 			kind          = record.kind,
 			sender        = strings.clone(label),
 			sender_id     = strings.clone(sender),
@@ -302,15 +316,15 @@ timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Time
 		}
 		if parent != "" {
 			msg.thread_of = strings.clone(parent)
-			thread_counts[parent] += 1
+			thread_counts[{origin_group, parent}] += 1
 		}
 		// A burst plays the first time its message is seen, not on every
 		// reload (effects.odin keeps the seen set).
-		burst_arrive(msg.id, msg.effect, mine)
+		burst_arrive(msg.id, msg.effect, mine, msg.group)
 		// Parse visible text when MDK did not supply tokens for this body.
 		cover, secret := hidden_message(msg.body)
 		msg.secrets = secret_layers(client, secret)
-		if old, found := previous_ids[id_str]; found && previous[old].body == body {
+		if old, found := previous_ids[key]; found && previous[old].body == body {
 			msg.excerpt = previous[old].excerpt
 			for &layer, j in msg.secrets {
 				if j < len(previous[old].secrets) {layer.open = previous[old].secrets[j].open}
@@ -375,7 +389,8 @@ timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Time
 			)
 		}
 
-		group := strings.clone_to_cstring(ui.chats[ui.selected].group_id, context.temp_allocator)
+		group := record.group_id_hex
+		if group == nil {group = strings.clone_to_cstring(group_id, context.temp_allocator)}
 		for chip in msg.reactions {
 			if code, custom := emoji_shortcode(chip.emoji);
 			   custom && custom_tex_by_code(code) == nil {
@@ -394,7 +409,7 @@ timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Time
 			   string(record.reply_to_message_id_hex) {preview = record.body_quote_preview}
 			if reply_preview_visible(preview) &&
 			   string(preview.message_id_hex) == target &&
-			   !ui.hidden[target] {
+			   !message_hidden(ui.hidden, origin_group, target) {
 				reply_label := "?"
 				if preview.sender != nil {
 					reply_label = ui.nicknames[string(preview.sender)]
@@ -442,7 +457,7 @@ timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Time
 	for &msg, i in ui.messages {msg.mls_order = i}
 	slice.stable_sort_by(ui.messages[:], proc(a, b: Msg_Ui) -> bool {return a.sort_at < b.sort_at})
 	for &msg, i in ui.messages {
-		old, found := previous_ids[msg.id]
+		old, found := previous_ids[{msg.group, msg.id}]
 		if found && previous[old].id != "" {
 			// An omitted row has no box to seed its eventual deletion collapse.
 			msg.row_height = previous[old].row_height
@@ -464,12 +479,14 @@ timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Time
 			follow = data.position.y <= -max(data.content.height - data.viewport.height, 0) + 1
 		}
 	}
-	ui.scroll_pending ||=
-		follow && len(ui.messages) > 0 && !(ui.messages[len(ui.messages) - 1].id in old_times)
+	if follow && len(ui.messages) > 0 {
+		tail := ui.messages[len(ui.messages) - 1]
+		ui.scroll_pending ||= !([2]string{tail.group, tail.id} in previous_ids)
+	}
 
 	// Fold the collected thread reply counts onto their rows.
 	for &m in ui.messages {
-		if n, ok := thread_counts[m.id]; ok {
+		if n, ok := thread_counts[{m.group, m.id}]; ok {
 			m.thread_replies = n
 		}
 	}
@@ -496,7 +513,7 @@ timeline_quote_target :: proc(record: ^marmot.Timeline_Message_Record, parent: s
 apply_pending_reacts :: proc(ui: ^Ui_State) {
 	for p in ui.react_pending {
 		for &msg in ui.messages {
-			if msg.id != p.msg_id {
+			if msg.id != p.msg_id || msg.group != p.group {
 				continue
 			}
 			hit := false
@@ -627,12 +644,68 @@ TL_FETCH_MARGIN :: f32(300)
 
 
 @(private)
-timeline_record :: proc(msg_id: string) -> ^marmot.Timeline_Message_Record {
+timeline_record :: proc(group, msg_id: string) -> ^marmot.Timeline_Message_Record {
 	if timeline_page == nil {return nil}
 	for &record in timeline_page.messages[:timeline_page.messages_len] {
-		if string(record.message_id_hex) == msg_id {return &record}
+		if string(record.group_id_hex) == group && string(record.message_id_hex) == msg_id {
+			return &record
+		}
 	}
 	return nil
+}
+
+@(private)
+message_group :: proc(ui: ^Ui_State, source := "") -> string {
+	if ui.selected < 0 || ui.selected >= len(ui.chats) {return ""}
+	group := ui.chats[ui.selected].group_id
+	if notes_unverified(ui, group) {return ""}
+	if source == "" || source == group {return group}
+	for candidate in notes_sources(ui) {
+		if candidate == source {return source}
+	}
+	return ""
+}
+
+@(private)
+composer_message_group :: proc(ui: ^Ui_State) -> string {
+	if thread_cur(ui) != "" {return message_group(ui, thread_source(ui))}
+	return message_group(ui, ui.replying_group)
+}
+
+@(private)
+timeline_group_matches :: proc(ui: ^Ui_State, group: string) -> bool {
+	return group != "" && message_group(ui, group) == group
+}
+
+@(private)
+message_is_unread_anchor :: proc(ui: ^Ui_State, msg: Msg_Ui) -> bool {
+	return ui.unread_mark_id != "" && msg.id == ui.unread_mark_id &&
+	       (msg.group == "" || msg.group == message_group(ui))
+}
+
+@(private)
+message_scope_key :: proc(group, id: string) -> string {
+	return group == "" ? id : fmt.tprintf("%s:%s", group, id)
+}
+
+@(private)
+message_hidden :: proc(hidden: map[string]bool, group, id: string) -> bool {
+	if len(hidden) == 0 {return false}
+	if hidden[id] {return true} // Entries written before hides carried a group.
+	if group == "" {return false}
+	key: [129]u8
+	n := len(group) + 1 + len(id)
+	if n > len(key) {return hidden[message_scope_key(group, id)]}
+	copy(key[:], transmute([]u8)group)
+	key[len(group)] = ':'
+	copy(key[len(group) + 1:], transmute([]u8)id)
+	return hidden[string(key[:n])]
+}
+
+@(private)
+message_hide :: proc(ui: ^Ui_State, group, id: string) {
+	key := message_scope_key(group, id)
+	if !ui.hidden[key] {ui.hidden[strings.clone(key)] = true}
 }
 
 // Pretty-print one record's projection of the inner app event.

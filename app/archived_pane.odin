@@ -26,7 +26,10 @@ archived_apply :: proc(ui: ^Ui_State, job: ^Chat_List_Work) {
 	fresh: [dynamic]Chat_Row_Ui
 	for i in 0 ..< rows.rows_len {
 		row := &rows.rows[i]
-		if !row.row.archived {continue}
+		group := string(row.row.group_id_hex)
+		if !row.row.archived || notes_destination(ui, group) != group {continue}
+		if ui.notes_incomplete &&
+		   (notes_have_group(ui, group) || job.notes_known[group] || string(row.row.group_name) == NOTES_TITLE) {continue}
 		chat := chat_work_row_to_ui(job, row, previous)
 		if members, known := job.members[chat.group_id]; known {
 			key, _ := delete_key(&job.members, chat.group_id)
@@ -97,6 +100,10 @@ select_archived_chat :: proc(
 	if ui.page == .Archived {clear(&ui.sidebar_filter)}
 	ui.page = .Chats
 	id := ui.archived[index].group_id
+	if notes_have_group(ui, id) {
+		if select_by_id(ui, client, id) {ui.archive_return_to_folder = from_folder}
+		return
+	}
 	selected := 0
 	for selected < len(ui.chats) && ui.chats[selected].group_id != id {
 		selected += 1

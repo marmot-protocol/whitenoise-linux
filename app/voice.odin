@@ -188,10 +188,11 @@ voice_send :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	p := Pending_Send {
 		ticket      = send_ticket,
 		account_ref = strings.clone(ui.account_ref),
-		group_id    = strings.clone(ui.chats[ui.selected].group_id),
+		group_id    = strings.clone(composer_message_group(ui)),
 		sender      = strings.clone(len(info.name) > 0 ? info.name : "you"),
 		body        = strings.clone(name),
 		thread      = strings.clone(thread_cur(ui)),
+		reply_to    = strings.clone(thread_cur(ui) == "" ? ui.replying : ""),
 	}
 	append(
 		&p.atts,

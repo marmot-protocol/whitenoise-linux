@@ -133,7 +133,7 @@ message_origin_clone :: proc(origin: Message_Origin) -> Message_Origin {
 message_free :: proc(msg: Msg_Ui) {
 	sticker_ref_free(msg.sticker)
 	sticker_ref_free(msg.reply_sticker)
-	for value in ([]string{msg.id, msg.sender, msg.sender_id, msg.pic_url, msg.body, msg.event_summary.title, msg.event_summary.description, msg.event_summary.details, msg.reply_from, msg.reply_from_id, msg.reply_text, msg.reply_id, msg.reply_image, msg.at, msg.at_full, msg.day, msg.sys_text, msg.sys_added_hex, msg.theme_name, msg.theme_toml, msg.thread_of, msg.origin.slot, msg.origin.label}) {
+	for value in ([]string{msg.id, msg.group, msg.sender, msg.sender_id, msg.pic_url, msg.body, msg.event_summary.title, msg.event_summary.description, msg.event_summary.details, msg.reply_from, msg.reply_from_id, msg.reply_text, msg.reply_id, msg.reply_image, msg.at, msg.at_full, msg.day, msg.sys_text, msg.sys_added_hex, msg.theme_name, msg.theme_toml, msg.thread_of, msg.origin.slot, msg.origin.label}) {
 		mem.zero_slice(transmute([]u8)value)
 		delete(value)
 	}
@@ -181,15 +181,13 @@ messages_collect :: proc() {
 messages_rebind :: proc(ui: ^Ui_State) {
 	reacting := ui.picker_target != ""
 	details := ui.reaction_details_id != ""
-	for target in ([]^string{&ui.replying, &ui.editing, &ui.picker_target, &ui.reaction_details_id}) {
-		id := target^
-		target^ = ""
-		if id == "" {
-			continue
-		}
+	for targets in ([][2]^string{{&ui.picker_target, &ui.picker_target_group}, {&ui.reaction_details_id, &ui.reaction_details_group}}) {
+		id, group := targets[0]^, targets[1]^
+		targets[0]^, targets[1]^ = "", ""
+		if id == "" {continue}
 		for msg in ui.messages {
-			if msg.id == id {
-				target^ = msg.id
+			if msg.id == id && msg.group == group {
+				targets[0]^, targets[1]^ = msg.id, msg.group
 				break
 			}
 		}

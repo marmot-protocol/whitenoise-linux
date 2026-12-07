@@ -1613,7 +1613,7 @@ body_wrap_w :: proc() -> f32 {
 	notes :=
 		g_ui.selected >= 0 &&
 		g_ui.selected < len(g_ui.chats) &&
-		g_ui.chats[g_ui.selected].group_id == g_ui.prefs.notes_group
+		g_ui.chats[g_ui.selected].group_id == g_ui.notes_primary
 	if !notes {chrome += (tap_size() ? tap_min() : 28) + 10}
 	avail := page_w(g_ui)
 	if g_ui.prefs.centered_chat {

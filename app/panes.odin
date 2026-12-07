@@ -48,6 +48,17 @@ chat_rail :: proc(ui: ^Ui_State, ordered: []Inbox_Row, total: int) {
 	   (ui.chat_folder == "" || ui.chat_folder == ui.prefs.folder_defaults[.Chats]) {
 		get_started_pane(ui, .Inline)
 	}
+	if (ui.notes_primary == "" || ui.notes_incomplete) && ui.account_ref != "" && len(ui.sidebar_filter) == 0 &&
+	   (ui.chat_folder == "" || ui.chat_folder == ui.prefs.folder_defaults[.Chats]) {
+		busy := ui.notes_open_pending
+		for job in account_jobs {busy ||= job.kind == .Open_Notes && job.account == ui.account_ref}
+		if busy {
+			nendo.text(tr("Opening your notes"), {font = FONT_BODY, size = 13, color = TEXT_DIM})
+			busy_bar("RailNotesBusy")
+		} else {
+			chat_rail_hint("RailNotesShortcut", tr("Open your private notepad."), "RailNotes", tr("Notes to self"))
+		}
+	}
 	if !pending &&
 	   !ui.prefs.recent_chats &&
 	   ui.chat_folder == "" &&

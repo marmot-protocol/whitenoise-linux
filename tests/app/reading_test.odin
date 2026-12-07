@@ -21,8 +21,9 @@ reading_restore_scope :: proc(t: ^testing.T) {
 	ui.reading_places[strings.clone("first-account:shared-group")] = {
 		strings.clone("saved-message"),
 		-12,
+		strings.clone("shared-group"),
 	}
-	defer {reading_clear(&ui); delete(ui.jump_id); delete(ui.chats)}
+	defer {reading_clear(&ui); jump_clear(&ui); delete(ui.chats)}
 
 	reading_restore(&ui)
 	testing.expect_value(t, ui.jump_id, "saved-message")
@@ -58,8 +59,9 @@ reply_parent_feedback :: proc(t: ^testing.T) {
 	}
 	append(&ui.messages, Msg_Ui{id = "loaded-parent"})
 	defer {
-		delete(ui.messages); delete(ui.jump_id); delete(ui.toast); delete(ui.gs_flash_id)
-		forced_release = false; reply_jump_hover = ""
+		delete(ui.messages); jump_clear(&ui); delete(ui.toast)
+		delete(ui.gs_flash_id); delete(ui.gs_flash_group)
+		forced_release = false; reply_jump_hover, reply_jump_group = "", ""
 		rl.PushMouseButton(.LEFT, false)
 	}
 	rl.PushMouseButton(.LEFT, true)

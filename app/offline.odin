@@ -113,6 +113,11 @@ pending_in_workspace :: proc(ui: ^Ui_State, p: Pending_Send, group: string) -> b
 	)
 }
 
+@(private)
+pending_in_timeline :: proc(ui: ^Ui_State, p: Pending_Send) -> bool {
+	return pending_in_workspace(ui, p, p.group_id) && timeline_group_matches(ui, p.group_id)
+}
+
 // Persist every pending row that has failed at least once (queued,
 // failed, or mid-retry). Fresh first sends stay memory-only; the file
 // is removed once the queue drains.

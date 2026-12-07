@@ -662,7 +662,7 @@ device_link_handoff :: proc(ui: ^Ui_State, profile: ^Device_Profile) {
 			if !chat.pending &&
 			   !chat.archived &&
 			   !chat.search_only &&
-			   chat.group_id != ui.prefs.notes_group {
+			   chat.group_id != ui.notes_primary {
 				available = true
 				break
 			}

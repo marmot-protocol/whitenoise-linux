@@ -178,7 +178,7 @@ send_land_y :: proc(ui: ^Ui_State, view: nendo.Rect) -> f32 {
 	// The tail is the newest optimistic row when there is one, else
 	// the newest delivered message.
 	for p, i in ui.pending {
-		if !pending_in_workspace(ui, p, ui.chats[ui.selected].group_id) {
+		if !pending_in_timeline(ui, p) {
 			continue
 		}
 		if box, ok := element_box(nendo.id("PendingRow", u32(i))); ok {
@@ -191,7 +191,7 @@ send_land_y :: proc(ui: ^Ui_State, view: nendo.Rect) -> f32 {
 			last = box.y + box.height + f32(TIMELINE_GAP)
 		} else {
 			msg := &ui.messages[i]
-			if msg.thread_of == thread_cur(ui) &&
+			if thread_contains(ui, msg.thread_of, msg.group) &&
 			   !msg.system &&
 			   msg.row_height > 0 &&
 			   msg.row_measure == ui.timeline_metric {
@@ -210,13 +210,13 @@ send_land_y :: proc(ui: ^Ui_State, view: nendo.Rect) -> f32 {
 // A reaction lands on the message it belongs to, from wherever it was
 // picked (a chip, the picker, the context menu, all of them under the
 // pointer).
-react_fly :: proc(ui: ^Ui_State, message_id: string, emoji: string) {
+react_fly :: proc(ui: ^Ui_State, message_id, emoji, group: string) {
 	tex := emoji_tex(emoji)
 	if tex == nil {
 		return
 	}
 	for msg, i in ui.messages {
-		if msg.id != message_id {
+		if msg.id != message_id || msg.group != group {
 			continue
 		}
 		row, ok := element_box(nendo.id("MsgRow", u32(i)))

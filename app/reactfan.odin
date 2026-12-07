@@ -35,6 +35,7 @@ FAN_PICK :: f32(1.25) // how much the cell under the pointer grows
 @(private = "file")
 Fan :: struct {
 	msg_id: string,
+	group:  string,
 	at:     [2]f32, // press point, layout coords
 	open:   f64, // when it opened
 	held:   f64, // when the press started, 0 for none
@@ -67,6 +68,7 @@ fan_open :: proc() -> bool {
 @(private)
 fan_cancel :: proc() {
 	delete(fan.msg_id)
+	delete(fan.group)
 	fan = {
 		hover = -1,
 	}
@@ -93,7 +95,7 @@ handle_react_fan :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 
 	if rl.IsMouseButtonReleased(.LEFT) {
 		if fan_open() && fan.hover >= 0 && fan.hover < len(ui.prefs.quick_reactions) {
-			message_op(ui, client, .React, fan.msg_id, ui.prefs.quick_reactions[fan.hover])
+			message_op(ui, client, .React, fan.msg_id, ui.prefs.quick_reactions[fan.hover], fan.group)
 			drag_moved = true // this release was a gesture, not a click
 		}
 		fan_cancel()
@@ -118,6 +120,7 @@ handle_react_fan :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 	if rl.IsMouseButtonPressed(.LEFT) {
 		delete(fan.msg_id)
+		delete(fan.group)
 		fan = {
 			at    = at,
 			held  = rl.GetTime(),
@@ -132,6 +135,7 @@ handle_react_fan :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		for msg, i in ui.messages {
 			if nendo.pointer_over(nendo.id("MsgRow", u32(i))) && !msg.deleted {
 				fan.msg_id = strings.clone(msg.id)
+				fan.group = strings.clone(msg.group)
 				break
 			}
 		}

@@ -324,7 +324,7 @@ context_menu :: proc(ui: ^Ui_State, msg: Msg_Ui) {
 			if !read_only && len(msg.thread_of) == 0 {
 				ctx_item("CtxReply", ICON_REPLY, tr("Reply"), menu = ui)
 			}
-			if msg.id != thread_cur(ui) {
+			if msg.id != thread_cur(ui) || msg.group != thread_source(ui) {
 				ctx_item("CtxThread", ICON_COMMENTS, tr("Reply in thread"), menu = ui)
 			}
 			if !read_only && message_can_edit(msg) {

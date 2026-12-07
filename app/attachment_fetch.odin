@@ -65,12 +65,10 @@ held_media_ref :: proc(
 	retained: bool,
 ) {
 	page := timeline_page
-	if timeline_job == nil ||
-	   string(timeline_job.group) != group ||
-	   string(timeline_job.account) != ui.account_ref {page = nil}
+	if !timeline_group_scope(ui, timeline_job) || !timeline_group_matches(ui, group) {page = nil}
 	retained = page != nil
 	found: bool
-	reference, found = page_media_ref(page, msg_id, index)
+	reference, found = page_media_ref(page, group, msg_id, index)
 	if found && reference == nil {return} 	// deleted or invalidated
 	if reference == nil {reference = group_file_ref(ui, group, msg_id, index)}
 	return
@@ -166,7 +164,7 @@ fetch_lookup :: proc(job: ^Attachment_Fetch, account, group: cstring) -> bool {
 	page: ^marmot.Timeline_Page
 	if marmot.timeline_messages(job.client, account, &query, &page) != .OK {return false}
 	defer marmot.timeline_page_free(page)
-	reference, _ := page_media_ref(page, job.msg_id, job.index)
+	reference, _ := page_media_ref(page, job.group, job.msg_id, job.index)
 	if reference == nil {return false}
 	job.reference, job.has_reference = media_ref_clone(reference), true
 	return true

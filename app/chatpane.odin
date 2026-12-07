@@ -75,9 +75,7 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 				if msg := context_message(ui); msg != nil {context_menu(ui, msg^)}
 			}
 		}
-		if open_now(nendo.id("HistModal"), ui.hist_open) &&
-		   ui.hist_msg >= 0 &&
-		   ui.hist_msg < len(ui.messages) {
+		if open_now(nendo.id("HistModal"), ui.hist_open) {
 			edit_history_modal(ui)
 		}
 		if open_now(nendo.id("RawModal"), ui.raw_open) {
@@ -388,7 +386,7 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 					} else if len(messages) == 0 {
 						has_pending := false
 						for p in ui.pending {
-							if p.thread == cur && pending_in_workspace(ui, p, chat.group_id) {
+							if thread_contains(ui, p.thread, p.group_id) && pending_in_timeline(ui, p) {
 								has_pending = true
 								break
 							}
@@ -401,10 +399,10 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 					if len(cur) > 0 {
 						thread_root_plate(ui)
 					}
-					timeline_rows(ui, messages, cur, profile)
+					timeline_rows(ui, messages, profile)
 					// Keep pending sends at the tail until the timeline catches up.
 					for p, i in ui.pending {
-						if p.thread == cur && pending_in_workspace(ui, p, chat.group_id) {
+						if thread_contains(ui, p.thread, p.group_id) && pending_in_timeline(ui, p) {
 							pending_row(u32(i), ui, p)
 						}
 					}
@@ -424,7 +422,6 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 timeline_rows :: proc(
 	ui: ^Ui_State,
 	messages: []Msg_Ui,
-	thread: string,
 	profile: ^Device_Profile,
 ) {
 	ui.timeline_metric = {body_wrap_w(), UI_SCALE, R_SCALE, chip_h()}
@@ -432,11 +429,11 @@ timeline_rows :: proc(
 	run: Msg_Run
 	blocked_at, last_import := -1, -1
 	for &msg, i in messages {
-		if msg.thread_of != thread {continue}
+		if !thread_contains(ui, msg.thread_of, msg.group) {continue}
 		row := Timeline_Entry {
 			index = i,
 		}
-		if ui.unread_mark_id != "" && msg.id == ui.unread_mark_id {row.shape.parts += {.Unread}}
+		if message_is_unread_anchor(ui, msg) {row.shape.parts += {.Unread}}
 		if i == 0 || msg.day != messages[i - 1].day {row.shape.parts += {.Day}}
 		if row.shape.parts != {} {run, blocked_at = {}, -1}
 
@@ -450,7 +447,8 @@ timeline_rows :: proc(
 				blocked_at, run = i, {}
 				row.shape.blocked = blocked_run_len(ui, i)
 			}
-			if !ui.blocked_open[messages[blocked_at].id] {
+			first := messages[blocked_at]
+			if !ui.blocked_open[message_scope_key(first.group, first.id)] {
 				msg.row_height = 0
 				if timeline_has_markers(row.shape) {append(&rows, row)}
 				continue
@@ -460,7 +458,7 @@ timeline_rows :: proc(
 		   !msg.system &&
 		   !msg.deleted &&
 		   !blocked &&
-		   !ui.hidden[msg.id] {
+		   !message_hidden(ui.hidden, msg.group, msg.id) {
 			if last_import >= 0 {
 				origin := &messages[last_import].origin
 				if origin.kind != msg.origin.kind || origin.slot != msg.origin.slot {
@@ -571,9 +569,9 @@ timeline_draw_entry :: proc(
 			}
 		}
 		if row.shape.blocked >
-		   0 {blocked_run_row(index, row.shape.blocked, ui.blocked_open[msg.id])}
+		   0 {blocked_run_row(index, row.shape.blocked, ui.blocked_open[message_scope_key(msg.group, msg.id)])}
 		if .Import in row.shape.parts {
-			history_import_divider(msg.id, messages[row.import_from].origin, profile)
+			history_import_divider(message_scope_key(msg.group, msg.id), messages[row.import_from].origin, profile)
 		}
 		if .Body in row.shape.parts {timeline_draw_body(index, msg^, row.shape.head)}
 	}
@@ -914,7 +912,8 @@ conversation_exit_kind :: proc(ui: ^Ui_State) -> Confirm_Kind {
 info_settings_page :: proc(ui: ^Ui_State, col_w: f32) {
 	admin := self_is_admin(ui)
 	dm := selected_chat_is_dm(ui)
-	notes := ui.selected >= 0 && ui.chats[ui.selected].group_id == ui.prefs.notes_group
+	notes := ui.selected >= 0 && ui.chats[ui.selected].group_id == ui.notes_primary
+	merged_notes := notes && len(ui.notes_groups) > 1
 	if nendo.box(nendo.id("InfoHeroCard"))(info_card()) {
 		group_hero(ui)
 		if notes {
@@ -950,7 +949,9 @@ info_settings_page :: proc(ui: ^Ui_State, col_w: f32) {
 	if nendo.box(nendo.id("InfoTimerCard"))(info_card()) {
 		row_labels(
 			tr("Disappearing messages"),
-			notes ? tr("Your existing and new notes are deleted after this time.") : tr("Messages already in the chat, and new ones, are deleted for everyone after this time."),
+			merged_notes ? tr("This timer applies to the shared notes group. Earlier copies keep their own timers.") :
+			notes ? tr("Your existing and new notes are deleted after this time.") :
+			tr("Messages already in the chat, and new ones, are deleted for everyone after this time."),
 		)
 		// Members see the current timer without controls to change it.
 		if !admin {
@@ -1001,7 +1002,12 @@ info_settings_page :: proc(ui: ^Ui_State, col_w: f32) {
 	) {
 		nendo.text(deleting ? ICON_TRASH : ICON_BAN, {font = FONT_ICON, size = 15, color = DANGER})
 		if deleting {
-			row_labels(tr("Delete group"), tr("Remove the conversation from this device."), DANGER)
+			row_labels(
+				merged_notes ? tr("Delete shared group") : tr("Delete group"),
+				merged_notes ? tr("Remove the shared group from this device. Notes from earlier copies stay available.") :
+				tr("Remove the conversation from this device."),
+				DANGER,
+			)
 		} else {
 			row_labels(
 				dm ? tr("Leave chat") : tr("Leave group"),
@@ -1431,6 +1437,7 @@ SHARED_MEDIA_COLS :: 3
 shared_media_grid :: proc(ui: ^Ui_State, col_w: f32) {
 	Thumb :: struct {
 		msg_id: string,
+		group:  string,
 		att:    int,
 		tex:    ^rl.Texture2D,
 	}
@@ -1442,7 +1449,7 @@ shared_media_grid :: proc(ui: ^Ui_State, col_w: f32) {
 			tex := slot.view.(^rl.Texture2D) or_continue
 			total += 1
 			if len(thumbs) < SHARED_MEDIA_CAP {
-				append(&thumbs, Thumb{ui.messages[i].id, att, tex})
+				append(&thumbs, Thumb{ui.messages[i].id, ui.messages[i].group, att, tex})
 			}
 		}
 	}
@@ -1470,6 +1477,7 @@ shared_media_grid :: proc(ui: ^Ui_State, col_w: f32) {
 							if hovered() {
 								img_hover = {
 									msg_id = t.msg_id,
+									group  = t.group,
 									att    = t.att,
 								}
 							}
@@ -1595,13 +1603,13 @@ input_box :: proc(
 // An applied search that matched nothing says so and offers the way
 // back, instead of claiming the chat itself is empty.
 empty_timeline :: proc(ui: ^Ui_State) {
-	notes := ui.selected >= 0 && ui.chats[ui.selected].group_id == ui.prefs.notes_group
+	notes := ui.selected >= 0 && ui.chats[ui.selected].group_id == ui.notes_primary
 	searched := timeline_job != nil && len(timeline_job.search) > 0
 	title, hint := tr("No messages yet"), tr("Send the first message to start the conversation.")
 	if notes {
 		title, hint =
 			tr("Your own notepad"),
-			tr("Anything you write here stays between you and this device's key.")
+			tr("Your notes are private and can sync to your linked devices.")
 	}
 	if searched {
 		title, hint = tr("No matching messages"), tr("Try a different search.")
@@ -2147,6 +2155,7 @@ new_chat_pane :: proc(ui: ^Ui_State) {
 					tr("New group"),
 					tr("Start a group and invite people."),
 				)
+				nc_action_row("NCNotes", ICON_PENCIL, tr("Notes to self"), tr("Open your private notepad."))
 				nc_contact_list(ui)
 			} else {
 				if nendo.box(nendo.id("NCForm"))(

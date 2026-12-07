@@ -305,6 +305,7 @@ Timeline_Control :: struct {
 Pending_React :: struct {
 	ticket: int,
 	msg_id: string,
+	group:  string,
 	emoji:  string,
 	remove: bool, // an unreact: fade the existing chip instead of adding one
 }
@@ -486,6 +487,7 @@ Msg_Ui :: struct {
 	row_measure:         [4]f32, // width, pixel scale, corner scale, action height
 	visible_since:       time.Tick, // live observation until first presented row
 	id:                  string, // message_id_hex
+	group:               string, // native group, even in a merged timeline
 	kind:                u64, // event kind; a thread reply names its root's kind
 	sender:              string, // display label: kind-0 name, else short hex / "you"
 	sender_id:           string, // account hex
@@ -693,6 +695,12 @@ Ui_State :: struct {
 	chat_members:                        map[string][]string, // group id → member pubkey hex, for folder rules
 	chat_folder_reads:                   Folder_Reads,
 	chat_list_stale:                     bool, // drain_live owes a worker read (chat_list_request)
+	notes_primary:                       string, // borrowed from notes_groups
+	notes_groups:                        [dynamic]string, // verified sources, smallest group ID first
+	notes_archive:                       Chat_Row_Ui, // canonical Notes when the archive pane has not been loaded
+	notes_open_pending:                  bool,
+	notes_incomplete:                    bool,
+	notes_probes:                        map[string]Notes_Probe,
 	chat_list_pending:                   bool, // a requested read has not landed; an empty rail shows it loading
 	archive_members:                     map[string][]string,
 	archive_folder_reads:                Folder_Reads,
@@ -722,6 +730,7 @@ Ui_State :: struct {
 	offline_unowned_warned:              bool,
 	react_pending:                       [dynamic]Pending_React, // optimistic reactions awaiting ack
 	reaction_details_id:                 string, // message ID borrowed from messages
+	reaction_details_group:              string, // borrowed from messages
 	reaction_return:                     Timeline_Control,
 	timeline_focus:                      Timeline_Control,
 	timeline_press:                      u32, // stable nendo ID of a pressed Retry
@@ -738,8 +747,10 @@ Ui_State :: struct {
 	ed_target:                           rawptr,
 	picker_return:                       int, // composer caret to insert at when the picker closes
 	editing:                             string, // message id being edited, "" = composing new
+	editing_group:                       string,
 	edit_ticket:                         int, // outstanding edit; keep the composer until its ack
 	replying:                            string, // message id being replied to
+	replying_group:                      string,
 	reply_revision:                      u64, // changes even when the same message is selected again
 	reply_hint:                          string, // preview text for the reply banner
 	show_members:                        bool, // group info page open
@@ -776,6 +787,7 @@ Ui_State :: struct {
 	search_open:                         bool,
 	ctx_open:                            bool, // message context menu
 	ctx_message:                         string, // owned message ID, not its current row index
+	ctx_group:                           string,
 	ctx_items:                           [dynamic]nendo.Id, // current menu order, including quick reactions
 	ctx_focus:                           u32, // selected menu item
 	ctx_return:                          Timeline_Control,
@@ -786,7 +798,6 @@ Ui_State :: struct {
 	hist_ticket:                         int,
 	hist_original:                       bool,
 	hist_open:                           bool, // edit-history modal
-	hist_msg:                            int, // index into messages
 	raw_open:                            bool, // view-raw-event modal (dev mode)
 	raw_json:                            string, // its pretty-printed record JSON
 	event_data:                          Event_Data_View,
@@ -826,7 +837,7 @@ Ui_State :: struct {
 	theme_prev:                          int, // theme to restore if the edit is cancelled
 	theme_last:                          string, // last previewed toml, so a still frame reparses nothing
 	theme_base:                          string, // toml as the editor opened, so Cancel knows if anything changed
-	thread_stack:                        [dynamic]string, // open thread route, last = current root
+	thread_stack:                        [dynamic]Thread_Root, // last = current root
 	thread_placement:                    Thread_Placement,
 	thread_placement_revision:           u64,
 	gs_open:                             bool, // global cross-chat search modal
@@ -837,6 +848,7 @@ Ui_State :: struct {
 	gs_senders:                          [dynamic]string, // public keys seen across local chats
 	gs_filters_open:                     bool,
 	gs_flash_id:                         string,
+	gs_flash_group:                      string,
 	gs_flash_until:                      f64,
 	gs_account:                          string, // request and catalog owner
 	gs_group, gs_sender:                 string, // stable group id and validated sender hex
@@ -850,6 +862,7 @@ Ui_State :: struct {
 	gs_picker:                           u32, // 0 closed, 1 chats, 2 known senders, 3 attachments
 	gs_resume, gs_jump_pending:          bool,
 	jump_id:                             string, // message id to center after next layout
+	jump_group:                          string,
 	tl_has_more:                         bool, // last timeline page had older messages beyond the limit
 	tl_has_after:                        bool,
 	timeline_loading, timeline_paging:   bool,
@@ -876,6 +889,7 @@ Ui_State :: struct {
 	mi_hits:                             [dynamic]Mention_Hit, // its cards, newest first
 	picker_open:                         bool, // emoji picker
 	picker_target:                       string, // message id to react to; "" = insert in composer
+	picker_target_group:                 string, // borrowed from messages
 	picker_x:                            f32, // panel anchor, layout coords
 	picker_y:                            f32,
 	picker_filter:                       [dynamic]u8,

@@ -385,7 +385,7 @@ sticker_layout :: proc(t: ^testing.T) {
 		delete(ui.pending)
 	}
 	ui.account_ref = "account"
-	ui.replying = sha
+	ui.replying = strings.clone(sha)
 	ui.fx_armed = 3
 	sticker_send(&ui, nil, ui.stickers[0])
 	testing.expect_value(t, len(ui.pending), 1)
@@ -399,7 +399,7 @@ sticker_layout :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, string(ui.compose[:]), "Your draft stays here")
 	// A personal sticker first reads its vault copy, keeping the same context.
-	ui.replying = sha
+	ui.replying = strings.clone(sha)
 	ui.fx_armed = 3
 	job := Timeline_Work {
 		account = "account",
@@ -408,7 +408,7 @@ sticker_layout :: proc(t: ^testing.T) {
 	old_timeline := timeline_job
 	timeline_job = &job
 	defer {timeline_job = old_timeline; delete(ui.thread_stack)}
-	append(&ui.thread_stack, "thread-parent")
+	append(&ui.thread_stack, Thread_Root{id = "thread-parent", group = "test"})
 	ui.thread_placement = .Ready
 	sticker_send(&ui, nil, ui.stickers[14])
 	found := false

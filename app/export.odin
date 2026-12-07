@@ -152,14 +152,13 @@ export_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		job.worker = nil
 		if job.stale {export_stop(ui); return}
 		if job.reading {
-			if job.page == nil {
+			if len(job.pages) != len(job.groups) {
 				set_status(ui, tr("Couldn't export the chat. Please try again."), .Error)
 				export_stop(ui)
 				return
 			}
-			export_page_snapshot(ui, job)
-			marmot.timeline_page_free(job.page)
-			job.page = nil
+			export_pages_snapshot(ui, job, job.pages[:])
+			transcript_pages_free(job)
 			job.reading = false
 		} else {
 			title, _ := strings.replace_all(job.title, "/", "-", context.temp_allocator)
@@ -192,13 +191,21 @@ export_chat :: proc(ui: ^Ui_State, client: ^marmot.Client, kind: Transcript_Kind
 	ui.transcript^ = {
 		client           = client,
 		account          = strings.clone(ui.account_ref),
-		group            = strings.clone(chat.group_id),
 		title            = strings.clone(chat.title),
 		kind             = kind,
 		reading          = index != ui.selected || ui.timeline_loading || timeline_page == nil,
 		result_allocator = reload_allocator(),
 	}
-	if !ui.transcript.reading {transcript_snapshot(ui, ui.transcript, timeline_page)}
+	job := ui.transcript
+	if !job.reading {
+		transcript_snapshot(ui, job, timeline_page)
+		return
+	}
+	sources: []string
+	if chat.group_id == ui.notes_primary {sources = ui.notes_groups[:]}
+	if len(sources) == 0 {sources = []string{chat.group_id}}
+	job.groups = make([]string, len(sources))
+	for &group, i in job.groups {group = strings.clone(sources[i])}
 }
 
 @(private)
@@ -304,7 +311,7 @@ transcript_html :: proc(job: ^Transcript_Job, b: ^strings.Builder) {
 			if att.rejection != "" {
 				fmt.sbprintf(b, "<div class=\"att\">%s</div>\n", html_esc(att.rejection))
 			} else if strings.has_prefix(media_type_for(att.name), "image/") {
-				inline_image(job, att.reference, att.name, b)
+				inline_image(job, record, att, b)
 				sync.atomic_add(&job.completed, 1)
 				frame_wake()
 			} else {
@@ -328,19 +335,20 @@ transcript_html :: proc(job: ^Transcript_Job, b: ^strings.Builder) {
 // failed download degrades to a visible note.
 inline_image :: proc(
 	job: ^Transcript_Job,
-	reference: ^marmot.Media_Attachment_Reference,
-	name: string,
+	record: ^marmot.Timeline_Message_Record,
+	att: Transcript_Attachment,
 	b: ^strings.Builder,
 ) {
 	result: ^marmot.Media_Download_Result
-	ok := reference != nil
-	if ok {
-		account := strings.clone_to_cstring(job.account, context.temp_allocator)
-		group := strings.clone_to_cstring(job.group, context.temp_allocator)
-		ok = marmot.download_media(job.client, account, group, reference, &result) == .OK
-	}
-	if !ok {
-		fmt.sbprintf(b, "<div class=\"att\">%s (image unavailable)</div>\n", html_esc(name))
+	if att.reference == nil ||
+	   marmot.download_media(
+		   job.client,
+		   strings.clone_to_cstring(job.account, context.temp_allocator),
+		   record.group_id_hex,
+		   att.reference,
+		   &result,
+	   ) != .OK {
+		fmt.sbprintf(b, "<div class=\"att\">%s (image unavailable)</div>\n", html_esc(att.name))
 		return
 	}
 	defer marmot.media_download_result_free(result)
@@ -353,8 +361,8 @@ inline_image :: proc(
 	fmt.sbprintf(
 		b,
 		"<img alt=\"%s\" src=\"data:%s;base64,%s\">\n",
-		html_esc(name),
-		media_type_for(name),
+		html_esc(att.name),
+		media_type_for(att.name),
 		encoded,
 	)
 }

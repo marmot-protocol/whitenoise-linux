@@ -68,7 +68,7 @@ start_att_save :: proc(pick: Att_Pick) {
 // (call inside the tile's element block). Clicking it routes into
 // the same save flow as the file chips; the tile handlers check
 // att_hover so the click doesn't also trigger the tile's own action.
-att_dl_button :: proc(id_str: string, id: u32, msg_id: string, att: int, name: string) {
+att_dl_button :: proc(id_str: string, id: u32, msg_id: string, att: int, name, group: string) {
 	if !tap_size() && !hovered() {
 		return
 	}
@@ -89,6 +89,7 @@ att_dl_button :: proc(id_str: string, id: u32, msg_id: string, att: int, name: s
 	) {
 		if hovered() {
 			att_hover = {
+				group  = group,
 				msg_id = msg_id,
 				index  = att,
 				name   = name,
@@ -98,8 +99,7 @@ att_dl_button :: proc(id_str: string, id: u32, msg_id: string, att: int, name: s
 	}
 }
 
-// Click on an unsupported-file chip; runs after layout like the other
-// handlers. The chip can't reach ui, so the group lands here.
+// Attachment actions use the source group painted on the tile.
 handle_att_click :: proc(ui: ^Ui_State) {
 	if att_hover.msg_id == "" || !mouse_released() {
 		return
@@ -108,7 +108,8 @@ handle_att_click :: proc(ui: ^Ui_State) {
 		return
 	}
 	pick := att_hover
-	pick.group = ui.chats[ui.selected].group_id
+	pick.group = message_group(ui, pick.group)
+	if pick.group == "" {return}
 	start_att_save(pick)
 }
 
@@ -145,7 +146,7 @@ save_attachment :: proc(ui: ^Ui_State, client: ^marmot.Client, path: string) {
 @(private)
 page_media_ref :: proc(
 	page: ^marmot.Timeline_Page,
-	msg_id: string,
+	group, msg_id: string,
 	index: int,
 ) -> (
 	reference: ^marmot.Media_Attachment_Reference,
@@ -154,7 +155,8 @@ page_media_ref :: proc(
 	if page == nil {return}
 	for i in 0 ..< page.messages_len {
 		record := &page.messages[i]
-		if record.message_id_hex == nil || string(record.message_id_hex) != msg_id {
+		if string(record.message_id_hex) != msg_id ||
+		   (record.group_id_hex != nil && string(record.group_id_hex) != group) {
 			continue
 		}
 		if record.deleted || record.invalidation_status != nil {return nil, true}
@@ -173,10 +175,10 @@ group_file_ref :: proc(
 	job := group_files_job
 	if job == nil ||
 	   job.worker != nil ||
-	   string(job.account) != ui.account_ref ||
-	   string(job.group) != group {return nil}
+	   string(job.account) != ui.account_ref {return nil}
 	for file in job.files {
-		if string(file.record.message_id_hex) == msg_id &&
+		if string(file.group) == group &&
+		   string(file.record.message_id_hex) == msg_id &&
 		   file.index == index &&
 		   group_file_matches(ui, file) {
 			return media_reference(file.record, index)

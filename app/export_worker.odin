@@ -25,11 +25,12 @@ Transcript_Message :: struct {
 Transcript_Job :: struct {
 	worker:                ^thread.Thread,
 	client:                ^marmot.Client,
-	account, group, title: string,
+	account, title:        string,
+	groups:                []string,
 	kind:                  Transcript_Kind,
 	stale, presented:      bool,
 	reading:               bool,
-	page:                  ^marmot.Timeline_Page,
+	pages:                 [dynamic]^marmot.Timeline_Page,
 	messages:              []Transcript_Message,
 	images, completed:     int, // completed is atomic; images is fixed before start
 	bytes:                 []u8,
@@ -69,69 +70,80 @@ transcript_reference_strings :: proc(r: ^marmot.Media_Attachment_Reference) -> [
 
 @(private)
 transcript_snapshot :: proc(ui: ^Ui_State, job: ^Transcript_Job, page: ^marmot.Timeline_Page) {
-	records := make(map[string]^marmot.Timeline_Message_Record, allocator = context.temp_allocator)
+	Key :: struct {group, id: string}
+	records := make(map[Key]^marmot.Timeline_Message_Record, int(page.messages_len), context.temp_allocator)
 	for &record in page.messages[:page.messages_len] {
-		if record.message_id_hex != nil {records[string(record.message_id_hex)] = &record}
+		if record.message_id_hex != nil {
+			records[{string(record.group_id_hex), string(record.message_id_hex)}] = &record
+		}
 	}
 	job.messages = make([]Transcript_Message, len(ui.messages))
 	for msg, i in ui.messages {
-		out := &job.messages[i]
-		out^ = {
-			body    = strings.clone(msg.body),
-			sender  = strings.clone(msg.sender),
-			at_full = strings.clone(msg.at_full),
-			system  = msg.system,
-			mine    = msg.mine,
-			deleted = msg.deleted,
+		transcript_message(job, &job.messages[i], msg, records[{msg.group, msg.id}])
+	}
+}
+
+@(private)
+transcript_message :: proc(
+	job: ^Transcript_Job,
+	out: ^Transcript_Message,
+	msg: Msg_Ui,
+	record: ^marmot.Timeline_Message_Record,
+) {
+	out^ = {
+		body    = strings.clone(msg.body),
+		sender  = strings.clone(msg.sender),
+		at_full = strings.clone(msg.at_full),
+		system  = msg.system,
+		mine    = msg.mine,
+		deleted = msg.deleted,
+	}
+	if msg.system || msg.deleted {return}
+	if record != nil {
+		r := new(marmot.Timeline_Message_Record)
+		r^ = {
+			kind        = record.kind,
+			timeline_at = record.timeline_at,
+			received_at = record.received_at,
+			deleted     = record.deleted,
+			tags_len    = record.tags_len,
 		}
-		if msg.system || msg.deleted {continue}
-		record := records[msg.id]
-		if record != nil {
-			r := new(marmot.Timeline_Message_Record)
-			r^ = {
-				kind        = record.kind,
-				timeline_at = record.timeline_at,
-				received_at = record.received_at,
-				deleted     = record.deleted,
-				tags_len    = record.tags_len,
-			}
-			sources := transcript_record_strings(record)
-			for field, j in transcript_record_strings(r) {
-				if src := sources[j]^; src != nil {field^ = strings.clone_to_cstring(string(src))}
-			}
-			tags := make([]marmot.Message_Tag, record.tags_len)
-			for &tag, j in tags {
-				values := make([]cstring, record.tags[j].values_len)
-				for &value, k in values {value = strings.clone_to_cstring(string(record.tags[j].values[k]))}
-				tag = {raw_data(values), uint(len(values))}
-			}
-			r.tags = raw_data(tags)
-			out.record = r
+		sources := transcript_record_strings(record)
+		for field, j in transcript_record_strings(r) {
+			if src := sources[j]^; src != nil {field^ = strings.clone_to_cstring(string(src))}
 		}
-		out.attachments = make([]Transcript_Attachment, len(msg.attachments))
-		for slot, j in msg.attachments {
-			att := &out.attachments[j]
-			att.name = strings.clone(slot.name)
-			if slot.state == .Rejected {
-				// Locale can change during export. Translate on the UI thread.
-				att.rejection = strings.clone(tr(slot.rejection))
-			} else if strings.has_prefix(media_type_for(slot.name), "image/") {
-				job.images += 1
-				if reference := media_reference(record, j); reference != nil {
-					att.reference = new(marmot.Media_Attachment_Reference)
-					att.reference^ = reference^
-					for field in transcript_reference_strings(att.reference) {
-						if field^ != nil {field^ = strings.clone_to_cstring(string(field^))}
-					}
-					locators := make([]marmot.Media_Locator, reference.locators_len)
-					for &locator, k in locators {
-						locator = {
-							strings.clone_to_cstring(string(reference.locators[k].kind)),
-							strings.clone_to_cstring(string(reference.locators[k].value)),
-						}
-					}
-					att.reference.locators = raw_data(locators)
+		tags := make([]marmot.Message_Tag, record.tags_len)
+		for &tag, j in tags {
+			values := make([]cstring, record.tags[j].values_len)
+			for &value, k in values {value = strings.clone_to_cstring(string(record.tags[j].values[k]))}
+			tag = {raw_data(values), uint(len(values))}
+		}
+		r.tags = raw_data(tags)
+		out.record = r
+	}
+	out.attachments = make([]Transcript_Attachment, len(msg.attachments))
+	for slot, j in msg.attachments {
+		att := &out.attachments[j]
+		att.name = strings.clone(slot.name)
+		if slot.state == .Rejected {
+			// Locale can change during export. Translate on the UI thread.
+			att.rejection = strings.clone(tr(slot.rejection))
+		} else if strings.has_prefix(media_type_for(slot.name), "image/") {
+			job.images += 1
+			if reference := media_reference(record, j); reference != nil {
+				att.reference = new(marmot.Media_Attachment_Reference)
+				att.reference^ = reference^
+				for field in transcript_reference_strings(att.reference) {
+					if field^ != nil {field^ = strings.clone_to_cstring(string(field^))}
 				}
+				locators := make([]marmot.Media_Locator, reference.locators_len)
+				for &locator, k in locators {
+					locator = {
+						strings.clone_to_cstring(string(reference.locators[k].kind)),
+						strings.clone_to_cstring(string(reference.locators[k].value)),
+					}
+				}
+				att.reference.locators = raw_data(locators)
 			}
 		}
 	}
@@ -143,67 +155,86 @@ transcript_read :: proc(t: ^thread.Thread) {
 	defer free_all(context.temp_allocator)
 	defer frame_wake()
 	job := (^Transcript_Job)(t.data)
-	query := marmot.Timeline_Message_Query {
-		group_id_hex = strings.clone_to_cstring(job.group, context.temp_allocator),
-		has_limit    = true,
-		limit        = TL_PAGE,
+	account := strings.clone_to_cstring(job.account, context.temp_allocator)
+	for group in job.groups {
+		query := marmot.Timeline_Message_Query {
+			group_id_hex = strings.clone_to_cstring(group, context.temp_allocator),
+			has_limit    = true,
+			limit        = TL_PAGE,
+		}
+		page: ^marmot.Timeline_Page
+		if marmot.timeline_messages(job.client, account, &query, &page) != .OK || page == nil {
+			return
+		}
+		append(&job.pages, page)
 	}
-	marmot.timeline_messages(
-		job.client,
-		strings.clone_to_cstring(job.account, context.temp_allocator),
-		&query,
-		&job.page,
-	)
 }
 
 // A row export projects just transcript data, without touching the live timeline,
 // selection, media views, or conversation navigation.
 @(private)
-export_page_snapshot :: proc(ui: ^Ui_State, job: ^Transcript_Job) {
-	rows := make([dynamic]Msg_Ui, context.temp_allocator)
-	page := job.page
-	for &record in page.messages[:page.messages_len] {
-		id := string(record.message_id_hex)
-		plaintext := string(record.plaintext)
-		class := timeline_record_class(&record, plaintext)
-		if class == .Modifier ||
-		   class == .Hidden ||
-		   class == .Webxdc ||
-		   ui.hidden[id] ||
-		   ui.blocked[string(record.sender)] {continue}
-		// MDK has already applied an accepted edit to plaintext.
+export_pages_snapshot :: proc(ui: ^Ui_State, job: ^Transcript_Job, pages: []^marmot.Timeline_Page) {
+	Row :: struct {
+		record: ^marmot.Timeline_Message_Record,
+		class:  Record_Class,
+	}
+	rows := make([dynamic]Row, context.temp_allocator)
+	for page in pages {
+		for &record in page.messages[:page.messages_len] {
+			class := timeline_record_class(&record, string(record.plaintext))
+			if class == .Modifier ||
+			   class == .Hidden ||
+			   class == .Webxdc ||
+			   message_hidden(ui.hidden, string(record.group_id_hex), string(record.message_id_hex)) ||
+			   ui.blocked[string(record.sender)] {continue}
+			append(&rows, Row{&record, class})
+		}
+	}
+	less :: proc(a, b: Row) -> bool {return a.record.timeline_at < b.record.timeline_at}
+	if len(pages) > 1 {
+		slice.stable_sort_by(rows[:], less)
+	} else {
+		slice.sort_by(rows[:], less)
+	}
+	job.messages = make([]Transcript_Message, len(rows))
+	for row, i in rows {
+		record := row.record
 		msg := Msg_Ui {
-			id      = id,
 			sender  = dm_title(job.client, string(record.sender)),
-			body    = plaintext,
+			body    = string(record.plaintext),
 			at_full = format_full(record.timeline_at),
-			sort_at = record.timeline_at,
 			mine    = message_is_mine(record.direction, record.sender, job.account),
 			deleted = record.deleted,
 		}
 		if record.deleted {
 			msg.body = ""
-			append(&rows, msg)
-			continue
+		} else {
+			if row.class == .System && record.group_system != nil {
+				msg.system = true
+				msg.body = system_text(job.client, record.group_system)
+			}
+			if record.poll != nil {msg.body = string(record.poll.question)}
+			for outcome in record.media[:record.media_len] {
+				slot: Att_Slot
+				if outcome.tag == .REJECTED {
+					slot.state = .Rejected
+					slot.rejection = media_rejection_text(outcome.body.rejected.rejection.kind)
+				} else {
+					slot.name = string(outcome.body.accepted.reference.file_name)
+				}
+				append(&msg.attachments, slot)
+			}
 		}
-		if class == .System &&
-		   record.group_system !=
-			   nil {msg.system = true; msg.body = system_text(job.client, record.group_system)}
-		if record.poll != nil {msg.body = string(record.poll.question)}
-		for outcome in record.media[:record.media_len] {
-			slot: Att_Slot
-			if outcome.tag ==
-			   .REJECTED {slot.state = .Rejected; slot.rejection = media_rejection_text(outcome.body.rejected.rejection.kind)} else {slot.name = string(outcome.body.accepted.reference.file_name)}
-			append(&msg.attachments, slot)
-		}
-		append(&rows, msg)
+		transcript_message(job, &job.messages[i], msg, record)
+		delete(msg.at_full); delete(msg.attachments)
 	}
-	slice.sort_by(rows[:], proc(a, b: Msg_Ui) -> bool {return a.sort_at < b.sort_at})
-	snapshot := Ui_State {
-		messages = rows,
-	}
-	transcript_snapshot(&snapshot, job, page)
-	for msg in rows {delete(msg.at_full); delete(msg.attachments)}
+}
+
+@(private)
+transcript_pages_free :: proc(job: ^Transcript_Job) {
+	for page in job.pages {marmot.timeline_page_free(page)}
+	delete(job.pages)
+	job.pages = nil
 }
 
 @(private)
@@ -211,7 +242,7 @@ export_stop :: proc(ui: ^Ui_State) {
 	job := ui.transcript
 	if job == nil {return}
 	if job.worker != nil {thread.join(job.worker); thread.destroy(job.worker)}
-	if job.page != nil {marmot.timeline_page_free(job.page)}
+	transcript_pages_free(job)
 	for msg in job.messages {
 		delete(msg.body); delete(msg.sender); delete(msg.at_full)
 		if r := msg.record; r != nil {
@@ -233,7 +264,8 @@ export_stop :: proc(ui: ^Ui_State) {
 		delete(msg.attachments)
 	}
 	delete(job.messages); delete(job.bytes)
-	delete(job.account); delete(job.group); delete(job.title)
+	for group in job.groups {delete(group)}
+	delete(job.groups); delete(job.account); delete(job.title)
 	free(job); ui.transcript = nil
 }
 

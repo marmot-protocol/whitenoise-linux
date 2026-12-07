@@ -43,7 +43,7 @@ thread_send_uses_native_placement :: proc(t: ^testing.T) {
 		delete(ui.chats); delete(ui.thread_stack); delete(ui.messages); delete(ui.compose)
 		staged_files_free(ui.staged); delete(ui.toast)
 	}
-	thread_push(&ui, "parent")
+	thread_push(&ui, "parent", "chat")
 	testing.expect_value(t, thread_placement_state(&ui), Thread_Placement.Checking)
 	testing.expect_value(t, string(job.thread_request.parent), "parent")
 
@@ -105,17 +105,18 @@ thread_placement_ignores_stale_routes :: proc(t: ^testing.T) {
 	append(&ui.chats, Chat_Row_Ui{group_id = "chat"})
 	defer {
 		thread_clear(&ui)
-		delete(ui.thread_stack); delete(ui.chats); delete(ui.jump_id); delete(ui.gs_flash_id)
+		delete(ui.thread_stack); delete(ui.chats); jump_clear(&ui)
+		delete(ui.gs_flash_id); delete(ui.gs_flash_group)
 	}
-	thread_push(&ui, "parent")
+	thread_push(&ui, "parent", "chat")
 	parent_revision := job.thread_request.revision
-	thread_push(&ui, "nested")
+	thread_push(&ui, "nested", "chat")
 	job.thread_result = {parent_revision, .Ready}
 	timeline_drain(&ui, nil)
 	testing.expect_value(t, thread_placement_state(&ui), Thread_Placement.Checking)
 
 	nested_revision := job.thread_request.revision
-	ui.replying = "nested reply"
+	ui.replying = strings.clone("nested reply")
 	thread_back(&ui)
 	testing.expect_value(t, ui.replying, "")
 	job.thread_result = {nested_revision, .Ready}
@@ -188,7 +189,7 @@ poll_keeps_reselected_reply :: proc(t: ^testing.T) {
 		ui := Ui_State {
 			poll_open      = true,
 			poll_ticket    = 1,
-			replying       = "original message",
+			replying       = strings.clone("original message"),
 			reply_revision = selection,
 		}
 		// The same message is still selected, either from before the send
@@ -197,6 +198,7 @@ poll_keeps_reselected_reply :: proc(t: ^testing.T) {
 		drain_ops(&ui, nil)
 		testing.expect(t, !ui.poll_open, "a successful send closes the poll")
 		testing.expect_value(t, ui.replying, selection == 1 ? "" : "original message")
+		clear_reply(&ui)
 	}
 }
 
@@ -265,9 +267,10 @@ thread_offline_retry_preflights_destination :: proc(t: ^testing.T) {
 		account = account_c,
 		group   = group,
 	}
-	testing.expect_value(t, timeline_check_thread(&job, parent), Thread_Placement.Unavailable)
-	job.group = "not-a-group-id"
-	testing.expect_value(t, timeline_check_thread(&job, parent), Thread_Placement.Error)
+	request := Timeline_Thread_Request{group = group, parent = parent}
+	testing.expect_value(t, timeline_check_thread(&job, request), Thread_Placement.Unavailable)
+	request.group = "not-a-group-id"
+	testing.expect_value(t, timeline_check_thread(&job, request), Thread_Placement.Error)
 
 	ui := Ui_State {
 		account_ref = account,

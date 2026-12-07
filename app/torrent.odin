@@ -526,7 +526,7 @@ tor_fit :: proc(text: string, width: f32, font, size: u16) -> string {
 //   │ Pieces      16.0 KiB × 1                   │
 //   │ [        magnet  Copy magnet link        ] │
 //   └───────────────────────────────────────────┘
-tor_tile :: proc(view: ^Tor_View, id: u32, msg_id: string, att: int, file_name: string) {
+tor_tile :: proc(view: ^Tor_View, id: u32, msg_id: string, att: int, file_name, group: string) {
 	w := att_w(TOR_TILE_W)
 	PAD :: 10
 	BADGE :: 36
@@ -541,7 +541,7 @@ tor_tile :: proc(view: ^Tor_View, id: u32, msg_id: string, att: int, file_name: 
 		radius = rr(10),
 	},
 	) {
-		att_dl_button("DlTor", id, msg_id, att, file_name)
+		att_dl_button("DlTor", id, msg_id, att, file_name, group)
 
 		if nendo.box(nendo.id_local("MsgTorHead"))(
 		{

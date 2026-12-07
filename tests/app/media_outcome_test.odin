@@ -193,9 +193,10 @@ media_slots_mixed :: proc(t: ^testing.T) {
 	testing.expect(t, player_seen && player == &audio)
 
 	ui: Ui_State
-	defer {for msg in ui.messages {message_free(msg)}; delete(ui.messages)}
-	append(&ui.messages, Msg_Ui{id = strings.clone("mixed"), sender = strings.clone("Alice")})
-	append(&ui.messages, Msg_Ui{id = strings.clone("other"), sender = strings.clone("Bob")})
+	append(&ui.chats, Chat_Row_Ui{group_id = "group"})
+	defer {for msg in ui.messages {message_free(msg)}; delete(ui.messages); delete(ui.chats)}
+	append(&ui.messages, Msg_Ui{id = strings.clone("mixed"), group = strings.clone("group"), sender = strings.clone("Alice")})
+	append(&ui.messages, Msg_Ui{id = strings.clone("other"), group = strings.clone("group"), sender = strings.clone("Bob")})
 	msg, other := &ui.messages[0], &ui.messages[1]
 	msg.reply_text = strings.clone("Original message")
 	msg.sticker.sha = strings.clone("stk")
@@ -336,7 +337,7 @@ media_slots_mixed :: proc(t: ^testing.T) {
 	testing.expect_value(t, img_retry_hover, "img-b")
 
 	// The lightbox keeps the failed image in place between its siblings.
-	preview_show_slides(&ui, "mixed", 4)
+	preview_show_slides(&ui, "mixed", 4, "group")
 	defer preview_close()
 	testing.expect(t, len(preview.slides) >= 3)
 	if len(preview.slides) >= 3 {

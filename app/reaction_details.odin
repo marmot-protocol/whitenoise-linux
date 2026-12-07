@@ -41,6 +41,7 @@ reaction_peek_pointed: bool
 @(private)
 reaction_peek_hover: struct {
 	message: string,
+	group:   string,
 	sender:  string,
 	set:     string, // the set's "30030:<author>:<d>" coordinate
 	add:     string, // with set: the shortcode to import from it
@@ -110,6 +111,7 @@ reaction_peek :: proc(
 	message: string,
 	chip: Reaction_Ui,
 	pointed: bool,
+	group := "",
 ) {
 	anchor := nendo.element(id)
 	if !anchor.found {return}
@@ -221,7 +223,7 @@ reaction_peek :: proc(
 						radius = rr(6),
 					},
 					) {
-						if pointed && hovered() {reaction_peek_hover = {message = message}}
+						if pointed && hovered() {reaction_peek_hover = {message = message, group = group}}
 						nendo.text(
 							fmt.tprintf(tr("+%d more"), more),
 							{font = FONT_BODY, size = 12, color = TEXT_DIM, wrap = .None},
@@ -347,7 +349,7 @@ handle_reaction_peek_click :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			profile_info(client, hit.sender).pic_url,
 		)
 	case:
-		reaction_modal_open(ui, hit.message, {})
+		reaction_modal_open(ui, hit.message, {}, hit.group)
 	}
 }
 
@@ -379,7 +381,7 @@ has_reaction_senders :: proc(reactions: []Reaction_Ui) -> bool {
 timeline_message_pointer :: proc(ui: ^Ui_State, messages: []Msg_Ui) -> u32 {
 	for msg in messages {
 		if message_menu_allowed(ui, msg) {
-			id := message_more_id(msg.id)
+			id := message_more_id(msg.id, msg.group)
 			// Only the full-size button is shown on touch rows. The smaller
 			// desktop overlay must leave swipes and long presses alone.
 			if nendo.pointer_over(id) &&
@@ -391,7 +393,7 @@ timeline_message_pointer :: proc(ui: ^Ui_State, messages: []Msg_Ui) -> u32 {
 }
 
 @(private)
-reaction_modal_open :: proc(ui: ^Ui_State, message: string, return_to: Timeline_Control) {
+reaction_modal_open :: proc(ui: ^Ui_State, message: string, return_to: Timeline_Control, group := "") {
 	fan_cancel()
 	if ui.mention_active {
 		ui.mention_dismissed = ui.mention_at_b
@@ -407,7 +409,7 @@ reaction_modal_open :: proc(ui: ^Ui_State, message: string, return_to: Timeline_
 		delete_key(&opens, nendo.id(name).id)
 	}
 	scroll_residual = {}
-	ui.reaction_details_id = message
+	ui.reaction_details_id, ui.reaction_details_group = message, group
 	ui.reaction_return = return_to
 	ui.timeline_focus = {}
 	kb_focus = "ReactionDetailsClose"
@@ -415,11 +417,10 @@ reaction_modal_open :: proc(ui: ^Ui_State, message: string, return_to: Timeline_
 
 @(private = "file")
 pending_retry_at :: proc(ui: ^Ui_State) -> ^Pending_Send {
-	group, thread_id := ui.chats[ui.selected].group_id, thread_cur(ui)
 	for &p in ui.pending {
 		if p.failed &&
-		   p.thread == thread_id &&
-		   pending_in_workspace(ui, p, group) &&
+		   thread_contains(ui, p.thread, p.group_id) &&
+		   pending_in_timeline(ui, p) &&
 		   nendo.pointer_over(pending_retry_id(p.ticket)) &&
 		   pending_send_allowed(ui, p) {
 			return &p
@@ -482,8 +483,8 @@ timeline_pointer :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
 				return true
 			}
 			for msg in ui.messages {
-				if message_menu_allowed(ui, msg) && message_more_id(msg.id).id == press_id {
-					open_msg_menu(ui, msg.id, .Button)
+				if message_menu_allowed(ui, msg) && message_more_id(msg.id, msg.group).id == press_id {
+					open_msg_menu(ui, msg.id, .Button, msg.group)
 					break
 				}
 			}
@@ -583,7 +584,6 @@ timeline_keys :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
 	first, next, visible_message: Timeline_Control
 	found_focus, focus_is_retry, first_is_retry, next_is_retry := false, false, false, false
 	// Retry follows the visible message controls and remains tabbable offscreen.
-	group, thread_id := ui.chats[ui.selected].group_id, thread_cur(ui)
 	count := len(ui.messages) + len(ui.pending)
 	for i in 0 ..< count {
 		index := step < 0 ? count - i - 1 : i
@@ -597,14 +597,14 @@ timeline_keys :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
 		if is_retry {
 			retry = &ui.pending[index - len(ui.messages)]
 			if !retry.failed ||
-			   retry.thread != thread_id ||
-			   !pending_in_workspace(ui, retry^, group) ||
+			   !thread_contains(ui, retry.thread, retry.group_id) ||
+			   !pending_in_timeline(ui, retry^) ||
 			   !pending_send_allowed(ui, retry^) {continue}
 		} else {
 			msg = &ui.messages[index]
 			slots += len(msg.reactions)
 			if slots > 1 {
-				seed = nendo.id(msg.id).id
+				seed = message_seed(msg.id, msg.group)
 				strip = nendo.id("MsgReactions", seed)
 				clip = reaction_clip(view, strip)
 			}
@@ -621,7 +621,7 @@ timeline_keys :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
 				   button.rect.x + button.rect.width > view.x + view.width + 0.5 {continue}
 			} else if slot == 0 {
 				if !message_menu_allowed(ui, msg^) {continue}
-				id = message_more_id(msg.id)
+				id = message_more_id(msg.id, msg.group)
 				if !timeline_button_visible(id, view) {continue}
 			} else {
 				chip := &msg.reactions[slot - 1]
@@ -645,9 +645,9 @@ timeline_keys :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
 						ui.timeline_retry_back = {}
 						retry_pending(ui, client, retry)
 					} else if slot == 0 || menu_key {
-						if message_menu_allowed(ui, msg^) {open_msg_menu(ui, msg.id, .Keyboard)}
+						if message_menu_allowed(ui, msg^) {open_msg_menu(ui, msg.id, .Keyboard, msg.group)}
 					} else {
-						reaction_modal_open(ui, msg.id, focus)
+						reaction_modal_open(ui, msg.id, focus, msg.group)
 					}
 					return true
 				}
@@ -695,7 +695,7 @@ REACTION_LINE_H :: f32(24)
 reaction_details_modal :: proc(ui: ^Ui_State) {
 	chips: []Reaction_Ui
 	for msg in ui.messages {
-		if msg.id != ui.reaction_details_id {continue}
+		if msg.id != ui.reaction_details_id || msg.group != ui.reaction_details_group {continue}
 		chips = msg.reactions[:]
 		break
 	}
@@ -806,7 +806,7 @@ reaction_modal_close :: proc(ui: ^Ui_State) {
 	if scroll := nendo.scroll(nendo.id("ReactionDetailsList"));
 	   scroll.found {scroll.position^ = {}}
 	scroll_residual = {}
-	ui.reaction_details_id = ""
+	ui.reaction_details_id, ui.reaction_details_group = "", ""
 	if ui.reaction_return.id.id != 0 {restore_timeline_focus(ui, ui.reaction_return)}
 	ui.reaction_return = {}
 	if kb_focus == "ReactionDetailsClose" {kb_focus = ""}

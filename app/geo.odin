@@ -1259,7 +1259,7 @@ handle_geo_picker :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			ui.location_pin.lon,
 		)
 		queue_send(ui, client, body)
-		ui.replying = ""
+		clear_reply(ui)
 		fx_send_armed(ui)
 		play_sound(.Send)
 		geo_picker_close(ui)

@@ -371,7 +371,7 @@ mobile_chat_layout_boundaries :: proc(t: ^testing.T) {
 		delete(ui.thread_stack)
 		delete(ui.toast)
 	}
-	thread_push(&ui, "mobile-message")
+	thread_push(&ui, "mobile-message", "mobile-chat")
 	ed_set(&ui, &ui.compose, "/pol")
 	build_layout(&ui, 0)
 	testing.expect(t, nendo.element(nendo.id("ThreadPlacementBusy")).found)

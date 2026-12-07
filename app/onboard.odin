@@ -107,14 +107,10 @@ onboard_steps :: proc(active: Onboard_Stage) {
 	}
 }
 
-// Notes is created automatically, and search destinations are not joined chats.
 @(private)
 onboard_pending :: proc(ui: ^Ui_State) -> bool {
 	for chat in ui.chats {
-		if chat.search_only || chat.title == NOTES_TITLE {
-			continue
-		}
-		if len(ui.prefs.notes_group) > 0 && chat.group_id == ui.prefs.notes_group {
+		if chat.search_only || chat.group_id == ui.notes_primary {
 			continue
 		}
 		return false

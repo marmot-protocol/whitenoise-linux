@@ -124,6 +124,7 @@ Stt_State :: struct {
 	status, model, percent:                 u8,
 	account, group, thread, editing, draft: string,
 	message:                                string,
+	message_group, thread_group, editing_group: string,
 	attachment:                             int,
 	received:                               int,
 	selected_model:                         int,
@@ -139,6 +140,7 @@ Stt_Action :: enum {
 @(private)
 stt_hover: struct {
 	message:    string,
+	group:      string,
 	attachment: int,
 	view:       ^Video_View,
 	action:     Stt_Action,
@@ -202,6 +204,7 @@ stt_stop :: proc(ui: ^Ui_State) {
 	delete(ui.stt.editing)
 	delete(ui.stt.draft)
 	delete(ui.stt.message)
+	delete(ui.stt.message_group); delete(ui.stt.thread_group); delete(ui.stt.editing_group)
 	ui.stt = {
 		ready = ui.stt.ready,
 	}
@@ -223,6 +226,7 @@ stt_start :: proc(
 	message: string = "",
 	attachment: int = 0,
 	purpose: Stt_Purpose = .Transcribe,
+	source_group := "",
 ) {
 	if !ui.prefs.stt_enabled ||
 	   ui.stt.file != nil ||
@@ -234,9 +238,10 @@ stt_start :: proc(
 	view: ^Video_View
 	if message != "" {
 		for msg in ui.messages {
-			if msg.id != message {continue}
+			if msg.id != message || msg.group != source_group {continue}
 			view = msg_audio(msg, attachment)
 			if view != nil {audio = view.data}
+			break
 		}
 		if len(audio) == 0 || len(audio) > 100 * 1024 * 1024 {
 			toast(ui, tr("Couldn't transcribe this audio. Choose an audio file under 100 MB."))
@@ -305,9 +310,12 @@ stt_start :: proc(
 		account        = strings.clone(ui.account_ref),
 		group          = purpose == .Download ? "" : strings.clone(ui.chats[ui.selected].group_id),
 		thread         = strings.clone(thread_cur(ui)),
+		thread_group   = strings.clone(thread_source(ui)),
 		editing        = strings.clone(ui.editing),
+		editing_group  = strings.clone(ui.editing_group),
 		draft          = strings.clone(string(ui.compose[:])),
 		message        = strings.clone(message),
+		message_group  = strings.clone(source_group),
 		attachment     = attachment,
 	}
 }
@@ -365,8 +373,10 @@ stt_tick :: proc(ui: ^Ui_State) {
 					   ui.selected >= len(ui.chats) ||
 					   ui.stt.group != ui.chats[ui.selected].group_id ||
 					   ui.stt.thread != thread_cur(ui) ||
+					   ui.stt.thread_group != thread_source(ui) ||
 					   (ui.stt.message == "" &&
 							   (ui.stt.editing != ui.editing ||
+									   ui.stt.editing_group != ui.editing_group ||
 									   ui.stt.draft != string(ui.compose[:]))))) {
 		stt_stop(ui)
 		return
@@ -439,7 +449,7 @@ stt_tick :: proc(ui: ^Ui_State) {
 	ui.stt.received = length
 	if ui.stt.message != "" {
 		for msg in ui.messages {
-			if msg.id != ui.stt.message {continue}
+			if msg.id != ui.stt.message || msg.group != ui.stt.message_group {continue}
 			view := msg_audio(msg, ui.stt.attachment)
 			if view == nil {continue}
 			delete(view.transcript)

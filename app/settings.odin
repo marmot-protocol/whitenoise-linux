@@ -36,7 +36,8 @@ Prefs :: struct {
 	settings_category:     Settings_Section,
 	chat_folder:           string,
 	window_w, window_h:    i32, // window points, not renderer pixels
-	notes_group:           string, // group id of the solo "Notes to self" chat
+	notes_group:           string, // migrate the old device-local ID when found
+	notes_known:           map[string]bool, // account:group IDs found even after rename
 	locale:                string, // en/it/de/ja/ko/fi; catalogs applied via i18n.odin
 	hour12:                bool,
 	date_format:           int, // index into DATE_FORMATS
@@ -236,6 +237,9 @@ Settings_Load :: enum {
 load_settings :: proc(ui: ^Ui_State, mode: Settings_Load = .Session) {
 	sign_in_reviews_free(ui.prefs.sign_ins_recognized)
 	retention_defaults_free(ui.prefs.default_retention)
+	delete(ui.prefs.notes_group)
+	for id in ui.prefs.notes_known {delete(id)}
+	delete(ui.prefs.notes_known)
 	ui.prefs = default_prefs()
 	legacy_filter: int
 	migrate_folders := false
@@ -301,6 +305,11 @@ load_settings :: proc(ui: ^Ui_State, mode: Settings_Load = .Session) {
 	settings.prefs = wire.prefs_wire
 	defer sign_in_reviews_free(settings.prefs.sign_ins_recognized)
 	defer retention_defaults_free(settings.prefs.default_retention)
+	defer {
+		delete(settings.prefs.notes_group)
+		for id in settings.prefs.notes_known {delete(id)}
+		delete(settings.prefs.notes_known)
+	}
 	if decode != nil {
 		settings_discard_private(settings.nicknames, settings.drafts, settings.blocked)
 		if err, unsupported := decode.(json.Unsupported_Type_Error); unsupported {
@@ -356,6 +365,8 @@ load_settings :: proc(ui: ^Ui_State, mode: Settings_Load = .Session) {
 		settings_read_folder_rules(ui, data)
 		settings.prefs.sign_ins_recognized = nil
 		settings.prefs.default_retention = nil
+		settings.prefs.notes_group = ""
+		settings.prefs.notes_known = nil
 		if ui.prefs.settings_category == .Home {
 			ui.prefs.settings_category = migrate_legacy_settings_category(data, ui.prefs.dev_mode)
 		}

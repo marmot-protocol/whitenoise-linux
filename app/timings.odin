@@ -203,9 +203,8 @@ timings_presented :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if !view.found {
 		return
 	}
-	cur := thread_cur(ui)
 	for &msg, i in ui.messages {
-		if msg.visible_since == {} || msg.thread_of != cur {
+		if msg.visible_since == {} || !thread_contains(ui, msg.thread_of, msg.group) {
 			continue
 		}
 		row := nendo.element(nendo.id("MsgRow", u32(i)))
@@ -216,8 +215,8 @@ timings_presented :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 	for &p, i in ui.pending {
 		if p.visible_since == {} ||
-		   !pending_in_workspace(ui, p, ui.chats[ui.selected].group_id) ||
-		   p.thread != cur {
+		   !pending_in_timeline(ui, p) ||
+		   !thread_contains(ui, p.thread, p.group_id) {
 			continue
 		}
 		row := nendo.element(nendo.id("PendingRow", u32(i)))

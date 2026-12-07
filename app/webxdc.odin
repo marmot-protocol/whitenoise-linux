@@ -107,6 +107,7 @@ xdc_view_make :: proc(data: []u8, file_name: string, phase: Media_Phase = .Prese
 Xdc_Hover :: struct {
 	view:   ^Xdc_View,
 	msg_id: string,
+	group:  string,
 }
 xdc_hover: Xdc_Hover
 
@@ -117,10 +118,12 @@ handle_xdc_click :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if !WEBXDC_SUPPORTED || !mouse_released() || xdc_hover.view == nil || ui.selected < 0 {
 		return
 	}
-	xdc_launch(ui, client, xdc_hover.view, xdc_hover.msg_id, ui.chats[ui.selected].group_id)
+	if group := message_group(ui, xdc_hover.group); group != "" {
+		xdc_launch(ui, client, xdc_hover.view, xdc_hover.msg_id, group)
+	}
 }
 
-xdc_tile :: proc(view: ^Xdc_View, id: u32, msg_id: string, att: int, file_name: string) {
+xdc_tile :: proc(view: ^Xdc_View, id: u32, msg_id: string, att: int, file_name, group: string) {
 	if nendo.box(nendo.id("MsgXdc", id))(
 	{
 		width = nendo.fixed(min(320, att_w())),
@@ -131,7 +134,7 @@ xdc_tile :: proc(view: ^Xdc_View, id: u32, msg_id: string, att: int, file_name: 
 		radius = rr(8),
 	},
 	) {
-		att_dl_button("DlXdc", id, msg_id, att, file_name)
+		att_dl_button("DlXdc", id, msg_id, att, file_name, group)
 		if view.has_icon {
 			if nendo.box(nendo.id("MsgXdcIcon", id))(
 			{
@@ -161,7 +164,7 @@ xdc_tile :: proc(view: ^Xdc_View, id: u32, msg_id: string, att: int, file_name: 
 		   },
 		   ) {
 			if hovered() {
-				xdc_hover = {view, msg_id}
+				xdc_hover = {view, msg_id, group}
 			}
 			nendo.text(tr("Open"), {font = FONT_TITLE, size = 12, color = TEXT})
 		}

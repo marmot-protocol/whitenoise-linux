@@ -194,6 +194,7 @@ Emit_Mode :: enum {
 // off, "" for the composer.
 Emitter :: struct {
 	anchor: string,
+	group:  string,
 	tex:    ^rl.Texture2D,
 	start:  f64,
 	count:  int,
@@ -214,6 +215,7 @@ emit :: proc(
 	rise, spread: f32,
 	secs: f64 = BURST_SECS,
 	mode: Emit_Mode = .Tile,
+	group := "",
 ) {
 	if !motion_on() {
 		return
@@ -224,19 +226,19 @@ emit :: proc(
 			slot = i
 		}
 	}
-	delete(emitters[slot].anchor)
-	emitters[slot] = {strings.clone(anchor), tex, rl.GetTime(), count, rise, spread, secs, mode}
+	delete(emitters[slot].anchor); delete(emitters[slot].group)
+	emitters[slot] = {strings.clone(anchor), strings.clone(group), tex, rl.GetTime(), count, rise, spread, secs, mode}
 }
 
 // Message ids whose effect has already played, so a timeline reload
 // doesn't replay every effect in the page.
-burst_seen: map[string]bool
+burst_seen: map[[2]string]bool
 
-burst_play :: proc(msg_id: string, effect: int) {
+burst_play :: proc(msg_id: string, effect: int, group := "") {
 	if effect == 0 {
 		return
 	}
-	emit(msg_id, emoji_tex(effect_emoji(effect)), BURST_PARTICLES, 190, 320)
+	emit(msg_id, emoji_tex(effect_emoji(effect)), BURST_PARTICLES, 190, 320, group = group)
 }
 
 // The send whoosh: a short accent streak rising off the composer, so a
@@ -258,9 +260,9 @@ dissolve :: proc(msg_id: string) {
 }
 
 // A reaction the user just added, popping off the message it lands on.
-react_burst :: proc(msg_id: string, emoji: string) {
+react_burst :: proc(msg_id, emoji, group: string) {
 	if tex := emoji_tex(emoji); tex != nil {
-		emit(msg_id, tex, 8, 70, 90, 0.8)
+		emit(msg_id, tex, 8, 70, 90, 0.8, group = group)
 	}
 }
 
@@ -272,28 +274,28 @@ burst_local_at: f64 = -100
 BURST_ECHO_SECS :: 20.0
 
 // Play an effect the first time its message is seen.
-burst_arrive :: proc(msg_id: string, effect: int, mine: bool) {
-	if effect == 0 || len(msg_id) == 0 || burst_seen[msg_id] {
+burst_arrive :: proc(msg_id: string, effect: int, mine: bool, group: string) {
+	if effect == 0 || len(msg_id) == 0 || burst_seen[{group, msg_id}] {
 		return
 	}
-	burst_seen[strings.clone(msg_id)] = true
+	burst_seen[{strings.clone(group), strings.clone(msg_id)}] = true
 	// Your own send already burst when you hit Enter; the record
 	// arriving with the tag is the same event coming home.
 	if mine && rl.GetTime() - burst_local_at < BURST_ECHO_SECS {
 		return
 	}
-	burst_play(msg_id, effect)
+	burst_play(msg_id, effect, group)
 }
 
 // Particles float up and out from the message row, fading as they go.
 // They are floating elements offset per particle: nendo has no free
 // positioning, and a floating child takes an arbitrary offset.
-burst_layer :: proc(index: u32, msg_id: string) {
+burst_layer :: proc(index: u32, msg_id, group: string) {
 	if len(msg_id) == 0 {
 		return
 	}
 	for slot in 0 ..< EMITTERS_MAX {
-		if emitters[slot].anchor == msg_id {
+		if emitters[slot].anchor == msg_id && emitters[slot].group == group {
 			burst_particles(index, slot)
 		}
 	}

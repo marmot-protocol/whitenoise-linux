@@ -281,6 +281,7 @@ performance_layout :: proc(t: ^testing.T) {
 			&ui.messages,
 			Msg_Ui {
 				id = fmt.aprintf("message-%d", i),
+				group = strings.clone("test"),
 				day = fmt.aprintf("Day %d", i / 125),
 				sender = i == 999 ? strings.repeat("Long display name ", 12) : strings.clone("Alice"),
 				sender_id = i == 248 || i == 249 ? strings.clone("blocked-fixture") : "",
@@ -300,7 +301,7 @@ performance_layout :: proc(t: ^testing.T) {
 		delete(ui.accounts)
 		delete(ui.blocked); delete(ui.blocked_open); delete(ui.pending)
 		thread_clear(&ui); delete(ui.thread_stack)
-		delete(ui.jump_id); delete(ui.gs_flash_id); delete(ui.toast)
+		jump_clear(&ui); delete(ui.gs_flash_id); delete(ui.gs_flash_group); delete(ui.toast)
 		wrap_clear()
 		g_ui, g_prefs = nil, nil
 	}
@@ -334,7 +335,7 @@ performance_layout :: proc(t: ^testing.T) {
 	testing.expect(t, !nendo.element(nendo.id("MsgRow", 125)).found)
 	testing.expect(t, !nendo.element(nendo.id("DayMarker", 125)).found)
 	testing.expect(t, !nendo.element(nendo.id("UnreadMarker")).found)
-	import_marker := nendo.id("HistoryImportDivider", nendo.id("message-125").id)
+	import_marker := nendo.id("HistoryImportDivider", nendo.id("test:message-125").id)
 	testing.expect(t, !nendo.element(import_marker).found)
 	slice.sort(full[:]); slice.sort(windowed[:])
 	fmt.printf(
@@ -360,7 +361,7 @@ performance_layout :: proc(t: ^testing.T) {
 	data.position.y = -max(data.content.height - data.viewport.height, 0)
 	build_layout(&ui, 0)
 	// A reply can jump to a loaded parent even if neither it nor its markers are mounted.
-	reply_jump_hover, forced_release = "message-125", true
+	reply_jump_hover, reply_jump_group, forced_release = "message-125", "test", true
 	handle_reply_jump(&ui)
 	forced_release = false
 	if !testing.expect_value(t, ui.jump_id, "message-125") {return}
@@ -385,13 +386,14 @@ performance_layout :: proc(t: ^testing.T) {
 	blocked := nendo.id("BlockedToggle", 248)
 	testing.expect(t, nendo.element(blocked).found)
 	testing.expect(t, !nendo.element(nendo.id("MsgRow", 248)).found)
-	ui.blocked_open[ui.messages[248].id] = true
+	blocked_key := message_scope_key("test", ui.messages[248].id)
+	ui.blocked_open[blocked_key] = true
 	build_layout(&ui, 0)
 	testing.expect(t, nendo.element(nendo.id("MsgRow", 248)).found)
-	delete_key(&ui.blocked_open, ui.messages[248].id)
+	delete_key(&ui.blocked_open, blocked_key)
 	build_layout(&ui, 0)
 	testing.expect(t, !nendo.element(nendo.id("MsgRow", 248)).found)
-	thread_push(&ui, "message-500")
+	thread_push(&ui, "message-500", "test")
 	for _ in 0 ..< 3 {build_layout(&ui, 0); timeline_scroll_apply(&ui)}
 	build_layout(&ui, 0)
 	root := nendo.element(nendo.id("MsgRow", 500))
@@ -505,7 +507,7 @@ performance_layout :: proc(t: ^testing.T) {
 		messages_len = len(records),
 	}
 	timeline_apply(nil, &ui, &deleted_page)
-	translation_reflow(&ui, "message-900")
+	translation_reflow(&ui, "message-900", "test")
 	commands = build_layout(&ui, 0)
 	clips: [2]bool
 	for command in commands {
@@ -516,8 +518,8 @@ performance_layout :: proc(t: ^testing.T) {
 	h := nendo.element(nendo.id("MsgRow", 1)).rect.height
 	testing.expect(t, h > TOMBSTONE_H && h <= before)
 	for id in ([]string{"timeline-already-deleted", "message-900"}) {
-		key, _ := delete_key(&del_seen, id)
-		delete(key)
+		key, _ := delete_key(&del_seen, [2]string{"test", id})
+		delete(key[0]); delete(key[1])
 	}
 	// A page already in flight must not consume the explicit latest request.
 	page: marmot.Timeline_Page

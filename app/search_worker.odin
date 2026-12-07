@@ -114,6 +114,9 @@ search_request :: proc(ui: ^Ui_State, client: ^marmot.Client, kind: Search_Kind)
 	job.account, job.input = strings.clone(ui.account_ref), strings.clone(input)
 	if kind == .Global {
 		job.group, job.sender = strings.clone(ui.gs_group), strings.clone(ui.gs_sender)
+		if notes_have_group(ui, job.group) && len(ui.notes_groups) > 1 {
+			for group in ui.notes_groups {append(&job.groups, strings.clone(group))}
+		}
 		job.since, job.until, job.attachment = since, until, ui.gs_attachment
 		job.append_page = ui.gs_append
 		job.cursor_at, job.cursor_id = ui.gs_cursor_at, strings.clone(ui.gs_cursor_id)
@@ -130,6 +133,11 @@ search_request :: proc(ui: ^Ui_State, client: ^marmot.Client, kind: Search_Kind)
 		if kind == .Global {break}
 		if kind != .Sidebar && chat.pending {continue}
 		append(&job.groups, strings.clone(chat.group_id))
+	}
+	if kind != .Global && ui.notes_primary != "" {
+		for group in ui.notes_groups {
+			if group != ui.notes_primary {append(&job.groups, strings.clone(group))}
+		}
 	}
 	for id, hidden in ui.hidden {
 		if hidden {job.hidden[strings.clone(id)] = true}
@@ -253,7 +261,7 @@ search_hit :: proc(
 	ok: bool,
 ) {
 	id := string(record.message_id_hex)
-	if record.deleted || id == "" || job.hidden[id] {return}
+	if record.deleted || id == "" || message_hidden(job.hidden, group, id) {return}
 	plaintext := string(record.plaintext)
 	switch timeline_record_class(record, plaintext) {
 	case .System:
@@ -319,7 +327,7 @@ search_mentions_page :: proc(job: ^Search_Job, group: string, page: ^marmot.Time
 		raw := string(record.plaintext)
 		if record.deleted ||
 		   id == "" ||
-		   job.hidden[id] ||
+		   message_hidden(job.hidden, group, id) ||
 		   message_is_mine(record.direction, record.sender, job.account) ||
 		   record_class(record.kind, raw) != .Message ||
 		   !text_mentions_me(raw, job.account) {continue}
@@ -391,30 +399,49 @@ search_global_page :: proc(job: ^Search_Job, account: cstring) {
 		query.before_message_id = strings.clone_to_cstring(job.cursor_id, context.temp_allocator)
 		query.cursor_group_id = strings.clone_to_cstring(job.cursor_group, context.temp_allocator)
 	}
+	groups := make([]cstring, len(job.groups), context.temp_allocator)
+	for id, i in job.groups {groups[i] = strings.clone_to_cstring(id, context.temp_allocator)}
+	pages := make([]^marmot.Timeline_Page, max(1, len(groups)), context.temp_allocator)
 	for {
 		if sync.atomic_load(&job.cancel) {return}
 		query.limit = u32(GS_HITS_MAX - len(job.hits))
-		page: ^marmot.Timeline_Page
-		if marmot.timeline_messages(job.client, account, &query, &page) != .OK {
-			job.err = marmot.last_error()
-			return
+		for &page, i in pages {
+			page = nil
+			group_query := query
+			scratch: [66]u8
+			if len(groups) > 0 {group_query = notes_timeline_query(query, groups[i], &scratch)}
+			if marmot.timeline_messages(job.client, account, &group_query, &page) != .OK {
+				job.err = marmot.last_error()
+				for loaded in pages[:i+1] {if loaded != nil {marmot.timeline_page_free(loaded)}}
+				return
+			}
 		}
-		job.more = page.has_more_before && page.messages_len > 0
-		if page.messages_len > 0 {
-			job.next_at = page.messages[0].timeline_at
+		head := pages[0]
+		records: []^marmot.Timeline_Message_Record
+		count := int(head.messages_len)
+		job.more = head.has_more_before && count > 0
+		if len(groups) > 0 {
+			records, job.more = notes_timeline_merge(pages, .None, int(query.limit))
+			count = len(records)
+		}
+		if count > 0 {
+			oldest := len(groups) > 0 ? records[0] : &head.messages[0]
+			job.next_at = oldest.timeline_at
 			delete(job.next_id)
-			job.next_id = strings.clone(string(page.messages[0].message_id_hex))
+			job.next_id = strings.clone(string(oldest.message_id_hex))
 			delete(job.next_group)
-			job.next_group = strings.clone(string(page.messages[0].group_id_hex))
+			job.next_group = strings.clone(string(oldest.group_id_hex))
 		}
 		pending := false
-		for i := int(page.messages_len) - 1; i >= 0; i -= 1 {
-			record := &page.messages[i]
+		for i := count - 1; i >= 0; i -= 1 {
+			record := len(groups) > 0 ? records[i] : &head.messages[i]
 			hit := search_hit(job, string(record.group_id_hex), record) or_continue
 			append(&job.hits, hit)
 			pending ||= hit.system != nil
 		}
-		if pending {append(&job.pages, page)} else {marmot.timeline_page_free(page)}
+		for page in pages {
+			if pending {append(&job.pages, page)} else {marmot.timeline_page_free(page)}
+		}
 		if !job.more || len(job.hits) == GS_HITS_MAX {return}
 		query.has_before = true
 		query.before = job.next_at
@@ -486,7 +513,11 @@ search_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 							if !job.append_page {gs_clear_hits(ui)}
 							if job.chats != nil {
 								fresh := make([dynamic]Chat_Row_Ui, 0, int(job.chats.rows_len))
-								for i in 0 ..< job.chats.rows_len {append(&fresh, row_to_ui(client, &job.chats.rows[i], ui.account_ref, members = job.members))}
+								for &row in job.chats.rows[:job.chats.rows_len] {
+									group := string(row.row.group_id_hex)
+									if notes_destination(ui, group) != group {continue}
+									append(&fresh, row_to_ui(client, &row, ui.account_ref, members = job.members))
+								}
 								chats_replace(&ui.gs_chats, fresh)
 								for _, ids in job.members {
 									for id in ids {
@@ -506,12 +537,13 @@ search_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 						for &hit in job.hits {
 							// Mentions by someone you blocked never reach the bell.
 							if kind == .Mentions &&
-							   (ui.hidden[hit.msg_id] || ui.blocked[hit.sender]) {continue}
-							i, ok := indices[hit.group]
+							   (message_hidden(ui.hidden, hit.group, hit.msg_id) || ui.blocked[hit.sender]) {continue}
+							group := notes_destination(ui, hit.group)
+							i, ok := indices[group]
 							if kind == .Global || ok {
 								hit.chat = ok ? i : -1
-								title := ok ? ui.chats[i].title : short_hex(hit.group)
-								if stored_title, found := titles[hit.group];
+								title := ok ? ui.chats[i].title : short_hex(group)
+								if stored_title, found := titles[group];
 								   found {title = stored_title}
 								hit.title = strings.clone(title)
 								if kind == .Global {gs_add_sender(ui, hit.sender)}
@@ -552,7 +584,7 @@ search_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 						// A chat's hits run newest first; the first one left after
 						// phrasing is its match.
 						for hit in job.hits {
-							if i, ok := indices[hit.group]; ok && !ui.filter_hits[i] {
+							if i, ok := indices[notes_destination(ui, hit.group)]; ok && !ui.filter_hits[i] {
 								ui.filter_hits[i] = true
 								ui.filter_previews[i] = strings.clone(hit.snippet)
 							}

@@ -27,7 +27,7 @@ gif_ios_message :: proc(t: ^testing.T) {
 	sel_lines, del_seen = {}, {}
 	defer {
 		delete(sel_lines)
-		for key in del_seen {delete(key)}
+		for key in del_seen {delete(key[0]); delete(key[1])}
 		delete(del_seen)
 		sel_lines, del_seen, anim_moving = old_lines, old_deleted, old_moving
 	}

@@ -494,7 +494,7 @@ nes_from_arc :: proc(arc: ^Arc_View) -> ^Nes_View {
 // Icon, game title and Play, plated like the webxdc tile. file_name is
 // the attachment the download corner saves; title is the ROM's name,
 // which differs when the ROM came zipped.
-nes_tile :: proc(view: ^Nes_View, id: u32, msg_id: string, att: int, file_name, title: string) {
+nes_tile :: proc(view: ^Nes_View, id: u32, msg_id: string, att: int, file_name, title, group: string) {
 	if nendo.box(nendo.id("MsgNes", id))(
 	{
 		width = nendo.fixed(min(320, att_w())),
@@ -505,7 +505,7 @@ nes_tile :: proc(view: ^Nes_View, id: u32, msg_id: string, att: int, file_name, 
 		radius = rr(8),
 	},
 	) {
-		att_dl_button("DlNes", id, msg_id, att, file_name)
+		att_dl_button("DlNes", id, msg_id, att, file_name, group)
 		nendo.text(ICON_GAMEPAD, {font = FONT_ICON, size = 28, color = TEXT_DIM})
 		if nendo.box(nendo.id("MsgNesText", id))(
 		{direction = .Column, width = nendo.grow(), gap = 2},

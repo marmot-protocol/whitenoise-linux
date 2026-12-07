@@ -109,7 +109,7 @@ thread_reply_count_layout :: proc(t: ^testing.T) {
 	defer {g_ui, g_prefs = nil, nil; delete(ui.messages); delete(ui.thread_stack)}
 	for root in ([]string{"", "parent", "child", "parent", ""}) {
 		clear(&ui.thread_stack)
-		if root != "" {append(&ui.thread_stack, root)}
+		if root != "" {append(&ui.thread_stack, Thread_Root{id = root})}
 		nendo.begin()
 		if nendo.box(nendo.id("ThreadCountTest"))(
 		{direction = .Column, width = nendo.fixed(600)},

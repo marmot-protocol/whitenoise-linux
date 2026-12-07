@@ -267,7 +267,7 @@ edit_completion_scope :: proc(t: ^testing.T) {
 	defer {delete(failed_edits); failed_edits = old}
 	ui := Ui_State {
 		account_ref = "account",
-		editing     = "message",
+		editing     = strings.clone("message"),
 		edit_ticket = 1,
 	}
 	append(&ui.chats, Chat_Row_Ui{group_id = "group"})
@@ -275,6 +275,7 @@ edit_completion_scope :: proc(t: ^testing.T) {
 	ui.drafts["account:group"] = "draft"
 	defer {delete(ui.chats); delete(ui.messages); delete(ui.compose); delete(ui.drafts)
 		delete(ui.client_status)}
+	defer clear_edit_target(&ui)
 	ed_set(&ui, &ui.compose, "newer typing")
 	complete := proc(err: string) -> Op_Done {
 		return {

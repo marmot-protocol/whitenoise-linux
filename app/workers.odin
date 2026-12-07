@@ -362,7 +362,6 @@ retention_apply :: proc(ui: ^Ui_State, client: ^marmot.Client, job: ^Retention_J
 
 	// Refresh only what a prune actually touched: rail previews always,
 	// the open timeline only when its own group lost rows.
-	open_group := ui.selected >= 0 ? ui.chats[ui.selected].group_id : ""
 	pruned_any, pruned_open := false, false
 	for i in 0 ..< report.groups_len {
 		outcome := &report.groups[i]
@@ -370,7 +369,7 @@ retention_apply :: proc(ui: ^Ui_State, client: ^marmot.Client, job: ^Retention_J
 			continue
 		}
 		pruned_any = true
-		pruned_open |= string(outcome.group_id_hex) == open_group
+		pruned_open |= timeline_group_matches(ui, string(outcome.group_id_hex))
 	}
 	if pruned_any {
 		chat_list_request(ui)
@@ -1105,9 +1104,11 @@ spawn_send :: proc(ui: ^Ui_State, client: ^marmot.Client, p: ^Pending_Send) {
 // right after in the caller.
 queue_send :: proc(ui: ^Ui_State, client: ^marmot.Client, body: string) {
 	if !thread_can_send(ui) {return}
+	group := composer_message_group(ui)
+	if group == "" {return}
 	started := time.tick_now()
 	ui.scroll_pending = true // Reveal the preview before the relay responds.
-	delete(ui.jump_id); ui.jump_id = ""
+	jump_clear(ui)
 	info := profile_info(client, ui.account_ref)
 	send_ticket += 1
 	append(
@@ -1117,7 +1118,7 @@ queue_send :: proc(ui: ^Ui_State, client: ^marmot.Client, body: string) {
 			effect        = ui.fx_armed,
 			ticket        = send_ticket,
 			account_ref   = strings.clone(ui.account_ref),
-			group_id      = strings.clone(ui.chats[ui.selected].group_id),
+			group_id      = strings.clone(group),
 			sender        = strings.clone(len(info.name) > 0 ? info.name : "you"),
 			body          = strings.clone(body),
 			// A reply can't carry a thread tag, so the open thread wins.
@@ -1184,12 +1185,13 @@ queue_staged :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if len(ui.staged) == 0 || !thread_can_send(ui) {
 		return
 	}
+	group := composer_message_group(ui)
+	if group == "" {return}
 	started := time.tick_now()
 	ui.scroll_pending = true
-	delete(ui.jump_id); ui.jump_id = ""
+	jump_clear(ui)
 	info := profile_info(client, ui.account_ref)
 	sender := len(info.name) > 0 ? info.name : "you"
-	group := ui.chats[ui.selected].group_id
 
 	album := Pending_Send {
 		account_ref   = strings.clone(ui.account_ref),
@@ -1262,10 +1264,10 @@ drain_sends :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 
 	reload, refresh := false, false
 	offline_changed := false
-	visible := make(map[string]bool, context.temp_allocator)
+	visible := make(map[[2]string]bool, context.temp_allocator)
 	if timeline_page != nil {
 		for record in timeline_page.messages[:timeline_page.messages_len] {
-			visible[string(record.message_id_hex)] = true
+			visible[{string(record.group_id_hex), string(record.message_id_hex)}] = true
 		}
 	}
 	for &d in done {
@@ -1275,12 +1277,12 @@ drain_sends :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		if d.err == "" && timeline_scope(ui, "") {
 			for &p in ui.pending {
 				if p.ticket != d.ticket ||
-				   !pending_in_workspace(ui, p, string(timeline_job.group)) {
+				   !pending_in_timeline(ui, p) {
 					continue
 				}
 				p.acknowledged = true
 				for id in d.ids {
-					waiting ||= !visible[id]
+					waiting ||= !visible[{p.group_id, id}]
 				}
 				break
 			}
@@ -1324,9 +1326,7 @@ drain_sends :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				forward_settled(ui, &p, p.dismissed ? .Cancelled : .Sent)
 				if p.dismissed && len(d.ids) > 0 {
 					for id in d.ids {
-						if !ui.hidden[id] {
-							ui.hidden[strings.clone(id)] = true
-						}
+						message_hide(ui, p.group_id, id)
 					}
 					save_hidden(ui)
 				}
@@ -1828,6 +1828,7 @@ spawn_poll :: proc(
 	values: []string,
 	poll_type: marmot.Poll_Type = .Single_Choice,
 	ends_at: u64 = 0,
+	source_group: string = "",
 ) {
 	op_ticket += 1
 	job := new(Op_Job)
@@ -1835,7 +1836,8 @@ spawn_poll :: proc(
 	job.client = client
 	job.op = op
 	job.account = strings.clone_to_cstring(ui.account_ref)
-	job.group = strings.clone_to_cstring(ui.chats[ui.selected].group_id)
+	group := op == .Poll_Create ? composer_message_group(ui) : message_group(ui, source_group)
+	job.group = strings.clone_to_cstring(group)
 	job.target = strings.clone_to_cstring(target)
 	job.content = strings.clone_to_cstring(question)
 	if op == .Poll_Create {
@@ -1861,6 +1863,28 @@ spawn_op :: proc(
 	message_id, emoji: string,
 	secs: u64 = 0,
 	advisory: marmot.Status = .OK,
+	source_group: string = "",
+) -> int {
+	group := message_group(ui)
+	#partial switch op {
+	case .History, .Edit, .React, .Unreact, .Delete:
+		group = message_group(ui, source_group)
+		if group == "" {return 0}
+	case .Lookup_Member:
+		if ui.new_chat_open {group = ""}
+	}
+	return spawn_group_op(ui, client, op, group, message_id, emoji, secs, advisory)
+}
+
+@(private)
+spawn_group_op :: proc(
+	ui: ^Ui_State,
+	client: ^marmot.Client,
+	op: Msg_Op,
+	group, message_id, emoji: string,
+	secs: u64 = 0,
+	advisory: marmot.Status = .OK,
+	undo_serial: u32 = 0,
 ) -> int {
 	op_ticket += 1
 	ticket := op_ticket
@@ -1869,9 +1893,7 @@ spawn_op :: proc(
 	job.client = client
 	job.op = op
 	job.account = strings.clone_to_cstring(ui.account_ref)
-	job.group = strings.clone_to_cstring(
-		op == .Lookup_Member && ui.new_chat_open ? "" : ui.chats[ui.selected].group_id,
-	)
+	job.group = strings.clone_to_cstring(group)
 	if op != .Enable_Account_Devices {job.target = strings.clone_to_cstring(message_id)}
 	if op == .React {
 		job.emoji = strings.clone_to_cstring(emoji)
@@ -1919,7 +1941,7 @@ drain_ops :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			ui.poll_ticket = 0
 			if d.err == "" {
 				if ui.reply_revision == d.reply_revision {
-					ui.replying = ""
+					clear_reply(ui)
 				}
 				poll_close(ui)
 				ui.scroll_pending = true
@@ -1956,6 +1978,7 @@ drain_ops :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				continue
 			}
 			delete(p.msg_id)
+			delete(p.group)
 			delete(p.emoji)
 			ordered_remove(&ui.react_pending, i)
 			break

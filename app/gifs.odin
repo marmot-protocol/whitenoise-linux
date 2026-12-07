@@ -559,7 +559,7 @@ gif_send :: proc(ui: ^Ui_State, client: ^marmot.Client, item: Gif_Item) {
 			ticket = send_ticket,
 			visible_since = time.tick_now(),
 			account_ref = strings.clone(ui.account_ref),
-			group_id = strings.clone(ui.chats[ui.selected].group_id),
+			group_id = strings.clone(composer_message_group(ui)),
 			sender = strings.clone(info.name != "" ? info.name : "you"),
 			body = strings.clone("GIF"),
 			reply_to = strings.clone(thread_cur(ui) == "" ? ui.replying : ""),
@@ -569,7 +569,7 @@ gif_send :: proc(ui: ^Ui_State, client: ^marmot.Client, item: Gif_Item) {
 	spawn_send(ui, client, &ui.pending[len(ui.pending) - 1])
 	close_picker(ui)
 	ui.scroll_pending = true
-	delete(ui.jump_id); ui.jump_id = ""
+	jump_clear(ui)
 	if ui.gif_view != nil {video_view_free(ui.gif_view); ui.gif_view = nil}
 }
 

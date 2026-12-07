@@ -54,6 +54,7 @@ PV_TEXT_GUTTER :: u16(12)
 // (never freed here); nil = the download failed, the slide is a retry
 // target.
 Slide :: struct {
+	group:  string,
 	msg_id: string, // owned
 	name:   string, // owned
 	att:    int, // position in the record's media list
@@ -95,6 +96,7 @@ Preview :: struct {
 Img_Ref :: struct {
 	msg_id: string,
 	att:    int,
+	group:  string,
 }
 img_hover: Img_Ref
 // Image-link tile under the pointer (the URL it previews), rebound every
@@ -164,11 +166,12 @@ preview_attachment_poll :: proc() {
 			append(
 				&preview.slides,
 				Slide {
-					strings.clone(pick.msg_id),
-					strings.clone(pick.name),
-					pick.index,
-					(^rl.Texture2D)(view),
-					strings.clone(preview.media.key),
+					group = strings.clone(pick.group),
+					msg_id = strings.clone(pick.msg_id),
+					name = strings.clone(pick.name),
+					att = pick.index,
+					tex = (^rl.Texture2D)(view),
+					key = strings.clone(preview.media.key),
 				},
 			)
 		}
@@ -545,25 +548,28 @@ clone_bytes :: proc(bytes: []u8) -> []u8 {
 // Open the preview as a whole-conversation slideshow: every image
 // attachment of the open chat in message order, positioned on the
 // clicked one.
-preview_show_slides :: proc(ui: ^Ui_State, msg_id: string, att: int) {
+preview_show_slides :: proc(ui: ^Ui_State, msg_id: string, att: int, group := "") {
 	preview_close()
 	for msg in ui.messages {
+		source := message_group(ui, msg.group)
+		if source == "" {continue}
 		// Loaded and failed images alike, in attachment order.
 		for slot, i in msg.attachments {
 			if slot.kind != .Image && slot.kind != .Sticker {continue}
 			if slot.state != .Ready && slot.state != .Failed {continue}
-			if msg.id == msg_id && i == att {
+			if msg.id == msg_id && msg.group == group && i == att {
 				preview.slide = len(preview.slides)
 			}
 			tex, ready := slot.view.(^rl.Texture2D)
 			append(
 				&preview.slides,
 				Slide {
-					strings.clone(msg.id),
-					strings.clone(slot.name),
-					i,
-					tex,
-					strings.clone(ready ? slot.key : ""),
+					group = strings.clone(source),
+					msg_id = strings.clone(msg.id),
+					name = strings.clone(slot.name),
+					att = i,
+					tex = tex,
+					key = strings.clone(ready ? slot.key : ""),
 				},
 			)
 		}
@@ -600,13 +606,12 @@ slide_original_request :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		return
 	}
 	if _, seen := original_textures[s.key]; seen || media_inflight[{s.key, .Original}] {return}
-	group := ui.chats[ui.selected].group_id
-	reference, _ := held_media_ref(ui, group, s.msg_id, s.att)
+	reference, _ := held_media_ref(ui, s.group, s.msg_id, s.att)
 	if reference == nil {return}
 	media_enqueue(
 		client,
 		strings.clone_to_cstring(ui.account_ref, context.temp_allocator),
-		strings.clone_to_cstring(group, context.temp_allocator),
+		strings.clone_to_cstring(s.group, context.temp_allocator),
 		reference,
 		.Original,
 		s.key,
@@ -634,12 +639,12 @@ handle_img_click :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			image := cell.view.(^rl.Texture2D) or_continue
 			if cell.key == img_link_hover {preview.slide = len(preview.slides)}
 			name := cell.key[strings.last_index_byte(cell.key, '/') + 1:]
-			append(&preview.slides, Slide{"", strings.clone(name), 0, image, ""})
+			append(&preview.slides, Slide{name = strings.clone(name), tex = image})
 		}
 		preview_shown = true
 		return
 	}
-	preview_show_slides(ui, img_hover.msg_id, img_hover.att)
+	preview_show_slides(ui, img_hover.msg_id, img_hover.att, img_hover.group)
 	lightbox_fly(ui)
 }
 
@@ -659,7 +664,7 @@ lightbox_fly :: proc(ui: ^Ui_State) {
 	}
 	index := -1
 	for msg, i in ui.messages {
-		if msg.id == slide.msg_id {
+		if msg.id == slide.msg_id && message_group(ui, msg.group) == slide.group {
 			index = i
 			break
 		}
@@ -690,7 +695,11 @@ preview_fetch :: proc(ui: ^Ui_State, client: ^marmot.Client, ref: Model_Ref, pdf
 		name = strings.clone(ref.name),
 	}
 	preview_shown = true
-	pick := Att_Pick{ui.chats[ui.selected].group_id, ref.msg_id, ref.att, ref.name}
+	pick := Att_Pick{message_group(ui, ref.group), ref.msg_id, ref.att, ref.name}
+	if pick.group == "" {
+		preview.kind = .Attachment_Failed
+		return
+	}
 	job := fetch_start(ui, client, .Open, pick)
 	if job == nil {
 		preview.kind = .Attachment_Failed
@@ -757,16 +766,17 @@ retry_failed_images :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		delete(k)
 	}
 
-	cur_id: string
+	cur_id, cur_group: string
 	cur_att: int
 	rebuild := preview_shown && preview.kind == .Slides
 	if rebuild {
 		cur_id = strings.clone(preview.slides[preview.slide].msg_id, context.temp_allocator)
+		cur_group = strings.clone(preview.slides[preview.slide].group, context.temp_allocator)
 		cur_att = preview.slides[preview.slide].att
 	}
 	load_timeline(client, ui)
 	if rebuild {
-		preview_show_slides(ui, cur_id, cur_att)
+		preview_show_slides(ui, cur_id, cur_att, cur_group)
 	}
 }
 
@@ -791,7 +801,7 @@ copy_preview_image :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		return
 	}
 	if !fetch_running(.Copy) {
-		pick := Att_Pick{ui.chats[ui.selected].group_id, s.msg_id, s.att, s.name}
+		pick := Att_Pick{s.group, s.msg_id, s.att, s.name}
 		job := fetch_start(ui, client, .Copy, pick)
 		if job == nil {
 			toast(ui, fmt.tprintf(tr("Couldn't copy %s. Please try again."), s.name))
@@ -989,6 +999,7 @@ preview_close :: proc() {
 	}
 	rl.UnloadTexture(preview.tex)
 	for s in preview.slides {
+		delete(s.group)
 		delete(s.msg_id)
 		delete(s.name)
 		delete(s.key)
@@ -1911,7 +1922,7 @@ handle_preview :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				s := &preview.slides[preview.slide]
 				start_att_save(
 					{
-						group = ui.chats[ui.selected].group_id,
+						group = s.group,
 						msg_id = s.msg_id,
 						index = s.att,
 						name = s.name,

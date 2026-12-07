@@ -136,8 +136,8 @@ send_waits_for_timeline :: proc(t: ^testing.T) {
 	)
 	thread.join(timeline_job.worker)
 	records := [?]marmot.Timeline_Message_Record {
-		{message_id_hex = "second-id"},
-		{message_id_hex = "photo-id"},
+		{message_id_hex = "second-id", group_id_hex = "group"},
+		{message_id_hex = "photo-id", group_id_hex = "group"},
 	}
 	page := marmot.Timeline_Page {
 		messages     = raw_data(records[:]),

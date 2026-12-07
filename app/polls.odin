@@ -14,15 +14,16 @@ import marmot "../marmot"
 Pending_Poll :: struct {
 	ticket: int,
 	id:     string,
+	group:  string,
 }
 
 @(private = "file")
 poll_pending: [dynamic]Pending_Poll
 
 @(private = "file")
-poll_voting :: proc(id: string) -> bool {
+poll_voting :: proc(id, group: string) -> bool {
 	for pending in poll_pending {
-		if pending.id == id {
+		if pending.id == id && pending.group == group {
 			return true
 		}
 	}
@@ -36,6 +37,7 @@ poll_complete :: proc(ticket: int) {
 	for pending, i in poll_pending {
 		if pending.ticket == ticket {
 			delete(pending.id)
+			delete(pending.group)
 			ordered_remove(&poll_pending, i)
 			return
 		}
@@ -165,7 +167,7 @@ poll_block :: proc(index: u32, msg: Msg_Ui) {
 					msg.poll_total == 1 ? tr("1 voter") : fmt.tprintf(tr("%d voters"), msg.poll_total)
 			}
 			nendo.text(total, {font = FONT_BODY, size = 12, color = TEXT_DIM})
-			if poll_voting(msg.id) {
+			if poll_voting(msg.id, msg.group) {
 				nendo.text(tr("Saving vote…"), {font = FONT_BODY, size = 12, color = ACCENT})
 			}
 			if !msg.poll_open {
@@ -191,7 +193,7 @@ poll_selection :: proc(msg: ^Msg_Ui, opt: int) -> []string {
 
 poll_vote :: proc(ui: ^Ui_State, client: ^marmot.Client, msg: ^Msg_Ui, opt: int) {
 	if !msg.poll_open {return}
-	if poll_voting(msg.id) {
+	if message_group(ui, msg.group) == "" || poll_voting(msg.id, msg.group) {
 		return
 	}
 	selected := poll_selection(msg, opt)
@@ -215,8 +217,8 @@ poll_vote :: proc(ui: ^Ui_State, client: ^marmot.Client, msg: ^Msg_Ui, opt: int)
 	if !was_voter {
 		msg.poll_total += 1
 	}
-	spawn_poll(ui, client, .Poll_Vote, msg.id, "", selected)
-	append(&poll_pending, Pending_Poll{ticket = op_ticket, id = strings.clone(msg.id)})
+	spawn_poll(ui, client, .Poll_Vote, msg.id, "", selected, source_group = msg.group)
+	append(&poll_pending, Pending_Poll{ticket = op_ticket, id = strings.clone(msg.id), group = strings.clone(msg.group)})
 	play_sound(.Send)
 }
 

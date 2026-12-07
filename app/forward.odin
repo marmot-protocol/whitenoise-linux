@@ -40,7 +40,11 @@ Fwd_Row_Hit :: struct {
 @(private = "file")
 fwd_visible :: proc(ui: ^Ui_State, index: int, filter: string, title: ^strings.Builder) -> bool {
 	chat := &ui.chats[index]
-	if chat.pending || (ui.fwd_kind == .Message && index == ui.selected) {
+	older_note := ui.notes_primary != "" &&
+		chat.group_id != ui.notes_primary &&
+		notes_have_group(ui, chat.group_id)
+	if chat.pending || older_note ||
+	   (ui.fwd_kind == .Message && index == ui.selected) {
 		return false
 	}
 	if ui.fwd_kind == .Add_Member && chat.conversation_kind != .GROUP {return false}
@@ -228,10 +232,10 @@ Forward_Job :: struct {
 
 @(private)
 forward_source :: proc(ui: ^Ui_State) -> int {
-	if ui.selected < 0 ||
-	   ui.selected >= len(ui.chats) ||
-	   ui.chats[ui.selected].group_id != ui.fwd_source {return -1}
-	for msg, i in ui.messages {if msg.id == ui.fwd_msg {return i}}
+	if !timeline_group_matches(ui, ui.fwd_source) {return -1}
+	for msg, i in ui.messages {
+		if msg.id == ui.fwd_msg && msg.group == ui.fwd_source {return i}
+	}
 	return -1
 }
 
@@ -242,15 +246,14 @@ forward_snapshot :: proc(ui: ^Ui_State, client: ^marmot.Client) -> ^Forward_Job 
 	job.account = strings.clone_to_cstring(ui.account_ref)
 	job.source = strings.clone_to_cstring(ui.fwd_source)
 	job.invalid = true
-	if timeline_page == nil {return job}
-	for &record in timeline_page.messages[:timeline_page.messages_len] {
-		if string(record.message_id_hex) != ui.fwd_msg {continue}
+	if !timeline_group_matches(ui, ui.fwd_source) {return job}
+	if record := timeline_record(ui.fwd_source, ui.fwd_msg); record != nil && !record.deleted {
 		job.invalid = record.media_len == 0
 		job.refs = make([]marmot.Media_Attachment_Reference, record.media_len)
 		job.emoji = make([]string, record.media_len)
 		job.emoji_set = make([]string, record.media_len)
 		for &r, i in job.refs {
-			ref := media_reference(&record, i)
+			ref := media_reference(record, i)
 			if ref == nil {job.invalid = true; continue}
 			code, set := emoji_tag_code(record.tags[:record.tags_len], ref)
 			job.emoji[i], job.emoji_set[i] = strings.clone(code), strings.clone(set)
@@ -267,7 +270,6 @@ forward_snapshot :: proc(ui: ^Ui_State, client: ^marmot.Client) -> ^Forward_Job 
 			}
 			r.locators = raw_data(locators)
 		}
-		break
 	}
 	return job
 }

@@ -56,7 +56,7 @@ geo_picker_transitions :: proc(t: ^testing.T) {
 		"a conversation change must invalidate the destination",
 	)
 	ui.chats[0].group_id = "group-a"
-	append(&ui.thread_stack, "thread-a")
+	append(&ui.thread_stack, Thread_Root{id = "thread-a", group = "group-a"})
 	testing.expect(t, !geo_picker_valid(&ui), "a thread change must invalidate the destination")
 	delete(ui.thread_stack)
 	ui.thread_stack = nil
