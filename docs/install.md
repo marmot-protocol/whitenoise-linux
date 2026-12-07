@@ -57,9 +57,9 @@ Windows and macOS builds do not run webxdc (`.xdc`) apps. Linux retains its WebK
 ## How each build updates itself
 
 - **Windows uses [Velopack](https://velopack.io).** The app checks this repository's GitHub releases at launch and every six hours, downloads a newer build in the background, and shows a "Restart now" strip in the status bar. An update left waiting applies on the next launch. The portable zip updates the same way, in place.
-- **AppImage builds use [AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate).** It fetches signed delta updates. In Settings, About, choose "Check now" to check and download, or enable "Automatically download updates" to check at launch and every six hours. Automatic downloads are off until you enable them.
+- **AppImage builds use [AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate).** It fetches signed delta updates. In Settings > Help & about, choose "Check now" to check and download, or enable "Automatically download updates" to check at launch and every six hours. Automatic downloads are off until you enable them.
 - **macOS builds use [Sparkle](https://sparkle-project.org).** It handles update checks, download progress, and installation. Sparkle asks for permission to check automatically and verifies the update archive's Ed25519 signature before extraction.
-- **Settings, About is the control panel.** On Windows it shows the update state and has a "Check now" button; on macOS it has "Check now" and an automatic-checking preference.
+- **Settings > Help & about is the control panel.** On Windows it shows the update state and has a "Check now" button; on macOS it has "Check now" and an automatic-checking preference.
 - **Flatpak, Linux and OpenBSD tarballs, and development builds do not self-update.** Orchard can update Flatpak installs it manages.
 
 > [!WARNING]
@@ -98,7 +98,7 @@ Run the app as your normal user. Running as root or directly from an unprivilege
 
 **Import settings backup** restores settings, not your account, secret keys, or chats.
 
-Later launches unlock the same vault. A wrong password cannot decrypt it. **Use another key** deletes the vault and its sealed data and returns to account setup.
+Later launches unlock the same vault. A wrong password cannot decrypt it. **Forgot password?** opens recovery help and **Review local data deletion**, where **Delete vault** removes the vault and its sealed data and returns to setup.
 
 - **The get-started card looks before it publishes.** It checks for an existing key package before offering to publish one. A key package lets other people invite you to encrypted chats.
 - **Key packages are counted once.** **Settings > Account & devices** lists each package and where it is stored. A package can be on this device and on several relays. The relay count describes copies, not additional packages.

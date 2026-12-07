@@ -50,16 +50,3 @@ Messages and audio stay in memory. A separate helper runs CPU inference through 
 - [ONNX Runtime](https://github.com/microsoft/onnxruntime), MIT, distributed with the pinned speech runtime. It executes the multilingual model locally without adding Python or a service.
 
 The downloaded model includes its MIT license.
-
-- **Runtime binaries, headers and notices are checksum-pinned in `DEPS_PIN`.** They are staged by `scripts/build-tts.sh`; Linux x86-64 and aarch64 packages are selected by host architecture.
-- **`install-tree.sh` puts them in place.** It installs the shared libraries under `lib/whitenoise-linux/tts-lib/` and the notices under `share/whitenoise-linux/licenses/`.
-
-<details>
-<summary><b>Checks for read aloud</b></summary>
-
-```sh
-SDL_VIDEODRIVER=dummy just test
-SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=tts_layout
-```
-
-</details>

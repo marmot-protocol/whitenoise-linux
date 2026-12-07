@@ -1,4 +1,4 @@
-# .ngit — CI on the primary forge
+# .ngit: CI on the primary forge
 
 ngit is this repo's primary forge; GitHub is a secondary mirror. `ngit-ci`
 watches the repo over Nostr and runs `act/workflows/` using the
@@ -8,125 +8,18 @@ watches the repo over Nostr and runs `act/workflows/` using the
 
 | File | Runs on | Notes |
 | --- | --- | --- |
-| `act/workflows/pr-native.yml` | ngit-ci | Loads the policy and signer keys from mirrored `master`. Compares the exact proposal head against its signed `develop` or `master` target. Runs the native build and tests if that comparison is unavailable or the proposal does not qualify for the static lane. |
-| `act/workflows/pr-precommit.yml` | ngit-ci and GitHub | Canonical quality gate. Runs `.githooks/pre-commit` against the whole tree using an isolated Git index; normalization fails the gate. The hook maintains the byte-identical `.github/workflows/pr-precommit.yml` mirror. Edit the canonical file only. |
-| `.github/workflows/ci.yml` and `cross.yml` | GitHub Actions | Tests mirrored `develop` on Boat and uploads nightly staging packages. Full PR builds, including cross builds, use GitHub-hosted runners without release credentials. |
-| `.github/workflows/release.yml` and `promote.yml` | GitHub Actions | Builds the approved production source from `master`. Publication uses those same packages without rebuilding. |
+| `act/workflows/pr-native.yml` | ngit-ci | Checks `scripts/pr-gate.sh` against mirrored `master` and the signed `develop` or `master` target; runs the native build/test suite when ineligible for the static lane. |
+| `act/workflows/pr-precommit.yml` | ngit-ci and GitHub | Canonical pre-commit gate. Runs `.githooks/pre-commit` on an isolated index. Edit this file only; the hook refreshes `.github/workflows/pr-precommit.yml`. |
+| `.github/workflows/ci.yml` and `cross.yml` | GitHub Actions | Tests mirrored `develop` on Boat and uploads nightly staging packages; full PR builds run without release credentials. |
+| `.github/workflows/release.yml` and `promote.yml` | GitHub Actions | Builds approved production releases from `master`; promotion publishes without rebuilding. |
 
-The static lane requires every introduced commit to be signed by a key in
-the base tree's `packaging/ci/team-signers.asc`. Each such commit needs one
-`Local-Checks:` trailer and one `Local-Review:` trailer naming the reviews.
-These are signed author assertions, not reviews run by CI. Missing history,
-untrusted signatures, and changes to gate policy take the full build lane.
-Maintainers inspect the base-to-head diff of policy changes because both
-forges can run PR-authored workflow YAML. Neither lane skips pre-commit or
-the maintainer's review.
-
-The ngit coordinators run on exe.dev and dispatch to Boat. Their deployment
-files are on the `ci/boat-cutover` branch.
+The ngit coordinators run on exe.dev and dispatch to Boat (deployment files live
+on the `ci/boat-cutover` branch).
 
 The Android staging APK now comes from [GitHub nightly CI](../docs/building.md#download-nightly-staging-builds),
 not ngit or Blossom. It uses a new app ID and key, and cannot update the old
-APK or open its vault. Local debug builds still use the old app ID. Back up
+APK or open its vault. Local debug builds still use the old app ID; back up
 the old worker key if you need to update an existing debug install locally.
-
-## Former wn-build-server setup
-
-Two independent coordinator/adapter pairs share the host's enforced CI resource
-budget. Each pair runs one disposable KVM guest at a time. Two pairs allow
-concurrent builds without the upstream adapter's overlapping-cache fallback.
-GitHub runner services and their routing are independent of these services.
-
-| Slot | Work | Selectors | Coordinator |
-| --- | --- | --- | --- |
-| 1 | Former Android debug APK lane | `wn-ngit-staging` | `npub1g60evye0t0adawuttrgl7xvymm7latgz86f6406kcfpx52mj8szqmjykaj` |
-| 2 | PR checks | `ubuntu-24.04` | `npub16j3janvkrze82x22cl0f7p2nqeqlsck8dacfry4w58yh29gdlzxs4xdnv9` |
-
-`runner/` contains the SDK recipe, guest boot configuration, service templates,
-slot mappings, and service-account policy. The deployed coordinator, adapter,
-and guest-agent binaries come from upstream commit
-`1dde76e67f7606438f38c0ee676a6b64b7e53560`; this is an unreleased source pin,
-not the published 0.1.1 binary release. Binaries live under `/opt/ngit-ci/<commit>/`.
-
-Apply `runner/ngit-ci-artifact-budget.patch` and `runner/ngit-ci-nip-c1.patch`
-before building the coordinator; install it as `ngit-ci-whitenoise`.
-The artifact-budget patch raises the upstream 256 MiB total export limit
-to 1 GiB. The smaller limit rejects the ARM package even when the per-file
-upload cap is higher. Coordinator services have a 2 GiB memory ceiling.
-Archive structure, path, file-count, and cancellation checks remain unchanged.
-The adapter and guest-agent binaries use the unmodified pin.
-
-The NIP-C1 patch emits the published five-field job-result `q` tags in workflow
-results and progress. Job conclusions remain in their signed Job Results.
-Committish rejects the upstream pin's sixth field, hiding successful runs.
-Nix recovery checks the same five-field identities
-without rewriting signed history.
-
-The guest starts from Debian 13's `20261021-2638` generic image. Its SDK image
-uses the pinned base image, Odin, Rust, and SDL revisions in `runner/Containerfile`.
-The worker tag is `localhost/wn-ngit-worker:<Containerfile-sha256>`; both
-`runner/slot*.conf` mappings must match the image baked into the guest template.
-A recipe change requires rebuilding that template, not pulling SDK packages in
-every job. Restart the coordinator/adapter pairs while idle after installing
-a new template. Install the guest files before sealing the template:
-
-- `act.sh` as `/usr/bin/act`, with the pinned act binary at `/opt/ngit-ci/act`.
-- `guest-cache.service` and `guest-ssh-key.service` as the corresponding
-  `ngit-ci-mount-act-cache.service` and `ngit-ci-install-ssh-key.service` units.
-- `guest-ssh-runtime.conf` as the SSH service drop-in; enable `podman.socket`.
-- `guest-modules.conf` under `/etc/modules-load.d/`.
-- `guest-grub.cfg` under `/etc/default/grub.d/`; run `update-grub`. Serial-only
-  GRUB is required because the adapter deliberately omits a VGA device.
-- The statically linked guest agent as `/usr/bin/ngit-ci-vsock-agent`.
-
-Disable cloud-init and remove the bootstrap authorized key before sealing the
-standalone `/var/lib/ngit-ci-vm/templates/template-exclusive-cache.qcow2` image.
-Job SSH keys arrive through per-boot systemd
-credentials. The host owns the read-only template; worker accounts cannot alter
-it. Keep coordinator state directories private: they contain signing keys.
-
-The guest runs Podman, including the Docker-compatible API used by act. There is
-no Docker engine. Privileged build containers exist only inside the disposable
-VM; jobs receive no container-daemon socket. Each VM has six vCPUs and 24 GiB
-RAM; job containers are limited to six CPUs and 20 GiB. The shared host slice
-caps aggregate CI CPU at 80%, with the existing memory guard stopping CI if less
-than 8 GiB remains available.
-
-The native build/test child drops `DAC_OVERRIDE` and `DAC_READ_SEARCH` while
-retaining access to root-owned caches. Read-only-directory fixtures must fail
-at the filesystem boundary, just as they do for an ordinary user.
-
-## Persistent build state
-
-Each slot has a separate 48 GiB loop-backed cache filesystem, mounted
-`nodev,nosuid,noexec` on the host. Remove its empty `lost+found/` after formatting:
-the adapter scans top-level directories as repository partitions.
-The adapter partitions it by repository and trusted/untrusted authority and
-evicts idle entries above 44 GiB. The guest mounts its selected scope with
-`cache=loose`: metadata and data stay cached within the exclusive writer lease.
-Do not modify an active scope from the host or share it with another guest.
-`cache=mmap` failed APT signature/hash checks; `cache=loose` passed the full ARM
-sysroot bootstrap without weakening package authentication.
-
-`act.sh` binds the selected partition's `worker/` directly into the job at
-`/var/cache/wn-ci`, without copying the cache on every run. After act exits,
-including a failed build, `sync -f` flushes writeback before the adapter destroys
-the guest and releases its lease.
-
-`scripts/ngit-stage.sh` restores the exact workflow revision
-from the coordinator's shallow checkout to the fixed `worktree/` path without
-discarding ignored build outputs. Cargo registries, toolchains, MDK targets,
-native archives, and Odin objects persist there. A cache hit does not skip
-the native tests.
-
-The native MDK target key includes compiler and codegen settings. Changing
-`CARGO_BUILD_JOBS` keeps the same target directory.
-
-Native test executables are keyed by application, test, compiler, library, and
-flag inputs. The app compiles its test executable once per input change. Each
-isolated UI test runs that same executable in a fresh process. Cache hits still
-run every selected test. Linux CI gives each test process two minutes to exit.
-Compilation is outside that limit.
 
 ## Requests and results
 
@@ -135,11 +28,9 @@ Both coordinators use `request-required` execution policy and advertise through
 `ngit ci request <coordinator>` enables automatic service; `ngit ci stop
 <coordinator>` withdraws it. Manual runs use `ngit ci trigger <coordinator>
 <commit> --workflow <path> --ref <ref>`. Publish the branch's signed repository
-state first; a manual non-proposal commit must be reachable from that state.
+state first so the commit is reachable.
 
 Check results with `ngit ci status <commit> --json --require-ci-trust
-maintainer-directed`. Success means signed job/workflow results from the
-requested coordinator, with the expected workflow revision and trigger
-provenance. Blossom publishing is configured on the coordinator with a 1 GiB
-artifact cap. Optional observability write tokens are not provisioned by these
-files; no maintainer credentials are baked into the SDK or cache.
+maintainer-directed`. Blossom publishing is configured on the coordinator with a
+1 GiB artifact cap. Optional observability write tokens are not provisioned by
+these files; no maintainer credentials are baked into the SDK or cache.
