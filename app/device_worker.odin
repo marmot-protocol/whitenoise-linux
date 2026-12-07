@@ -522,6 +522,7 @@ device_job_free :: proc(job: ^Device_Job) {
 
 @(private = "file")
 device_inventory_worker :: proc(t: ^thread.Thread) {
+	context.allocator = reload_allocator()
 	defer frame_wake()
 	job := (^Device_Inventory)(t.data)
 	job.status = marmot.list_accounts(job.client, &job.accounts)

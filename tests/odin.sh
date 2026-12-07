@@ -39,10 +39,19 @@ else
   done
 fi
 export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-dummy}"
-bash "$HERE/scripts/observability.sh"
+STAGE_ROOT="$HERE"
+if [ ! -f "$HERE/vendor/mdk/crates/marmot-c/output/lib/libmarmot_c.a" ] || [ ! -f "$HERE/vendor/common-passwords.txt" ] || [ ! -f "$HERE/build/libwnipc.a" ]; then
+  common_git="$(git -C "$HERE" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+  if [ -n "$common_git" ] && [ -f "${common_git%/.git}/vendor/mdk/crates/marmot-c/output/lib/libmarmot_c.a" ] && [ -f "${common_git%/.git}/vendor/common-passwords.txt" ]; then
+    STAGE_ROOT="${common_git%/.git}"
+  fi
+fi
+if [ "$STAGE_ROOT" = "$HERE" ]; then
+  bash "$HERE/scripts/observability.sh"
+fi
 
-if [ -d "$HERE/build/odin-root" ]; then
-  export ODIN_ROOT="$HERE/build/odin-root"
+if [ -d "$STAGE_ROOT/build/odin-root" ]; then
+  export ODIN_ROOT="$STAGE_ROOT/build/odin-root"
 fi
 LINK_ARGS=()
 TEST_COMMAND=()
@@ -176,13 +185,17 @@ done
 # production imports while retaining the test's sync/testing imports.
 sed '/^package main$/d; /import "base:runtime"/d; /import "core:os"/d; /import "nendo"/d; /import rl /d' "$fixture/app/mobile_onboard_test.odin" >>"$fixture/app/vault_gate.odin"
 rm "$fixture/app/mobile_onboard_test.odin"
-for entry in vendor marmot themes lang build; do
+cp -a "$HERE/marmot" "$fixture/marmot"
+for entry in themes lang; do
   ln -s "$HERE/$entry" "$fixture/$entry"
 done
-for helper in wn-archive wn-pdf wn-mesh wn-fbx wn-math wn-font wn-image; do
-  ln -s "$HERE/build/$helper" "$fixture/$helper"
+for entry in vendor build; do
+  ln -s "$STAGE_ROOT/$entry" "$fixture/$entry"
 done
-if [ "$(uname -s)" = Linux ]; then ln -s "$HERE/build/wn-ocarina" "$fixture/wn-ocarina"; fi
+for helper in wn-archive wn-pdf wn-mesh wn-fbx wn-math wn-font wn-image; do
+  ln -s "$STAGE_ROOT/build/$helper" "$fixture/$helper"
+done
+if [ "$(uname -s)" = Linux ]; then ln -s "$STAGE_ROOT/build/wn-ocarina" "$fixture/wn-ocarina"; fi
 odin build "$fixture/$package" -build-mode:test -out:"$fixture/test" "${LINK_ARGS[@]}" "$@"
 run_tests
 if [ -n "${WN_ODIN_TEST_BUILD_KEY:-}" ]; then

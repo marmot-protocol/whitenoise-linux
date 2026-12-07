@@ -69,4 +69,28 @@ for ext in c h; do
   git rm -fq -- "$file"
   bash "$HERE/.githooks/pre-commit"
 done
+
+# Mixing lang/*.po with code edits in an incremental commit must fail.
+mkdir -p app lang/de/LC_MESSAGES
+printf 'package main\n' > app/sample.odin
+printf 'msgid "Save"\nmsgstr "Speichern"\n' > lang/de/LC_MESSAGES/wnl-ui.po
+git add app/sample.odin lang/de/LC_MESSAGES/wnl-ui.po
+if bash "$HERE/.githooks/pre-commit" 2>/dev/null; then
+  echo 'Hook accepted mixed code and lang/*.po commit.' >&2
+  exit 1
+fi
+git reset -q HEAD -- lang/de/LC_MESSAGES/wnl-ui.po
+rm -f lang/de/LC_MESSAGES/wnl-ui.po
+git commit -qm 'Add sample odin file'
+
+# commit-msg hook must reject GitHub Fixes #N trailers and accept ngit nevent trailers.
+printf 'Fix bug\n\nFixes #42\n' > msg
+if bash "$HERE/.githooks/commit-msg" msg 2>/dev/null; then
+  echo 'commit-msg hook accepted GitHub Fixes #N trailer.' >&2
+  exit 1
+fi
+printf 'Fix bug\n\nfixes nevent1qqs0000000000000000000000000000000000000000000000000000\n' > msg
+bash "$HERE/.githooks/commit-msg" msg
+rm -f msg
+
 echo 'Pre-commit formatting checks passed.'

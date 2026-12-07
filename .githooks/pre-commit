@@ -119,4 +119,20 @@ if staged -- '*.odin' | grep -qz . && ! scripts/vet-imports.sh; then
     echo "pre-commit: warning: unused imports in app/ (fatal in CI)." >&2
 fi
 
+# --- 6. Keep translation passes separate from code commits --------------
+# Only check incremental commits (HEAD exists); CI's pr-precommit.yml stages
+# the entire tree into an empty bare repo where both code and lang/ appear.
+if git rev-parse --verify HEAD >/dev/null 2>&1; then
+    if staged -- 'lang/*.po' 'lang/**/*.po' | grep -qz . &&
+       staged -- 'app/' 'marmot/' 'scripts/' 'tests/' | grep -qz .; then
+        echo "pre-commit: do not mix lang/*.po updates with code changes; run translation passes on their own branch." >&2
+        exit 1
+    fi
+fi
+
+# --- 7. Enforce static repository invariants ----------------------------
+if [ -f scripts/lint-repo.py ] && command -v python3 >/dev/null 2>&1; then
+    python3 scripts/lint-repo.py
+fi
+
 exit 0
