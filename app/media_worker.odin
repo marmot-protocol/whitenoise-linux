@@ -112,7 +112,7 @@ media_kind :: proc(name, mime: string) -> Media_Kind {
 	if is_code_name(lower) {return .Code}
 	if strings.has_suffix(lower, ".ttf") || strings.has_suffix(lower, ".otf") {return .Font}
 	if is_nes_name(lower) {return .Nes}
-	if strings.has_prefix(mime, "image/") {return .Image}
+	if strings.has_prefix(mime, "image/") || strings.has_suffix(lower, ".svg") {return .Image}
 	return .File
 }
 
@@ -513,11 +513,25 @@ media_worker :: proc(t: ^thread.Thread) {
 			bytes = nil
 			break
 		}
+		// An SVG attachment draws at the tile's size; the lightbox's
+		// .Original draws it at the largest edge wn-image allows.
 		job.image = image_fit(
-			rl.LoadImageFromMemory("", raw_data(bytes), i32(len(bytes))),
+			rl.LoadImageFromMemory(
+				"",
+				raw_data(bytes),
+				i32(len(bytes)),
+				vector_edge = TIMELINE_IMAGE_PX,
+			),
 			TIMELINE_IMAGE_PX,
 		)
-	case .Emoji, .Original:
+	case .Original:
+		job.image = rl.LoadImageFromMemory(
+			"",
+			raw_data(bytes),
+			i32(len(bytes)),
+			vector_edge = rl.IMAGE_VECTOR_MAX,
+		)
+	case .Emoji:
 		job.image = rl.LoadImageFromMemory("", raw_data(bytes), i32(len(bytes)))
 	case .Font:
 		job.image = rl.FontSpecimen(bytes, SPECIMEN_LINES, SPECIMEN_SIZES, job.color, 640)

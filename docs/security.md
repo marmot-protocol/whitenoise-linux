@@ -87,7 +87,7 @@ SDL is built from its pin without SysV shared memory and linked statically. GTK 
 
 Untrusted file formats are parsed in separate `wn-*` processes. The app sends input over private pipes and validates every reply. A missing helper or failed decode has no in-process fallback.
 
-- **`wn-image`** decodes still images, including header probes for card, sticker and model-texture budgets.
+- **`wn-image`** decodes still images and draws SVG, including header probes for card, sticker and model-texture budgets.
 - **`wn-archive`** lists and extracts archives.
 - **`wn-pdf`** renders PDF pages, one at a time.
 - **`wn-mesh`** parses STL, OBJ, GLB and G-code; **`wn-fbx`** parses FBX and evaluates animation.
@@ -95,7 +95,7 @@ Untrusted file formats are parsed in separate `wn-*` processes. The app sends in
 
 | Helper | Input | Output | Other |
 | --- | --- | --- | --- |
-| <code>wn&#8209;image</code> | 128 MiB | 256 MiB RGBA | 32,768 px per dimension |
+| <code>wn&#8209;image</code> | 128 MiB | 256 MiB RGBA | 32,768 px per dimension; SVG drawn up to 4,096 px |
 | <code>wn&#8209;archive</code> | 128 MiB | 8 MiB listing; 64 MiB per entry | 65,536 headers; 2,000 regular files; 4,096-byte UTF-8 names |
 | <code>wn&#8209;pdf</code> | 128 MiB | 64 MiB RGBA per reply | 10,000 pages; up to 32,768 px or the requested box |
 | <code>wn&#8209;mesh</code> | 128 MiB | 512 MiB flat reply | Two million triangles or toolpath segments |
@@ -109,7 +109,7 @@ Individual callers can impose smaller limits than the table.
 <details>
 <summary><b>Per-helper details, from pixels to cartridges</b></summary>
 
-**`wn-image`.** The app sends compressed bytes and accepts only bounded RGBA pixels. The parent checks the response dimensions, byte count, end of stream and exit status, and kills the helper after ten seconds.
+**`wn-image`.** The app sends compressed bytes and accepts only bounded RGBA pixels. The parent checks the response dimensions, byte count, end of stream and exit status, and kills the helper after ten seconds. SVG is drawn by resvg, linked into this helper only, and only when the request names an edge to draw at: attachment tiles and the lightbox do, while profile pictures, group images, emoji and link cards refuse SVG. resvg runs no scripts and makes no network requests; `<image>` draws only `data:` URLs, never file paths, and text uses the embedded Liberation faces rather than host fonts.
 
 **`wn-archive`.** The parent validates every metadata record before publishing it. Neither side writes extracted files to disk. Links and libarchive filters requiring external programs are rejected.
 
