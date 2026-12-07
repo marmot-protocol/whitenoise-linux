@@ -18,11 +18,28 @@ stage() {
 stage llama "$HERE/vendor/llama.cpp"
 stage fasttext "$HERE/vendor/fasttext"
 if [ "${1:-}" = sources ]; then exit 0; fi
+source "$HERE/scripts/build-cache.sh"
+CC_BIN="${CC:-cc}"
+CXX_BIN="${CXX:-c++}"
+TRANS_ID="$(uname -sm); $($CC_BIN --version | head -n 1); $($CXX_BIN --version | head -n 1); $(cmake --version | head -n 1); $(pkg-config --cflags --libs libcurl glib-2.0 libcrypto); ${CFLAGS:-}; ${CXXFLAGS:-}; ${CPPFLAGS:-}; ${LDFLAGS:-}"
+TRANS_KEY="$(build_cache_key "$TRANS_ID" \
+  "$HERE/scripts/build-translation.sh" \
+  "$HERE/scripts/translation" \
+  "$HERE/app/translate.cpp" \
+  "$HERE/app/helper_ipc.c" \
+  "$HERE/app/helper_ipc.h" \
+  "$HERE/vendor/llama.cpp/.wn-source" \
+  "$HERE/vendor/fasttext/.wn-source")"
+if build_cache_fresh "$TRANS_KEY" "$HERE/build/translation.stamp" "$HERE/build/wn-translate"; then
+  exit 0
+fi
+rm -f "$HERE/build/translation.stamp"
 cmake -S "$HERE/scripts/translation" -B "$HERE/build/translation" \
-  -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="${CC:-cc}" \
-  -DCMAKE_CXX_COMPILER="${CXX:-c++}"
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="$CC_BIN" \
+  -DCMAKE_CXX_COMPILER="$CXX_BIN"
 # The model graph sources can exhaust RAM under an unrestricted -j. Keep this
 # independent of the host CPU count; packagers can explicitly lower it to one.
 cmake --build "$HERE/build/translation" --target wn-translate --parallel "${WN_TRANSLATION_BUILD_JOBS:-2}"
 cp "$HERE/build/translation/bin/wn-translate" "$HERE/build/wn-translate.next"
 mv -f "$HERE/build/wn-translate.next" "$HERE/build/wn-translate"
+build_cache_store "$TRANS_KEY" "$HERE/build/translation.stamp" "$HERE/build/wn-translate"

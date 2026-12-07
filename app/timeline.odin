@@ -861,12 +861,34 @@ Msg_Run :: struct {
 // `wrap_w` is the body column width (body_wrap_w), so the budget counts
 // lines as drawn: one long paragraph that wraps to 20 lines is 20.
 msg_run_step :: proc(run: ^Msg_Run, msg: Msg_Ui, wrap_w: f32) -> Msg_Head {
-	if msg.system || msg.deleted || msg.unsupported {
+	m := msg
+	return msg_run_step_cached(run, &m, wrap_w)
+}
+
+@(private)
+msg_run_step_cached :: proc(run: ^Msg_Run, msg: ^Msg_Ui, wrap_w: f32) -> Msg_Head {
+	if msg.system || msg.deleted || msg.unsupported || msg.sender_id == "" {
 		run^ = {}
 		return .Full
 	}
 	at := msg.sort_at > 100_000_000_000 ? msg.sort_at / 1000 : msg.sort_at
-	lines := len(wrapped_lines(msg.body, wrap_w, BODY_FS, .Cards))
+	body_ptr := rawptr(raw_data(msg.body))
+	body_len := len(msg.body)
+	lines := msg.body_lines
+	if lines <= 0 ||
+	   msg.body_lines_w != wrap_w ||
+	   msg.body_lines_scale != UI_SCALE ||
+	   msg.body_lines_rev != text_metrics_revision ||
+	   msg.body_lines_ptr != body_ptr ||
+	   msg.body_lines_len != body_len {
+		lines = len(wrapped_lines(msg.body, wrap_w, BODY_FS, .Cards))
+		msg.body_lines = lines
+		msg.body_lines_w = wrap_w
+		msg.body_lines_scale = UI_SCALE
+		msg.body_lines_rev = text_metrics_revision
+		msg.body_lines_ptr = body_ptr
+		msg.body_lines_len = body_len
+	}
 	if run.sender != "" &&
 	   msg.sender_id == run.sender &&
 	   at >= run.start &&

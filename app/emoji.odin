@@ -61,6 +61,7 @@ emoji_pixels: map[string][]u8
 // no set draws fall back to the text glyph.
 @(private)
 text_emoji :: proc(text: string) -> ^rl.Texture2D {
+	if len(text) == 0 || (len(text) == 1 && text[0] < 0x80) {return nil}
 	if strings.contains(text, "\uFE0E") {return nil}
 	r, _ := utf8.decode_rune_in_string(text)
 	if !unicode.is_emoji_extended_pictographic(r) &&
@@ -129,6 +130,7 @@ load_emoji_catalog :: proc() {
 		fmt.eprintfln("emoji: catalog missing: %v", err)
 		return
 	}
+	if cap(emoji_catalog) < 2048 {reserve(&emoji_catalog, 2048)}
 	catalog_append(data)
 	emoji_base_rows = len(emoji_catalog)
 }
@@ -185,7 +187,8 @@ emoji_set_load :: proc(set: Emoji_Set) {
 			fmt.eprintfln("emoji: couldn't read %s: %v", extras, err)
 		} else {
 			emoji_extras = data
-			catalog_append(data)
+			if cap(emoji_catalog) < 2048 {reserve(&emoji_catalog, 2048)}
+	catalog_append(data)
 		}
 	}
 
@@ -198,6 +201,7 @@ emoji_set_load :: proc(set: Emoji_Set) {
 		return
 	}
 	emoji_pack = pack
+	if cap(emoji_pixels) < len(emoji_catalog) {reserve(&emoji_pixels, len(emoji_catalog))}
 	group := Emoji_Group.Smileys
 	for &entry, i in emoji_catalog {
 		if i >= emoji_base_rows {

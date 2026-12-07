@@ -59,7 +59,10 @@ ensure_target :: proc(t: ^Target, w, h: i32) -> bool {
 	if w <= 0 || h <= 0 {
 		return false
 	}
-	tex := sdl.CreateTexture(state.renderer, .RGBA32, .TARGET, w, h)
+	// ARGB8888 matches SDL's software XRGB8888 window surface byte order,
+	// avoiding a per-pixel swizzle on every full-screen composite blit.
+	fmt_pix: sdl.PixelFormat = saturation.software ? .ARGB8888 : .RGBA32
+	tex := sdl.CreateTexture(state.renderer, fmt_pix, .TARGET, w, h)
 	track_texture(tex)
 	if tex == nil {
 		return false
@@ -81,7 +84,7 @@ frame_size :: proc() -> (w, h: i32) {
 // the window. The scale and viewport carry over, so the caller's
 // coordinates mean the same thing they did on screen. False means the
 // GPU refused the texture and the caller should just draw normally.
-BeginTarget :: proc(slot: int) -> bool {
+BeginTarget :: proc(slot: int, clear_target := true) -> bool {
 	w, h := frame_size()
 	if target_depth >= TARGET_DEPTH || !ensure_target(&targets[slot], w, h) {
 		return false
@@ -92,8 +95,10 @@ BeginTarget :: proc(slot: int) -> bool {
 		return false
 	}
 	target_depth += 1
-	sdl.SetRenderDrawColor(state.renderer, 0, 0, 0, 0)
-	sdl.RenderClear(state.renderer)
+	if clear_target {
+		sdl.SetRenderDrawColor(state.renderer, 0, 0, 0, 0)
+		sdl.RenderClear(state.renderer)
+	}
 	sdl.SetRenderScale(state.renderer, saved.scale.x, saved.scale.y)
 	if saved.had_vp {
 		sdl.SetRenderViewport(state.renderer, &saved.viewport)
@@ -144,18 +149,27 @@ begin_raw :: proc() -> View_State {
 
 // Put a target back on the window. `scale` grows or shrinks it about
 // the center, which is how a whole modal layer lifts in and falls away.
-DrawTarget :: proc(slot: int, alpha: f32, scale: f32 = 1) {
+DrawTarget :: proc(slot: int, alpha: f32, scale: f32 = 1, opaque := false) {
 	t := targets[slot]
 	if t.tex == nil || alpha <= 0 {
 		return
 	}
 	saved := begin_raw()
 	defer restore_view(saved)
+	no_blend := opaque && alpha >= 1 && scale == 1
+	if no_blend {
+		sdl.SetTextureBlendMode(t.tex, {})
+		sdl.SetTextureScaleMode(t.tex, .NEAREST)
+	}
 	sdl.SetTextureAlphaMod(t.tex, u8(clamp(alpha, 0, 1) * 255))
 	w, h := f32(t.w) * scale, f32(t.h) * scale
 	dest := sdl.FRect{(f32(t.w) - w) / 2, (f32(t.h) - h) / 2, w, h}
 	sdl.RenderTexture(state.renderer, t.tex, nil, &dest)
 	sdl.SetTextureAlphaMod(t.tex, 255)
+	if no_blend {
+		sdl.SetTextureScaleMode(t.tex, .LINEAR)
+		sdl.SetTextureBlendMode(t.tex, {.BLEND})
+	}
 }
 
 // The same target, out of focus. Drawn over the sharp one at a rising
@@ -176,11 +190,11 @@ DrawTargetBlurred :: proc(slot: int, alpha: f32) {
 			break
 		}
 		sdl.SetRenderTarget(state.renderer, blur_chain[i].tex)
-		sdl.SetRenderDrawColor(state.renderer, 0, 0, 0, 0)
-		sdl.RenderClear(state.renderer)
 		dest := sdl.FRect{0, 0, f32(w), f32(h)}
+		sdl.SetTextureBlendMode(src.tex, {})
 		sdl.SetTextureAlphaMod(src.tex, 255)
 		sdl.RenderTexture(state.renderer, src.tex, nil, &dest)
+		sdl.SetTextureBlendMode(src.tex, {.BLEND})
 		src = blur_chain[i]
 		built = i + 1
 	}
@@ -189,21 +203,24 @@ DrawTargetBlurred :: proc(slot: int, alpha: f32) {
 	// bilinear-filters the reconstruction at every step.
 	for i := built - 2; i >= 0; i -= 1 {
 		sdl.SetRenderTarget(state.renderer, blur_chain[i].tex)
-		sdl.SetRenderDrawColor(state.renderer, 0, 0, 0, 0)
-		sdl.RenderClear(state.renderer)
 		dest := sdl.FRect{0, 0, f32(blur_chain[i].w), f32(blur_chain[i].h)}
+		sdl.SetTextureBlendMode(src.tex, {})
 		sdl.SetTextureAlphaMod(src.tex, 255)
 		sdl.RenderTexture(state.renderer, src.tex, nil, &dest)
+		sdl.SetTextureBlendMode(src.tex, {.BLEND})
 		src = blur_chain[i]
 	}
 	sdl.SetRenderTarget(state.renderer, saved.target)
 	if src.tex == t.tex && alpha < 1 {
 		return // no scratch texture; the caller already drew the sharp frame
 	}
+	no_blend := alpha >= 1
+	if no_blend {sdl.SetTextureBlendMode(src.tex, {})}
 	sdl.SetTextureAlphaMod(src.tex, u8(clamp(alpha, 0, 1) * 255))
 	dest := sdl.FRect{0, 0, f32(t.w), f32(t.h)}
 	sdl.RenderTexture(state.renderer, src.tex, nil, &dest)
 	sdl.SetTextureAlphaMod(src.tex, 255)
+	if no_blend {sdl.SetTextureBlendMode(src.tex, {.BLEND})}
 }
 
 // Copy one target onto another, whole. Used to hold the frame that was
@@ -216,10 +233,12 @@ CopyTarget :: proc(dst_slot, src_slot: int) -> bool {
 	saved := begin_raw()
 	defer restore_view(saved)
 	sdl.SetRenderTarget(state.renderer, targets[dst_slot].tex)
-	sdl.SetRenderDrawColor(state.renderer, 0, 0, 0, 0)
-	sdl.RenderClear(state.renderer)
+	sdl.SetTextureBlendMode(src.tex, {})
+	sdl.SetTextureScaleMode(src.tex, .NEAREST)
 	sdl.SetTextureAlphaMod(src.tex, 255)
 	sdl.RenderTexture(state.renderer, src.tex, nil, nil)
+	sdl.SetTextureScaleMode(src.tex, .LINEAR)
+	sdl.SetTextureBlendMode(src.tex, {.BLEND})
 	return true
 }
 

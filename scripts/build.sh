@@ -126,6 +126,12 @@ native_env() {
       inputs+=("$dir/usr/lib/$file.tbd")
     done
   fi
+  local cc_lib_dirs=() cxx_lib_dirs=() search_line
+  search_line="$(cc -print-search-dirs 2>/dev/null | sed -n 's/^libraries: =*//p')"
+  IFS=: read -r -a cc_lib_dirs <<<"$search_line"
+  search_line="$(c++ -print-search-dirs 2>/dev/null | sed -n 's/^libraries: =*//p')"
+  IFS=: read -r -a cxx_lib_dirs <<<"$search_line"
+  local seen_libs=" "
   for module in libcurl cairo libwebp libarchive poppler-glib fontconfig freetype2 sdl3 gio-2.0 glib-2.0 libavformat libavcodec libavutil libswresample libcrypto webkit2gtk-4.1 mpv; do
     if pkg-config --exists "$module"; then
       flags+=("$module $(pkg-config --modversion "$module"): $(pkg-config --cflags --libs "$module")")
@@ -141,8 +147,15 @@ native_env() {
             if [ -f "$file" ]; then link_inputs+=("$file"); fi
           done
         done
-        for file in "$(cc -print-file-name="lib${word#-l}.so")" "$(cc -print-file-name="lib${word#-l}.a")" "$(cc -print-file-name="lib${word#-l}.dylib")"; do
-          if [ -f "$file" ]; then link_inputs+=("$file"); fi
+        case "$seen_libs" in
+        *" $word "*) continue ;;
+        esac
+        seen_libs+="$word "
+        for dir in "${cc_lib_dirs[@]}"; do
+          [ -n "$dir" ] || continue
+          for file in "$dir/lib${word#-l}.so" "$dir/lib${word#-l}.a" "$dir/lib${word#-l}.dylib"; do
+            if [ -f "$file" ]; then link_inputs+=("$file"); fi
+          done
         done
       done
     fi
@@ -157,9 +170,7 @@ native_env() {
   dir="$(cc -print-resource-dir 2>/dev/null || true)"
   if [ -n "$dir" ] && [ -d "$dir/include" ]; then inputs+=("$dir/include"); fi
   for word in libc.so libc.so.6 libm.so libm.so.6 libpthread.so libdl.so libc++.so libc++abi.so libstdc++.so libstdc++.so.6 libgcc.a libgcc_s.so; do
-    file="$(c++ -print-file-name="$word")"
-    if [ -f "$file" ]; then link_inputs+=("$file"); fi
-    for dir in "${link_dirs[@]}"; do
+    for dir in "${cxx_lib_dirs[@]}" "${link_dirs[@]}"; do
       if [ -n "$dir" ] && [ -f "$dir/$word" ]; then link_inputs+=("$dir/$word"); fi
     done
   done
@@ -559,8 +570,9 @@ if [ "${1:-}" != sources ]; then
   if [ "$(uname -s)" = Linux ]; then
     bash "$HERE/scripts/build-tts.sh"
     TTS="$HERE/vendor/sherpa-onnx"
+    TTS_LIB_KEY="$(build_cache_key tts-lib "$TTS/include" "$TTS/lib")"
     for speech in tts stt; do
-      SPEECH_KEY="$(native_key "speech $speech O2 Wall Wextra sdl3 curl glib av crypto pthread m ORIGIN/tts-lib" "$HERE/app/$speech.c" "$HERE/build/libwnipc.a" "$TTS/include" "$TTS/lib")"
+      SPEECH_KEY="$(native_key "speech $speech O2 Wall Wextra sdl3 curl glib av crypto pthread m ORIGIN/tts-lib $TTS_LIB_KEY" "$HERE/app/$speech.c" "$HERE/build/libwnipc.a")"
       if ! build_cache_fresh "$SPEECH_KEY" "$HERE/build/$speech.stamp" "$HERE/build/wn-$speech"; then
         rm -f "$HERE/build/$speech.stamp" "$HERE/build/wn-$speech"
         cc -O2 -Wall -Wextra -I"$TTS/include" "$HERE/app/$speech.c" "$HERE/build/libwnipc.a" \
@@ -809,13 +821,15 @@ fi
 # Remove the previous binaries first: overwriting one that is still
 # mapped by a running instance leaves a half-written file whose next
 # run segfaults in libc's init, long before main.
+MARMOT_LIB_KEY="$(build_cache_key marmot-lib "$BUNDLE/lib/libmarmot_c.a")"
 SMOKE_ODIN="$(odin root)"
-SMOKE_OBJECT_KEY="$(native_compile_key "smoke Odin default $SMOKE_ODIN" "$SMOKE_ODIN/base" "$SMOKE_ODIN/core" "$SMOKE_ODIN/shared" "$HERE/tests/smoke" "$HERE/marmot")"
-SMOKE_KEY="$(native_key "smoke Odin default $ODIN_SYS_KEY ${ODIN_ROOT:-}" "$SMOKE_ODIN/base" "$SMOKE_ODIN/core" "$HERE/tests/smoke" "$HERE/marmot" "$BUNDLE/lib/libmarmot_c.a")"
+SMOKE_ODIN_KEY="$(build_cache_key "smoke odin $SMOKE_ODIN" "$SMOKE_ODIN/base" "$SMOKE_ODIN/core" "$SMOKE_ODIN/shared")"
+SMOKE_OBJECT_KEY="$(native_compile_key "smoke Odin default $SMOKE_ODIN_KEY" "$HERE/tests/smoke" "$HERE/marmot")"
+SMOKE_KEY="$(native_key "smoke Odin default $ODIN_SYS_KEY $SMOKE_ODIN_KEY $MARMOT_LIB_KEY ${ODIN_ROOT:-}" "$HERE/tests/smoke" "$HERE/marmot")"
 native_odin_build smoke "$HERE/tests/smoke" "$SMOKE_ODIN" default "$SMOKE_OBJECT_KEY" "$SMOKE_KEY"
 # -o:speed: the STL orbit path needs it (200k tris: 20ms/step at
 # -o:minimal vs 3.4ms; 60fps budget is 16.6ms).
-APP_LIBS=("$BUNDLE/lib/libmarmot_c.a" "$HERE/build/libwnipc.a" "$HERE/build/libwndecoder.a" "$HERE/build/libwntimestamp.a" "$HERE/build/libwnws.a")
+APP_LIBS=("$HERE/build/libwnipc.a" "$HERE/build/libwndecoder.a" "$HERE/build/libwntimestamp.a" "$HERE/build/libwnws.a")
 case "$(uname -s)" in
 Linux)
   lld="$(clang -print-prog-name=ld.lld)"
@@ -841,7 +855,7 @@ esac
 if [ "${WN_STAGING:-0}" = 1 ]; then APP_ODIN_ARGS+=(-define:WN_STAGING=true); fi
 APP_INPUTS=("$HERE/app" "$HERE/marmot" "$HERE/lang" "$HERE/themes" "$CROP" "$HERE/vendor/common-passwords.txt" "$HERE/build/observability-tokens.toml")
 APP_OBJECT_KEY="$(native_compile_key "app Odin speed $ODIN_ENV" "${APP_INPUTS[@]}")"
-APP_KEY="$(native_key "app Odin speed $ODIN_LINK_ENV ${APP_ODIN_ARGS[*]}" "${APP_INPUTS[@]}" "${APP_LIBS[@]}")"
+APP_KEY="$(native_key "app Odin speed $ODIN_LINK_ENV $MARMOT_LIB_KEY ${APP_ODIN_ARGS[*]}" "${APP_INPUTS[@]}" "${APP_LIBS[@]}")"
 native_odin_build app "$HERE/app" "$ACTIVE_ODIN" speed "$APP_OBJECT_KEY" "$APP_KEY" "${APP_ODIN_ARGS[@]}"
 # Unused imports: fatal in CI, a warning locally so a work-in-progress
 # import does not block a build.

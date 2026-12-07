@@ -433,7 +433,7 @@ present_frame :: proc(
 	if !visible {return}
 	draw_start := time.tick_now()
 	timeline_drawn := !page_held
-	rl.BeginDrawing()
+	rl.BeginDrawing(clear_bg = len(render_commands) == 0)
 	rl.BeginMode2D(rl.Camera2D{zoom = UI_ZOOM})
 	draw_frame(render_commands)
 	video_mark_drawn(render_commands)
@@ -1299,7 +1299,7 @@ app_main :: proc() {
 				voice_poll()
 				if rl.IsWindowVisible() {
 					commands := build_layout(&ui, 0)
-					rl.BeginDrawing()
+					rl.BeginDrawing(clear_bg = len(commands) == 0)
 					rl.BeginMode2D(rl.Camera2D{zoom = UI_ZOOM})
 					render_nendo(commands)
 					rl.EndMode2D()

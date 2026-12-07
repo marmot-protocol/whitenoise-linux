@@ -125,7 +125,7 @@ wrapped_lines :: proc(
 	// Evict between frames: a nested link card may still be reading an
 	// outer paragraph's spans. Large misses use this frame's scratch space.
 	// ponytail: bounded wholesale eviction; use LRU if mixed long bodies churn.
-	if wrap_flush || wrap_bytes + bytes > WRAP_CACHE_BYTES || len(wrap_cache) >= 1024 {
+	if wrap_flush || wrap_bytes + bytes > WRAP_CACHE_BYTES || len(wrap_cache) >= 4096 {
 		wrap_flush = true
 		return lines[:]
 	}
@@ -171,6 +171,8 @@ plan_wrap_lines :: proc(
 			if mode == .Cards || mode == .Links {
 				scan_labels := labels
 				for scan := at; scan < end; scan += 1 {
+					b := text[scan]
+					if b != 'h' && b != 'n' && b != 'N' && b != '@' {continue}
 					label, _ := wrap_label_at(&scan_labels, scan)
 					if scan < label.end && scan >= label.start {scan = label.end - 1; continue}
 					if text_literal(fonts, scan) {continue}
@@ -181,7 +183,7 @@ plan_wrap_lines :: proc(
 							break
 						}
 					}
-					if text[scan] != 'h' {continue}
+					if b != 'h' {continue}
 					if next, url, ok := url_at(text[:limit], scan); ok {
 						if link_card(url, link_place(text, scan, next)) {
 							card_at, card_end = scan, next

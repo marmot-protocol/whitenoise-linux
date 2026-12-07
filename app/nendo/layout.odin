@@ -557,10 +557,10 @@ element_is_offscreen :: proc(bounding_box: ^Rect) -> bool {
 }
 
 @(private)
-calculate_final_layout :: proc(pass: Layout_Pass) {
+calculate_final_layout :: proc(pass: Layout_Pass, emit_commands := false) {
 	ctx := active_context
 	use_stored_bounding_boxes := pass == .Animated
-	generate_render_commands := pass != .Target
+	generate_render_commands := pass != .Target || emit_commands
 
 	// Calculate sizing along the X axis
 	text_elements := ctx.open_clip_element_stack
@@ -608,8 +608,7 @@ calculate_final_layout :: proc(pass: Layout_Pass) {
 			text_element_data.wrapped_lines.length += 1
 			continue
 		}
-		space_width :=
-			measure_text(" ", &container_element.text_config, ctx.measure_text_user_data).width
+		space_width := measure_text_cache_item.space_width
 		word_index := measure_text_cache_item.measured_words_start_index
 		for word_index != -1 {
 			if ctx.wrapped_text_lines.length > ctx.wrapped_text_lines.capacity - 1 {

@@ -388,8 +388,17 @@ draw_frame :: proc(render_commands: []nendo.Render_Command) {
 		}
 	}
 	pushing := page_push && page_t < 1
+	// Skip the off-screen composite target when motion is disabled and no
+	// page transition is running (nothing will read FRAME_SLOT back).
+	if !motion_on() && !pushing && page_t >= 1 {
+		render_nendo(render_commands)
+		reveal_step()
+		return
+	}
 	slot := pushing ? PUSH_SLOT : FRAME_SLOT
-	if !rl.BeginTarget(slot) {
+	// Root paints an opaque full-window fill or wash, so clear only when empty.
+	clear_slot := len(render_commands) == 0
+	if !rl.BeginTarget(slot, clear_slot) {
 		render_nendo(render_commands)
 		reveal_step()
 		return
@@ -399,13 +408,13 @@ draw_frame :: proc(render_commands: []nendo.Render_Command) {
 	rl.EndTarget()
 	// Retain the actual moving pair, not just its destination. A second
 	// navigation click can push the partially finished transition away.
-	if pushing && rl.BeginTarget(FRAME_SLOT) {
-		rl.DrawTarget(PUSH_SLOT, 1)
+	if pushing && rl.BeginTarget(FRAME_SLOT, false) {
+		rl.DrawTarget(PUSH_SLOT, 1, opaque = true)
 		draw_page_transition()
 		rl.EndTarget()
 		slot = FRAME_SLOT
 	}
-	rl.DrawTarget(slot, 1)
+	rl.DrawTarget(slot, 1, opaque = true)
 	if !page_push {
 		draw_page_transition()
 	}
@@ -684,6 +693,7 @@ render_range :: proc(
 				tint = overlay_colors[len(overlay_colors) - 1]
 			}
 			texture := (^rl.Texture2D)(config.image)
+			decor_ensure(texture)
 			if uintptr(render_command.user_data) == STICKER_IMAGE {
 				sticker_draw(texture, bounds, render_command.id, nendo_color(tint))
 				continue

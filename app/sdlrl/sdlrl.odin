@@ -20,6 +20,7 @@ import "core:c/libc"
 import "core:fmt"
 import "core:math"
 import "core:mem"
+import "core:mem/virtual"
 import "core:os"
 import "core:strings"
 import "core:sync"
@@ -146,12 +147,17 @@ State :: struct {
 	touch_lifting:  bool,
 	touch_lifted:   bool,
 	text_input:     bool, // text-input-v3 enabled (raises a phone's keyboard)
+	// rendering state
+	draw_blend_none: bool,
 	// text engine
 	pixel_scale:    f32, // glyph rasterization multiplier (dpi * zoom)
 	fonts:          [dynamic]Font_File,
 	stacks:         map[u16][]int, // font id -> indices into fonts
 	font_selection: map[u16]u16, // logical id -> preloaded stack id
-	glyphs:         map[u64]Glyph,
+	glyphs:         map[u64]Glyph, // (file, px, chalk, r) -> shared metrics + atlas rect
+	stack_glyphs:   map[u64]Glyph, // (stack_id, px, chalk, r) -> resolved glyph (skips stack search)
+	ascii_cache:    map[u64]^Ascii_Table, // (stack_id, px, chalk) -> direct-indexed ASCII table
+	atlases:        [dynamic]Glyph_Atlas,
 	ascents:        map[u64]f32, // (file, px) -> ascent in atlas px
 	text_image:     proc(text: string) -> ^Texture2D,
 }
@@ -162,7 +168,17 @@ state: State
 @(private)
 callback_allocator: mem.Allocator
 @(private)
+text_mutex: sync.Mutex
+@(private)
 live_textures: map[^sdl.Texture]bool
+
+@(private)
+font_allocator :: #force_inline proc() -> mem.Allocator {
+	when #config(WN_RELOAD, false) {
+		if callback_allocator.procedure != nil {return callback_allocator}
+	}
+	return runtime.default_context().allocator
+}
 
 @(private)
 track_texture :: proc(tex: ^sdl.Texture) {
@@ -195,20 +211,47 @@ when #config(WN_RELOAD, false) {
 Font_File :: struct {
 	path:      string,
 	data:      []u8,
+	mapped:    bool, // true when backed by virtual.map_file_from_path
+	loaded:    bool, // true after ensure_font_loaded has run
 	info:      stbtt.fontinfo,
 	ok:        bool,
 	cjk_scale: f32,
 }
 
 @(private)
-Glyph :: struct {
-	tex:     ^sdl.Texture, // nil = whitespace or missing
+ATLAS_SIZE :: i32(1024)
+@(private)
+ATLAS_PAD :: i32(1)
+
+@(private)
+Glyph_Atlas :: struct {
+	tex:     ^sdl.Texture,
 	w, h:    i32,
-	xoff:    i32,
-	yoff:    i32,
-	advance: f32, // atlas px
-	file:    int, // which stack font resolved it
-	icon:    bool, // laid out and centered by ink (see IconFont)
+	pen_x:   i32,
+	pen_y:   i32,
+	shelf_h: i32,
+}
+
+@(private)
+Glyph :: struct {
+	atlas:      i32, // -1 = not rasterized, whitespace, or missing
+	src:        sdl.FRect, // pixel rect inside state.atlases[atlas]
+	w, h:       i32,
+	xoff:       i32,
+	yoff:       i32,
+	advance:    f32, // atlas px
+	ascent:     f32, // atlas px
+	file:       int, // which stack font resolved it
+	cjk:        bool,
+	icon:       bool, // laid out and centered by ink (see IconFont)
+	has_ink:    bool,
+	rasterized: bool,
+}
+
+@(private)
+Ascii_Table :: struct {
+	glyphs: [128]Glyph,
+	valid:  [128]bool,
 }
 
 // Font id whose glyphs are icons, set once by the app. Icons are boxed
@@ -321,6 +364,7 @@ InitWindow :: proc(
 	state.touch_active, state.touch_lifted = state.touch, state.touch
 	_ = sdl.SetRenderVSync(state.renderer, 1)
 	_ = sdl.SetRenderDrawBlendMode(state.renderer, {.BLEND})
+	state.draw_blend_none = false
 	init_saturation()
 	// Text input stays off until a field asks for it: on Wayland it
 	// drives text-input-v3, and enabling it for the life of the window
@@ -810,6 +854,33 @@ CloseWindow :: proc() {
 	}
 	// Renderer destruction (or the reload texture registry) owns these textures.
 	chalk_grain, chalk_stroke = nil, nil
+	soft_tex = nil
+	targets = {}
+	blur_chain = {}
+	target_depth = 0
+	clear(&state.atlases)
+	sync.lock(&text_mutex)
+	clear(&state.glyphs)
+	clear(&state.stack_glyphs)
+	clear_ascii_cache()
+	when #config(WN_RELOAD, false) {
+		delete(state.atlases); state.atlases = {}
+		delete(state.glyphs); state.glyphs = {}
+		delete(state.stack_glyphs); state.stack_glyphs = {}
+		delete(state.ascii_cache); state.ascii_cache = {}
+		delete(state.ascents); state.ascents = {}
+		for _, indices in state.stacks {delete(indices, font_allocator())}
+		delete(state.stacks); state.stacks = {}
+		delete(state.font_selection); state.font_selection = {}
+		for f in state.fonts {
+			delete(f.path, font_allocator())
+			if len(f.data) > 0 {
+				if f.mapped {virtual.unmap_file(f.data)} else {delete(f.data, font_allocator())}
+			}
+		}
+		delete(state.fonts); state.fonts = {}
+	}
+	sync.unlock(&text_mutex)
 }
 
 SetTargetFPS :: proc(fps: i32) {} 	// vsync paces the loop
@@ -1066,11 +1137,13 @@ Preedit :: proc() -> string {
 	return state.preedit
 }
 
-BeginDrawing :: proc() {
+BeginDrawing :: proc(clear_bg := true) {
 	begin_saturation()
 	sdl.SetRenderScale(state.renderer, 1, 1)
-	sdl.SetRenderDrawColor(state.renderer, 0, 0, 0, 255)
-	sdl.RenderClear(state.renderer)
+	if clear_bg {
+		sdl.SetRenderDrawColor(state.renderer, 0, 0, 0, 255)
+		sdl.RenderClear(state.renderer)
+	}
 }
 
 BeginMode2D :: proc(camera: Camera2D) {
@@ -1478,6 +1551,7 @@ DrawTrianglesClipped :: proc(vertices: []Vertex, x, y, w, h: f32, texture: ^Text
 		return // tile fully scrolled out of the scissor
 	}
 	sdl.SetRenderClipRect(state.renderer, &clip)
+	if texture == nil {ensure_draw_blend(false)}
 	tex := texture != nil ? texture.tex : nil
 	sdl.RenderGeometry(state.renderer, tex, raw_data(vertices), c.int(len(vertices)), nil, 0)
 	sdl.SetRenderClipRect(state.renderer, had_prev ? &prev : nil)
@@ -1486,7 +1560,16 @@ DrawTrianglesClipped :: proc(vertices: []Vertex, x, y, w, h: f32, texture: ^Text
 // ── Drawing (called by the nendo renderer) ───────────────────────────
 
 @(private)
-set_color :: proc(color: Color) {
+ensure_draw_blend :: #force_inline proc(opaque: bool) {
+	if opaque != state.draw_blend_none {
+		sdl.SetRenderDrawBlendMode(state.renderer, opaque ? {} : {.BLEND})
+		state.draw_blend_none = opaque
+	}
+}
+
+@(private)
+set_color :: #force_inline proc(color: Color) {
+	ensure_draw_blend(color.a == 255)
 	sdl.SetRenderDrawColor(state.renderer, color.r, color.g, color.b, color.a)
 }
 
@@ -1523,6 +1606,7 @@ DrawRectangleGradientH :: proc(x, y, w, h: f32, left, right: Color) {
 		{position = {x, y + h}, color = l},
 	}
 	indices := [6]c.int{0, 1, 2, 0, 2, 3}
+	ensure_draw_blend(left.a == 255 && right.a == 255)
 	sdl.RenderGeometry(state.renderer, nil, raw_data(vertices[:]), 4, raw_data(indices[:]), 6)
 }
 
@@ -1566,14 +1650,105 @@ EndScissorMode :: proc() {
 
 @(private = "file")
 CURVE_STEPS :: 64
+@(private = "file")
+CURVE_BUCKETS :: [7]int{8, 12, 16, 24, 32, 48, 64}
 
 @(private = "file")
-curve_sampling :: proc(radius, sweep: f32) -> (steps: int, half_fringe: f32) {
+Curve_Tables :: struct {
+	ready:           bool,
+	sincos:          [len(CURVE_BUCKETS)][CURVE_STEPS + 1][2]f32,
+	rounded_indices: [len(CURVE_BUCKETS)][4 * (CURVE_STEPS + 1) * 9]c.int,
+	corner_indices:  [len(CURVE_BUCKETS)][4 * CURVE_STEPS * 9]c.int,
+	arc_indices:     [CURVE_STEPS * 18]c.int,
+}
+
+@(private = "file")
+curve_tables: Curve_Tables
+
+@(private = "file")
+ensure_curve_tables :: proc() {
+	if curve_tables.ready {return}
+	for steps, b in CURVE_BUCKETS {
+		step := (math.PI / 2) / f32(steps)
+		for i in 0 ..= steps {
+			if i == 0 {
+				curve_tables.sincos[b][i] = {0, 1}
+			} else if i == steps {
+				curve_tables.sincos[b][i] = {1, 0}
+			} else {
+				s, c := math.sincos(f32(i) * step)
+				curve_tables.sincos[b][i] = {s, c}
+			}
+		}
+		stride := steps + 1
+		count := 4 * stride
+		for p in 0 ..< count {
+			a := c.int(1 + p * 2)
+			nb := c.int(1 + (p + 1) % count * 2)
+			base := p * 9
+			curve_tables.rounded_indices[b][base + 0] = 0
+			curve_tables.rounded_indices[b][base + 1] = a
+			curve_tables.rounded_indices[b][base + 2] = nb
+			curve_tables.rounded_indices[b][base + 3] = a
+			curve_tables.rounded_indices[b][base + 4] = a + 1
+			curve_tables.rounded_indices[b][base + 5] = nb
+			curve_tables.rounded_indices[b][base + 6] = nb
+			curve_tables.rounded_indices[b][base + 7] = a + 1
+			curve_tables.rounded_indices[b][base + 8] = nb + 1
+		}
+		// Per-corner quarter-fan indices for opaque software fast path:
+		// each corner has 1 center vertex + 2*(steps+1) ring vertices.
+		v_per_corner := 1 + 2 * stride
+		for corner in 0 ..< 4 {
+			c_vbase := c.int(corner * v_per_corner)
+			for i in 0 ..< steps {
+				a := c_vbase + c.int(1 + i * 2)
+				nb := a + 2
+				base := (corner * steps + i) * 9
+				curve_tables.corner_indices[b][base + 0] = c_vbase
+				curve_tables.corner_indices[b][base + 1] = a
+				curve_tables.corner_indices[b][base + 2] = nb
+				curve_tables.corner_indices[b][base + 3] = a
+				curve_tables.corner_indices[b][base + 4] = a + 1
+				curve_tables.corner_indices[b][base + 5] = nb
+				curve_tables.corner_indices[b][base + 6] = nb
+				curve_tables.corner_indices[b][base + 7] = a + 1
+				curve_tables.corner_indices[b][base + 8] = nb + 1
+			}
+		}
+	}
+	for i in 0 ..< CURVE_STEPS {
+		for j in 0 ..< 3 {
+			a := c.int(i * 4 + j)
+			base := i * 18 + j * 6
+			curve_tables.arc_indices[base + 0] = a
+			curve_tables.arc_indices[base + 1] = a + 1
+			curve_tables.arc_indices[base + 2] = a + 4
+			curve_tables.arc_indices[base + 3] = a + 4
+			curve_tables.arc_indices[base + 4] = a + 1
+			curve_tables.arc_indices[base + 5] = a + 5
+		}
+	}
+	curve_tables.ready = true
+}
+
+@(private = "file")
+curve_bucket :: proc(raw_steps: int) -> (bucket: int, steps: int) {
+	for s, b in CURVE_BUCKETS {
+		if raw_steps <= s {return b, s}
+	}
+	return len(CURVE_BUCKETS) - 1, CURVE_STEPS
+}
+
+@(private = "file")
+curve_sampling :: proc(radius, sweep: f32) -> (bucket: int, steps: int, half_fringe: f32) {
 	scale: f32
 	sdl.GetRenderScale(state.renderer, &scale, nil)
 	// SDL's CPU renderer truncates vertex positions to whole pixels.
 	// A 1.5-pixel ramp keeps the two edges of a diagonal fringe apart.
-	return clamp(int(radius * sweep * scale / 4), 8, CURVE_STEPS), 0.75 / scale
+	raw := clamp(int(radius * sweep * scale / 4), 8, CURVE_STEPS)
+	bucket, steps = curve_bucket(raw)
+	return bucket, steps, 0.75 / scale
 }
 
 // Filled rounded rectangle with an alpha fringe around each corner.
@@ -1588,6 +1763,7 @@ DrawRectangleRoundedPx :: proc(x, y, w, h, corner_radius: f32, color: Color) {
 		DrawRectangleRec(x, y, w, h, color)
 		return
 	}
+	ensure_curve_tables()
 
 	fcolor := sdl.FColor {
 		f32(color.r) / 255,
@@ -1603,53 +1779,104 @@ DrawRectangleRoundedPx :: proc(x, y, w, h, corner_radius: f32, color: Color) {
 		{x + w - radius, y + h - radius},
 		{x + radius, y + h - radius},
 	}
-	steps, half_fringe := curve_sampling(radius, math.PI / 2)
+	bucket, steps, half_fringe := curve_sampling(radius, math.PI / 2)
+	lut := &curve_tables.sincos[bucket]
 	stride := steps + 1
+
+	// On the CPU software renderer, SDL_RenderGeometry rasterizes every interior
+	// pixel through a slow per-pixel triangle loop. For opaque rounded rects,
+	// fill the interior with SIMD RenderFillRects and triangulate only the 4 corners.
+	if saturation.software && color.a == 255 && (w > 2 * radius + 2 || h > 2 * radius + 2) {
+		set_color(color)
+		rects: [3]sdl.FRect
+		rc := 0
+		if w > 2 * radius {
+			rects[rc] = {x + radius, y, w - 2 * radius, h}
+			rc += 1
+		}
+		if h > 2 * radius {
+			rects[rc] = {x, y + radius, radius, h - 2 * radius}
+			rc += 1
+			rects[rc] = {x + w - radius, y + radius, radius, h - 2 * radius}
+			rc += 1
+		}
+		if rc > 0 {sdl.RenderFillRects(state.renderer, &rects[0], c.int(rc))}
+
+		v_per_corner := 1 + 2 * stride
+		vertices: [4 * (1 + 2 * (CURVE_STEPS + 1))]sdl.Vertex = ---
+		for corner in 0 ..< 4 {
+			cx, cy := centers[corner].x, centers[corner].y
+			c_base := corner * v_per_corner
+			vertices[c_base] = {
+				position = {cx, cy},
+				color    = fcolor,
+			}
+		}
+		for i in 0 ..= steps {
+			sin, cos := lut[i][0], lut[i][1]
+			fringe := min(half_fringe, radius * min(sin, cos))
+			outer_color := fringe == 0 ? fcolor : clear
+			r_in, r_out := radius - fringe, radius + fringe
+			directions := [4]sdl.FPoint{{-cos, -sin}, {sin, -cos}, {cos, sin}, {-sin, cos}}
+			for dir, corner in directions {
+				cx, cy := centers[corner].x, centers[corner].y
+				a := corner * v_per_corner + 1 + i * 2
+				vertices[a] = {
+					position = {cx + dir.x * r_in, cy + dir.y * r_in},
+					color    = fcolor,
+				}
+				vertices[a + 1] = {
+					position = {cx + dir.x * r_out, cy + dir.y * r_out},
+					color    = outer_color,
+				}
+			}
+		}
+		ensure_draw_blend(false)
+		sdl.RenderGeometry(
+			state.renderer,
+			nil,
+			&vertices[0],
+			c.int(4 * v_per_corner),
+			&curve_tables.corner_indices[bucket][0],
+			c.int(4 * steps * 9),
+		)
+		return
+	}
+
 	count := 4 * stride
-	step := (math.PI / 2) / f32(steps)
 	vertices: [1 + 8 * (CURVE_STEPS + 1)]sdl.Vertex = ---
-	indices: [4 * (CURVE_STEPS + 1)][9]c.int = ---
 	vertices[0] = {
 		position = {x + w / 2, y + h / 2},
 		color    = fcolor,
 	}
 	for i in 0 ..= steps {
-		sin, cos: f32
-		switch i {
-		case 0:
-			sin, cos = 0, 1
-		case steps:
-			sin, cos = 1, 0
-		case:
-			sin, cos = math.sincos(f32(i) * step)
-		}
+		sin, cos := lut[i][0], lut[i][1]
 		// Taper to zero at the tangents so straight edges stay sharp.
 		fringe := min(half_fringe, radius * min(sin, cos))
 		// Coincident vertices need matching alpha when the fringe collapses.
 		outer_color := fringe == 0 ? fcolor : clear
+		r_in, r_out := radius - fringe, radius + fringe
 		directions := [4]sdl.FPoint{{-cos, -sin}, {sin, -cos}, {cos, sin}, {-sin, cos}}
 		for dir, corner in directions {
 			cx, cy := centers[corner].x, centers[corner].y
-			p := corner * stride + i
-			a := c.int(1 + p * 2)
-			b := c.int(1 + (p + 1) % count * 2)
+			a := 1 + (corner * stride + i) * 2
 			vertices[a] = {
-				position = {cx + dir.x * (radius - fringe), cy + dir.y * (radius - fringe)},
+				position = {cx + dir.x * r_in, cy + dir.y * r_in},
 				color    = fcolor,
 			}
 			vertices[a + 1] = {
-				position = {cx + dir.x * (radius + fringe), cy + dir.y * (radius + fringe)},
+				position = {cx + dir.x * r_out, cy + dir.y * r_out},
 				color    = outer_color,
 			}
-			indices[p] = {0, a, b, a, a + 1, b, b, a + 1, b + 1}
 		}
 	}
+	ensure_draw_blend(false)
 	sdl.RenderGeometry(
 		state.renderer,
 		nil,
 		&vertices[0],
 		c.int(1 + count * 2),
-		&indices[0][0],
+		&curve_tables.rounded_indices[bucket][0],
 		c.int(count * 9),
 	)
 }
@@ -1661,6 +1888,7 @@ DrawArc :: proc(cx, cy, radius, start_deg, end_deg, thickness: f32, color: Color
 		return
 	}
 	if radius <= 0 || color.a == 0 || start_deg == end_deg {return}
+	ensure_curve_tables()
 	fcolor := sdl.FColor {
 		f32(color.r) / 255,
 		f32(color.g) / 255,
@@ -1669,26 +1897,52 @@ DrawArc :: proc(cx, cy, radius, start_deg, end_deg, thickness: f32, color: Color
 	}
 	inner := max(radius - max(thickness, 1), 0)
 	sweep := end_deg - start_deg
-	steps, half_fringe := curve_sampling(radius, abs(sweep) * math.PI / 180)
+	bucket, steps, half_fringe := curve_sampling(radius, abs(sweep) * math.PI / 180)
 	step := sweep / f32(steps)
-	vertices: [4 * (CURVE_STEPS + 1)]sdl.Vertex = ---
-	indices: [CURVE_STEPS][3][6]c.int = ---
-	for i in 0 ..= steps {
-		angle := i == steps ? end_deg : start_deg + f32(i) * step
-		sin, cos: f32
-		switch angle {
-		case 0, 360:
-			sin, cos = 0, 1
+	step_rad := radius * abs(step) * (math.PI / 180)
+	// Fast path for the 4 standard 90-degree border quadrants (zero sincos calls).
+	quadrant := -1
+	if sweep == 90 {
+		switch start_deg {
+		case 0:
+			quadrant = 0
 		case 90:
-			sin, cos = 1, 0
+			quadrant = 1
 		case 180:
-			sin, cos = 0, -1
+			quadrant = 2
 		case 270:
-			sin, cos = -1, 0
-		case:
-			sin, cos = math.sincos(angle * math.PI / 180)
+			quadrant = 3
 		}
-		fringe := min(half_fringe, radius * abs(step) * (math.PI / 180) * f32(min(i, steps - i)))
+	}
+	lut := &curve_tables.sincos[bucket]
+	vertices: [4 * (CURVE_STEPS + 1)]sdl.Vertex = ---
+	for i in 0 ..= steps {
+		sin, cos: f32
+		switch quadrant {
+		case 0:
+			sin, cos = lut[i][0], lut[i][1]
+		case 1:
+			sin, cos = lut[i][1], -lut[i][0]
+		case 2:
+			sin, cos = -lut[i][0], -lut[i][1]
+		case 3:
+			sin, cos = -lut[i][1], lut[i][0]
+		case:
+			angle := i == steps ? end_deg : start_deg + f32(i) * step
+			switch angle {
+			case 0, 360:
+				sin, cos = 0, 1
+			case 90:
+				sin, cos = 1, 0
+			case 180:
+				sin, cos = 0, -1
+			case 270:
+				sin, cos = -1, 0
+			case:
+				sin, cos = math.sincos(angle * math.PI / 180)
+			}
+		}
+		fringe := min(half_fringe, step_rad * f32(min(i, steps - i)))
 		outer_band := radius - fringe
 		inner_band := inner > 0 ? inner + fringe : 0
 		peak := fcolor.a
@@ -1709,18 +1963,14 @@ DrawArc :: proc(cx, cy, radius, start_deg, end_deg, thickness: f32, color: Color
 				color    = fc,
 			}
 		}
-		if i == steps {break}
-		for j in 0 ..< 3 {
-			a := c.int(i * 4 + j)
-			indices[i][j] = {a, a + 1, a + 4, a + 4, a + 1, a + 5}
-		}
 	}
+	ensure_draw_blend(false)
 	sdl.RenderGeometry(
 		state.renderer,
 		nil,
 		&vertices[0],
 		c.int(4 * (steps + 1)),
-		&indices[0][0][0],
+		&curve_tables.arc_indices[0],
 		c.int(18 * steps),
 	)
 }
@@ -1733,61 +1983,104 @@ SetPixelScale :: proc(scale: f32) {
 	state.pixel_scale = max(scale, 0.1)
 }
 
+@(private)
+clear_ascii_cache :: proc() {
+	alloc := font_allocator()
+	for _, tbl in state.ascii_cache {free(tbl, alloc)}
+	clear(&state.ascii_cache)
+}
+
+@(private)
+ensure_font_loaded :: proc(file_idx: int) -> bool {
+	if file_idx < 0 || file_idx >= len(state.fonts) {return false}
+	file := &state.fonts[file_idx]
+	if file.loaded {return file.ok}
+	file.loaded = true
+	mapped_data, map_err := virtual.map_file_from_path(file.path, {.Read})
+	if map_err == nil && len(mapped_data) > 0 {
+		file.data = mapped_data
+		file.mapped = true
+	} else {
+		alloc := font_allocator()
+		data, err := os.read_entire_file(file.path, alloc)
+		if err != nil || len(data) == 0 {
+			delete(data, alloc)
+			return false
+		}
+		file.data = data
+		file.mapped = false
+	}
+	offset := stbtt.GetFontOffsetForIndex(raw_data(file.data), 0)
+	file.ok = bool(stbtt.InitFont(&file.info, raw_data(file.data), offset))
+	if file.ok && stbtt.FindGlyphIndex(&file.info, '田') != 0 {
+		x0, y0, x1, y1: c.int
+		stbtt.GetCodepointBox(&file.info, '田', &x0, &y0, &x1, &y1)
+		ink := f32(y1 - y0) * stbtt.ScaleForPixelHeight(&file.info, 1)
+		if ink > 0 {file.cjk_scale = 0.8 / ink}
+	}
+	return file.ok
+}
+
 // Register a font id as an ordered fallback stack of files (first hit
-// per glyph wins). Missing files are skipped. The optional image resolver
-// shares the app's emoji cache between text measurement and drawing.
+// per glyph wins). Missing files are skipped. Font files are memory-mapped
+// and parsed lazily on first glyph lookup so unused theme/fallback faces
+// cost nothing at startup.
 LoadFontStack :: proc(
 	font_id: u16,
 	paths: []cstring,
 	text_image: proc(text: string) -> ^Texture2D = nil,
 ) {
+	sync.lock(&text_mutex)
+	defer sync.unlock(&text_mutex)
+	alloc := font_allocator()
+	context.allocator = alloc
 	if text_image != nil {
 		state.text_image = text_image
 	}
-	indices := make([dynamic]int)
+	indices := make([dynamic]int, alloc)
 	for path in paths {
-		if !os.exists(string(path)) {
-			continue
-		}
+		if path == nil {continue}
+		pstr := string(path)
+		if len(pstr) == 0 {continue}
 		found := -1
 		for file, i in state.fonts {
-			if file.path == string(path) {
+			if file.path == pstr {
 				found = i
 				break
 			}
 		}
 		if found < 0 {
-			data, err := os.read_entire_file(string(path), context.allocator)
-			if err != nil {
-				continue
-			}
-			file := Font_File {
-				path = strings.clone(string(path)),
-				data = data,
-			}
-			offset := stbtt.GetFontOffsetForIndex(raw_data(data), 0)
-			file.ok = bool(stbtt.InitFont(&file.info, raw_data(data), offset))
-			if file.ok && stbtt.FindGlyphIndex(&file.info, '田') != 0 {
-				x0, y0, x1, y1: c.int
-				stbtt.GetCodepointBox(&file.info, '田', &x0, &y0, &x1, &y1)
-				ink := f32(y1 - y0) * stbtt.ScaleForPixelHeight(&file.info, 1)
-				if ink > 0 {file.cjk_scale = 0.8 / ink}
-			}
-			append(&state.fonts, file)
+			if !os.exists(pstr) {continue}
+			append(&state.fonts, Font_File{path = strings.clone(pstr, alloc)})
 			found = len(state.fonts) - 1
 		}
-		if state.fonts[found].ok {
-			append(&indices, found)
+		append(&indices, found)
+	}
+	same := false
+	if existing, ok := state.stacks[font_id]; ok && len(existing) == len(indices) {
+		same = true
+		for idx, i in existing {
+			if idx != indices[i] {same = false; break}
 		}
 	}
-	delete(state.stacks[font_id])
+	if same {
+		delete(indices)
+		state.font_selection[font_id] = font_id
+		return
+	}
+	delete(state.stacks[font_id], alloc)
 	state.stacks[font_id] = indices[:]
 	state.font_selection[font_id] = font_id
+	clear(&state.stack_glyphs)
+	clear_ascii_cache()
 }
 
 // Select a logical role without loading files or touching glyph
 // ownership. Selection is one level deep; physical stacks never alias.
 SelectFontStack :: proc(font_id, stack_id: u16) -> bool {
+	sync.lock(&text_mutex)
+	defer sync.unlock(&text_mutex)
+	context.allocator = font_allocator()
 	if _, loaded := state.stacks[stack_id]; !loaded {return false}
 	if current, registered := state.font_selection[font_id];
 	   registered && current == stack_id {return false}
@@ -1807,11 +2100,34 @@ glyph_key :: proc(file: int, px: u16, r: rune) -> u64 {
 }
 
 @(private)
+stack_glyph_key :: proc(font_id: u16, px: u16, chalk: bool, r: rune) -> u64 {
+	return u64(font_id) << 48 | u64(px) << 32 | (chalk ? u64(1) << 31 : 0) | u64(u32(r) & 0x1FFFFF)
+}
+
+@(private)
+ascii_table_key :: proc(font_id: u16, px: u16, chalk: bool) -> u64 {
+	return u64(font_id) << 32 | u64(px) << 16 | (chalk ? u64(1) : 0)
+}
+
+@(private)
+get_ascii_table :: proc(font_id: u16, px: u16, chalk: bool) -> ^Ascii_Table {
+	key := ascii_table_key(font_id, px, chalk)
+	if tbl, ok := state.ascii_cache[key]; ok {return tbl}
+	alloc := font_allocator()
+	context.allocator = alloc
+	tbl := new(Ascii_Table, alloc)
+	state.ascii_cache[key] = tbl
+	return tbl
+}
+
+@(private)
 font_ascent :: proc(file: int, px: u16) -> f32 {
 	key := u64(file) << 16 | u64(px)
 	if cached, ok := state.ascents[key]; ok {
 		return cached
 	}
+	if !ensure_font_loaded(file) {return 0}
+	context.allocator = font_allocator()
 	info := &state.fonts[file].info
 	ascent, descent, gap: c.int
 	stbtt.GetFontVMetrics(info, &ascent, &descent, &gap)
@@ -1821,14 +2137,82 @@ font_ascent :: proc(file: int, px: u16) -> f32 {
 	return value
 }
 
-// Resolve one rune through the font id's stack, rasterizing on first
-// use. Returns a whitespace/missing glyph with just an advance when no
-// stack font covers it.
 @(private)
-get_glyph :: proc(font_id: u16, px: u16, r: rune) -> (Glyph, int) {
+atlas_alloc :: proc(w, h: i32, bitmap: [^]u8, r: rune) -> (atlas_idx: i32, src: sdl.FRect, ok: bool) {
+	if state.renderer == nil || w <= 0 || h <= 0 || bitmap == nil {return -1, {}, false}
+	pw, ph := w + 2 * ATLAS_PAD, h + 2 * ATLAS_PAD
+	target_idx := i32(-1)
+	if pw <= ATLAS_SIZE && ph <= ATLAS_SIZE && len(state.atlases) > 0 {
+		last := &state.atlases[len(state.atlases) - 1]
+		if last.w == ATLAS_SIZE && last.h == ATLAS_SIZE {
+			if last.pen_x + pw > last.w {
+				last.pen_x = 0
+				last.pen_y += last.shelf_h
+				last.shelf_h = 0
+			}
+			if last.pen_y + ph <= last.h {
+				target_idx = i32(len(state.atlases) - 1)
+			}
+		}
+	}
+	if target_idx < 0 {
+		aw := max(ATLAS_SIZE, pw)
+		ah := max(ATLAS_SIZE, ph)
+		tex := sdl.CreateTexture(state.renderer, .RGBA32, .STATIC, aw, ah)
+		track_texture(tex)
+		if tex == nil {return -1, {}, false}
+		sdl.SetTextureBlendMode(tex, {.BLEND})
+		sdl.SetTextureScaleMode(tex, .LINEAR)
+		context.allocator = font_allocator()
+		append(&state.atlases, Glyph_Atlas{tex = tex, w = aw, h = ah})
+		target_idx = i32(len(state.atlases) - 1)
+	}
+	atlas := &state.atlases[target_idx]
+	px, py := atlas.pen_x, atlas.pen_y
+	atlas.pen_x += pw
+	if ph > atlas.shelf_h {atlas.shelf_h = ph}
+
+	// 1px transparent border around each glyph prevents bilinear bleed from neighbors.
+	rgba := make([]u8, int(pw) * int(ph) * 4, context.temp_allocator)
+	for row in 0 ..< int(h) {
+		dst_row := ((row + int(ATLAS_PAD)) * int(pw) + int(ATLAS_PAD)) * 4
+		src_row := row * int(w)
+		for col in 0 ..< int(w) {
+			a := bitmap[src_row + col]
+			if ChalkDrawn {
+				i := src_row + col
+				grain := chalk_hash(u32(i) ~ u32(r))
+				// Small static pores, not missing strokes: body text remains
+				// readable at 11 px, and icons keep their recognizable silhouette.
+				a = u8(u32(a) * (grain % 19 == 0 ? 145 : 218 + grain % 38) / 255)
+			}
+			d := dst_row + col * 4
+			rgba[d + 0] = 255
+			rgba[d + 1] = 255
+			rgba[d + 2] = 255
+			rgba[d + 3] = a
+		}
+	}
+	dst := sdl.Rect{c.int(px), c.int(py), c.int(pw), c.int(ph)}
+	sdl.UpdateTexture(atlas.tex, &dst, raw_data(rgba), c.int(pw * 4))
+	return target_idx, sdl.FRect{f32(px + ATLAS_PAD), f32(py + ATLAS_PAD), f32(w), f32(h)}, true
+}
+
+// Resolve one rune through the font id's stack. Metrics compute without
+// rasterizing so text measurement/wrapping never creates GPU uploads;
+// rasterization into the shared glyph atlas happens lazily on first draw.
+@(private)
+resolve_glyph_slow :: proc(
+	font_id: u16,
+	px: u16,
+	r: rune,
+	need_raster: bool,
+	table: ^Ascii_Table = nil,
+) -> Glyph {
+	context.allocator = font_allocator()
 	stack, ok := state.stacks[font_id]
 	if !ok || len(stack) == 0 {
-		return {advance = f32(px) / 2}, 0
+		return {atlas = -1, advance = f32(px) / 2}
 	}
 
 	// Private-use text follows the bundled Nerd Font convention. Theme
@@ -1839,6 +2223,17 @@ get_glyph :: proc(font_id: u16, px: u16, r: rune) -> (Glyph, int) {
 			   r >= 0xF0000 && r <= 0xFFFFD ||
 			   r >= 0x100000 && r <= 0x10FFFD) {
 		for candidate in state.stacks[IconFont] {
+			if ensure_font_loaded(candidate) &&
+			   stbtt.FindGlyphIndex(&state.fonts[candidate].info, r) != 0 {
+				file = candidate
+				break
+			}
+		}
+	}
+	if file < 0 {
+		for candidate in stack {
+			if !ensure_font_loaded(candidate) {continue}
+			if file < 0 {file = candidate}
 			if stbtt.FindGlyphIndex(&state.fonts[candidate].info, r) != 0 {
 				file = candidate
 				break
@@ -1846,13 +2241,7 @@ get_glyph :: proc(font_id: u16, px: u16, r: rune) -> (Glyph, int) {
 		}
 	}
 	if file < 0 {
-		file = stack[0]
-		for candidate in stack {
-			if stbtt.FindGlyphIndex(&state.fonts[candidate].info, r) != 0 {
-				file = candidate
-				break
-			}
-		}
+		return {atlas = -1, advance = f32(px) / 2}
 	}
 
 	// Separate cached chalk coverage from the untouched face. Switching back
@@ -1860,60 +2249,100 @@ get_glyph :: proc(font_id: u16, px: u16, r: rune) -> (Glyph, int) {
 	key := glyph_key(file, px, r) | (ChalkDrawn ? u64(1) << 39 : 0)
 	glyph, hit := state.glyphs[key]
 	if !hit {
-
 		info := &state.fonts[file].info
 		scale := stbtt.ScaleForPixelHeight(info, f32(px))
-		if state.fonts[file].cjk_scale > 0 {scale *= state.fonts[file].cjk_scale}
+		cjk := state.fonts[file].cjk_scale > 0
+		if cjk {scale *= state.fonts[file].cjk_scale}
 		advance, lsb: c.int
 		stbtt.GetCodepointHMetrics(info, r, &advance, &lsb)
-
+		x0, y0, x1, y1: c.int
+		stbtt.GetCodepointBitmapBox(info, r, scale, scale, &x0, &y0, &x1, &y1)
+		bw, bh := i32(x1 - x0), i32(y1 - y0)
 		glyph = Glyph {
+			atlas   = -1,
+			w       = bw,
+			h       = bh,
+			xoff    = i32(x0),
+			yoff    = i32(y0),
 			advance = f32(advance) * scale,
+			ascent  = font_ascent(file, px),
 			file    = file,
+			cjk     = cjk,
+			has_ink = bw > 0 && bh > 0,
 		}
+		state.glyphs[key] = glyph
+	}
+	if need_raster && glyph.has_ink && !glyph.rasterized && state.renderer != nil {
+		info := &state.fonts[file].info
+		scale := stbtt.ScaleForPixelHeight(info, f32(px))
+		if glyph.cjk {scale *= state.fonts[file].cjk_scale}
 		w, h, xoff, yoff: c.int
 		bitmap := stbtt.GetCodepointBitmap(info, scale, scale, r, &w, &h, &xoff, &yoff)
 		if bitmap != nil && w > 0 && h > 0 {
 			defer stbtt.FreeBitmap(bitmap, nil)
-			rgba := make([]u8, int(w) * int(h) * 4, context.temp_allocator)
-			for i in 0 ..< int(w) * int(h) {
-				rgba[i * 4 + 0] = 255
-				rgba[i * 4 + 1] = 255
-				rgba[i * 4 + 2] = 255
-				rgba[i * 4 + 3] = bitmap[i]
-				if ChalkDrawn {
-					grain := chalk_hash(u32(i) ~ u32(r))
-					// Small static pores, not missing strokes: body text remains
-					// readable at 11 px, and icons keep their recognizable silhouette.
-					rgba[i * 4 + 3] = u8(
-						u32(bitmap[i]) * (grain % 19 == 0 ? 145 : 218 + grain % 38) / 255,
-					)
-				}
-			}
-			tex := sdl.CreateTexture(state.renderer, .RGBA32, .STATIC, i32(w), i32(h))
-			track_texture(tex)
-			if tex != nil {
-				sdl.UpdateTexture(tex, nil, raw_data(rgba), w * 4)
-				sdl.SetTextureBlendMode(tex, {.BLEND})
-				sdl.SetTextureScaleMode(tex, .LINEAR)
-				glyph.tex = tex
+			if aidx, src, packed := atlas_alloc(i32(w), i32(h), bitmap, r); packed {
+				glyph.atlas = aidx
+				glyph.src = src
 				glyph.w = i32(w)
 				glyph.h = i32(h)
 				glyph.xoff = i32(xoff)
 				glyph.yoff = i32(yoff)
+				glyph.rasterized = true
 			}
+		} else {
+			glyph.has_ink = false
+			glyph.rasterized = true
 		}
 		state.glyphs[key] = glyph
 	}
 	// Share the raster, but keep button centering out of cached text metrics.
 	// The same Nerd Font glyph can appear inline and in an icon button.
-	if font_id == IconFont && glyph.tex != nil {
+	resolved := glyph
+	if font_id == IconFont && resolved.has_ink {
 		pad := f32(px) / 8
-		glyph.advance = f32(glyph.w) + 2 * pad
-		glyph.xoff = i32(pad)
-		glyph.icon = true
+		resolved.advance = f32(resolved.w) + 2 * pad
+		resolved.xoff = i32(pad)
+		resolved.icon = true
 	}
-	return glyph, file
+	if r >= 0 && r < 128 && table != nil {
+		table.glyphs[r] = resolved
+		table.valid[r] = true
+	} else {
+		state.stack_glyphs[stack_glyph_key(font_id, px, ChalkDrawn, r)] = resolved
+	}
+	return resolved
+}
+
+@(private)
+get_glyph :: #force_inline proc(
+	font_id: u16,
+	px: u16,
+	r: rune,
+	need_raster: bool,
+	table: ^Ascii_Table = nil,
+) -> Glyph {
+	if r >= 0 && r < 128 && table != nil {
+		if table.valid[r] {
+			g := table.glyphs[r]
+			if !need_raster || g.rasterized || !g.has_ink {return g}
+		}
+		return resolve_glyph_slow(font_id, px, r, need_raster, table)
+	}
+	skey := stack_glyph_key(font_id, px, ChalkDrawn, r)
+	if g, hit := state.stack_glyphs[skey]; hit {
+		if !need_raster || g.rasterized || !g.has_ink {return g}
+	}
+	return resolve_glyph_slow(font_id, px, r, need_raster, nil)
+}
+
+@(private)
+is_plain_ascii :: #force_inline proc "contextless" (text: string) -> bool {
+	raw := raw_data(text)
+	n := len(text)
+	for i := 0; i < n; i += 1 {
+		if raw[i] >= 0x80 {return false}
+	}
+	return true
 }
 
 // Grapheme clusters as the emoji sets draw them, a drop-in for
@@ -1945,24 +2374,104 @@ grapheme_iterate :: proc(
 // DrawTextLine paints. Height is the font size, nendo's convention.
 TextScale: f32 = 1
 
-MeasureTextLine :: proc(font_id: u16, size: u16, text: string, letter_spacing: f32) -> Vector2 {
+// Fast single-ASCII-byte advance in logical pixels for line wrapping.
+MeasureAsciiAdvance :: #force_inline proc(font_id: u16, size: u16, b: u8) -> f32 {
+	sync.lock(&text_mutex)
+	defer sync.unlock(&text_mutex)
 	logical_size := f32(size) * (font_id == IconFont ? 1 : TextScale)
 	stack_id := selected_font_stack(font_id)
 	px := u16(logical_size * state.pixel_scale + 0.5)
+	table := get_ascii_table(stack_id, px, ChalkDrawn)
+	g := table.valid[b] ? table.glyphs[b] : resolve_glyph_slow(stack_id, px, rune(b), false, table)
+	return g.advance / state.pixel_scale
+}
+
+MeasureTextLine :: proc(font_id: u16, size: u16, text: string, letter_spacing: f32) -> Vector2 {
+	logical_size := f32(size) * (font_id == IconFont ? 1 : TextScale)
+	if len(text) == 0 {return {0, logical_size}}
+	sync.lock(&text_mutex)
+	defer sync.unlock(&text_mutex)
+	stack_id := selected_font_stack(font_id)
+	px := u16(logical_size * state.pixel_scale + 0.5)
+	inv_ps := 1.0 / state.pixel_scale
 	width: f32 = 0
+	table := get_ascii_table(stack_id, px, ChalkDrawn)
+	if is_plain_ascii(text) {
+		raw := raw_data(text)
+		for i := 0; i < len(text); i += 1 {
+			b := raw[i]
+			g: Glyph
+			if table.valid[b] {
+				g = table.glyphs[b]
+			} else {
+				g = resolve_glyph_slow(stack_id, px, rune(b), false, table)
+			}
+			width += g.advance * inv_ps + letter_spacing
+		}
+		return {width, logical_size}
+	}
 	it := utf8.decode_grapheme_iterator_make(text)
 	for cluster, _ in grapheme_iterate(&it) {
-		if font_id != IconFont && state.text_image != nil && state.text_image(cluster) != nil {
-			width += logical_size + letter_spacing
+		if len(cluster) == 1 && cluster[0] < 0x80 {
+			b := cluster[0]
+			g := table.valid[b] ? table.glyphs[b] : resolve_glyph_slow(stack_id, px, rune(b), false, table)
+			width += g.advance * inv_ps + letter_spacing
 			continue
+		}
+		if font_id != IconFont && state.text_image != nil {
+			// Release mutex around app callback in case text_image re-enters text measurement.
+			sync.unlock(&text_mutex)
+			has_img := state.text_image(cluster) != nil
+			sync.lock(&text_mutex)
+			if has_img {
+				width += logical_size + letter_spacing
+				continue
+			}
+			table = get_ascii_table(stack_id, px, ChalkDrawn)
 		}
 		for r in cluster {
 			if r == 0xFE0E || r == 0xFE0F || r == 0x200D {continue}
-			glyph, _ := get_glyph(stack_id, px, r)
-			width += glyph.advance / state.pixel_scale + letter_spacing
+			glyph := get_glyph(stack_id, px, r, false, table)
+			width += glyph.advance * inv_ps + letter_spacing
 		}
 	}
 	return {width, logical_size}
+}
+
+@(private = "file")
+draw_glyph :: #force_inline proc(
+	glyph: Glyph,
+	pen, y, logical_size, ps, inv_ps: f32,
+	color: Color,
+	last_atlas: ^i32,
+) {
+	if glyph.atlas < 0 {return}
+	tex := state.atlases[glyph.atlas].tex
+	if last_atlas^ != glyph.atlas {
+		sdl.SetTextureColorMod(tex, color.r, color.g, color.b)
+		sdl.SetTextureAlphaMod(tex, color.a)
+		last_atlas^ = glyph.atlas
+	}
+	top := y + (glyph.ascent + f32(glyph.yoff)) * inv_ps
+	if glyph.cjk || glyph.icon {
+		top = y + (logical_size - f32(glyph.h) * inv_ps) * 0.5
+	}
+	dest := sdl.FRect {
+		math.round((pen + f32(glyph.xoff) * inv_ps) * ps) * inv_ps,
+		math.round(top * ps) * inv_ps,
+		f32(glyph.w) * inv_ps,
+		f32(glyph.h) * inv_ps,
+	}
+	src := glyph.src
+	if ChalkDrawn {
+		sdl.SetTextureAlphaMod(tex, u8(u32(color.a) * 22 / 100))
+		dust := dest
+		dust.x -= 0.35 * inv_ps
+		dust.y += 0.35 * inv_ps
+		sdl.RenderTexture(state.renderer, tex, &src, &dust)
+		sdl.SetTextureAlphaMod(tex, color.a)
+	}
+	sdl.RenderTexture(state.renderer, tex, &src, &dest)
 }
 
 // Draw one line of text with per-rune font fallback. Coordinates are
@@ -1976,55 +2485,62 @@ DrawTextLine :: proc(
 	letter_spacing: f32,
 	color: Color,
 ) {
+	if len(text) == 0 || color.a == 0 {return}
+	sync.lock(&text_mutex)
+	defer sync.unlock(&text_mutex)
 	logical_size := f32(size) * (font_id == IconFont ? 1 : TextScale)
 	stack_id := selected_font_stack(font_id)
-	px := u16(logical_size * state.pixel_scale + 0.5)
+	ps := state.pixel_scale
+	inv_ps := 1.0 / ps
+	px := u16(logical_size * ps + 0.5)
 	pen := x
+	last_atlas := i32(-1)
+	table := get_ascii_table(stack_id, px, ChalkDrawn)
+	if is_plain_ascii(text) {
+		raw := raw_data(text)
+		for i := 0; i < len(text); i += 1 {
+			b := raw[i]
+			g: Glyph
+			if table.valid[b] && (table.glyphs[b].rasterized || !table.glyphs[b].has_ink) {
+				g = table.glyphs[b]
+			} else {
+				g = resolve_glyph_slow(stack_id, px, rune(b), true, table)
+			}
+			draw_glyph(g, pen, y, logical_size, ps, inv_ps, color, &last_atlas)
+			pen += g.advance * inv_ps + letter_spacing
+		}
+		return
+	}
 	it := utf8.decode_grapheme_iterator_make(text)
 	for cluster, _ in grapheme_iterate(&it) {
+		if len(cluster) == 1 && cluster[0] < 0x80 {
+			b := cluster[0]
+			g: Glyph
+			if table.valid[b] && (table.glyphs[b].rasterized || !table.glyphs[b].has_ink) {
+				g = table.glyphs[b]
+			} else {
+				g = resolve_glyph_slow(stack_id, px, rune(b), true, table)
+			}
+			draw_glyph(g, pen, y, logical_size, ps, inv_ps, color, &last_atlas)
+			pen += g.advance * inv_ps + letter_spacing
+			continue
+		}
 		if font_id != IconFont && state.text_image != nil {
-			if tex := state.text_image(cluster); tex != nil {
+			sync.unlock(&text_mutex)
+			tex := state.text_image(cluster)
+			sync.lock(&text_mutex)
+			if tex != nil {
 				DrawTextureRect(tex, pen, y, logical_size, logical_size, {255, 255, 255, color.a})
 				pen += logical_size + letter_spacing
 				continue
 			}
+			table = get_ascii_table(stack_id, px, ChalkDrawn)
 		}
 		for r in cluster {
 			if r == 0xFE0E || r == 0xFE0F || r == 0x200D {continue}
-			glyph, file := get_glyph(stack_id, px, r)
-			if glyph.tex != nil {
-				sdl.SetTextureColorMod(glyph.tex, color.r, color.g, color.b)
-				sdl.SetTextureAlphaMod(glyph.tex, color.a)
-				ascent := font_ascent(file, px)
-				// Snap to the output pixel grid so 1:1 glyphs never sample
-				// between pixels.
-				ps := state.pixel_scale
-				// Text sits on the baseline; an icon is centered in the
-				// line box instead, so a square button holds it dead center.
-				top := y + (ascent + f32(glyph.yoff)) / ps
-				if state.fonts[file].cjk_scale > 0 {
-					top = y + (logical_size - f32(glyph.h) / ps) / 2
-				}
-				if glyph.icon {
-					top = y + (logical_size - f32(glyph.h) / ps) / 2
-				}
-				dest := sdl.FRect {
-					math.round((pen + f32(glyph.xoff) / ps) * ps) / ps,
-					math.round(top * ps) / ps,
-					f32(glyph.w) / ps,
-					f32(glyph.h) / ps,
-				}
-				if ChalkDrawn {
-					sdl.SetTextureAlphaMod(glyph.tex, u8(u32(color.a) * 22 / 100))
-					dust := dest
-					dust.x -= 0.35 / ps
-					dust.y += 0.35 / ps
-					sdl.RenderTexture(state.renderer, glyph.tex, nil, &dust)
-					sdl.SetTextureAlphaMod(glyph.tex, color.a)
-				}
-				sdl.RenderTexture(state.renderer, glyph.tex, nil, &dest)
-			}
-			pen += glyph.advance / state.pixel_scale + letter_spacing
+			glyph := get_glyph(stack_id, px, r, true, table)
+			draw_glyph(glyph, pen, y, logical_size, ps, inv_ps, color, &last_atlas)
+			pen += glyph.advance * inv_ps + letter_spacing
 		}
 	}
 }

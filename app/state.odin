@@ -485,6 +485,12 @@ Msg_Ui :: struct {
 	row_shape:           Timeline_Shape,
 	// Clear the metrics to remeasure without losing the last height.
 	row_measure:         [4]f32, // width, pixel scale, corner scale, action height
+	body_lines:          int,
+	body_lines_w:        f32,
+	body_lines_scale:    f32,
+	body_lines_rev:      u32,
+	body_lines_ptr:      rawptr,
+	body_lines_len:      int,
 	visible_since:       time.Tick, // live observation until first presented row
 	arrived_at:          f64,
 	attention:           bool,

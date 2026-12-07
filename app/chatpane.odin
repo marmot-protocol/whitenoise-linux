@@ -469,7 +469,7 @@ timeline_rows :: proc(
 			last_import = msg.origin.kind == .None ? -1 : i
 		}
 		row.shape.parts += {.Body}
-		row.shape.head = msg_run_step(&run, msg, ui.timeline_metric.x)
+		row.shape.head = msg_run_step_cached(&run, &msg, ui.timeline_metric.x)
 		append(&rows, row)
 	}
 	if len(rows) == 0 {return}

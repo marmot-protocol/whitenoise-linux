@@ -65,6 +65,10 @@ Linux)
   # shellcheck disable=SC2086
   [ -n "$clang" ] && lld="$(set -f; $clang -print-prog-name=ld.lld 2>/dev/null || true)"
   if [ -x "$lld" ]; then LINK_ARGS=(-linker:lld "${LINK_ARGS[@]}"); fi
+  case " $* " in *-use-single-module* | *-use-separate-modules*) ;; *)
+    LINK_ARGS=(-use-separate-modules "${LINK_ARGS[@]}")
+    ;;
+  esac
   if [ "${CI:-}" = true ]; then
     # A crashed Odin test can leave a mutex locked in the test runner.
     TEST_COMMAND=(timeout --verbose --kill-after=5s 2m)

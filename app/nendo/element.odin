@@ -1,5 +1,7 @@
 package nendo
 
+import "base:intrinsics"
+
 // Element ids, text measurement cache, and opening/closing elements.
 
 @(private)
@@ -66,70 +68,25 @@ hash_string_with_offset :: proc(key: String, offset, seed: u32) -> Id {
 	} // Reserve the hash result of zero as "null id"
 }
 
-// A 128-bit ARX mix, computed lane by lane: each [2]u64 is one SSE register.
 @(private)
-simd_rotate_left :: #force_inline proc "contextless" (x: [2]u64, r: u64) -> [2]u64 {
-	return {(x[0] << r) | (x[0] >> (64 - r)), (x[1] << r) | (x[1] >> (64 - r))}
-}
-
-@(private)
-simd_arx_mix :: #force_inline proc "contextless" (a, b: ^[2]u64) {
-	a^ = {a[0] + b[0], a[1] + b[1]}
-	r := simd_rotate_left(b^, 17)
-	b^ = {r[0] ~ a[0], r[1] ~ a[1]}
-}
-
-@(private)
-load_u64_le :: #force_inline proc "contextless" (p: [^]u8) -> u64 {
-	v: u64 = 0
-	for i: uint = 0; i < 8; i += 1 {
-		v |= u64(p[i]) << (8 * i)
+hash_data :: #force_inline proc "contextless" (data: [^]u8, length: uint) -> u64 {
+	// Fast 64-bit FNV-1a + 8-byte chunking with Murmur3 finalizer.
+	h := u64(14695981039346656037) ~ u64(length)
+	i := uint(0)
+	for ; i + 8 <= length; i += 8 {
+		w := intrinsics.unaligned_load((^u64)(&data[i]))
+		h = (h ~ w) * 0x9e3779b185ebca87
+		h ~= h >> 31
 	}
-	return v
-}
-
-@(private)
-hash_data :: proc(data: [^]u8, length: uint) -> u64 {
-	data := data
-	length := length
-	// Pinched these constants from the BLAKE implementation
-	v0 := [2]u64{0x6a09e667f3bcc908, 0x6a09e667f3bcc908}
-	v1 := [2]u64{0xbb67ae8584caa73b, 0xbb67ae8584caa73b}
-	v2 := [2]u64{0x3c6ef372fe94f82b, 0x3c6ef372fe94f82b}
-	v3 := [2]u64{0xa54ff53a5f1d36f1, 0xa54ff53a5f1d36f1}
-
-	overflow_buffer: [16]u8 // Temporary buffer for small inputs
-
-	for length > 0 {
-		msg: [2]u64
-		if length >= 16 {
-			msg = {load_u64_le(data), load_u64_le(data[8:])}
-			data = data[16:]
-			length -= 16
-		} else {
-			for i: uint = 0; i < length; i += 1 {
-				overflow_buffer[i] = data[i]
-			}
-			buf := ([^]u8)(&overflow_buffer[0])
-			msg = {load_u64_le(buf), load_u64_le(buf[8:])}
-			length = 0
-		}
-
-		v0 = {v0[0] ~ msg[0], v0[1] ~ msg[1]}
-		simd_arx_mix(&v0, &v1)
-		simd_arx_mix(&v2, &v3)
-
-		v0 = {v0[0] + v2[0], v0[1] + v2[1]}
-		v1 = {v1[0] + v3[0], v1[1] + v3[1]}
+	for ; i < length; i += 1 {
+		h = (h ~ u64(data[i])) * 1099511628211
 	}
-
-	simd_arx_mix(&v0, &v1)
-	simd_arx_mix(&v2, &v3)
-	v0 = {v0[0] + v2[0], v0[1] + v2[1]}
-	v1 = {v1[0] + v3[0], v1[1] + v3[1]}
-	v0 = {v0[0] + v1[0], v0[1] + v1[1]}
-
-	return v0[0] ~ v0[1]
+	h ~= h >> 33
+	h *= 0xff51afd7ed558ccd
+	h ~= h >> 33
+	h *= 0xc4ceb9fe1a85ec53
+	h ~= h >> 33
+	return h
 }
 
 @(private)
@@ -399,6 +356,7 @@ measure_text_cached :: proc(text: ^String, config: ^Text_Style) -> ^Measure_Text
 	if temp_word.next != -1 {
 		measured.multiple_words = array_get_value(&ctx.measured_words, temp_word.next).next != -1
 	}
+	measured.space_width = space_width
 	measured.unwrapped_dimensions.width = measured_width
 	measured.unwrapped_dimensions.height = measured_height
 
@@ -485,6 +443,7 @@ add_hash_map_item :: proc(
 			index_to_use
 	} else {
 		ctx.layout_elements_hash_map.items[hash_bucket] = index_to_use
+		array_add(&ctx.layout_elements_hash_map_occupied, i32(hash_bucket))
 	}
 	return hash_item
 }

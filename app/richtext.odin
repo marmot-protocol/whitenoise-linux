@@ -1713,6 +1713,16 @@ body_tile_size :: proc(
 	if scale == .Jumbo && standalone_custom_emoji(text, fonts, links, link_offset) != nil {
 		return max(jumbo_emoji_size(), text_px)
 	}
+	// Fast path: if the first non-whitespace byte is plain ASCII (not a keycap base),
+	// the body contains non-emoji text and uses inline emoji sizing.
+	for i := 0; i < len(text); i += 1 {
+		b := text[i]
+		if b == ' ' || b == '\t' || b == '\n' || b == '\r' {continue}
+		if b < 0x80 && b != '#' && b != '*' && (b < '0' || b > '9') {
+			return text_px
+		}
+		break
+	}
 	tiles := 0
 	it := utf8.decode_grapheme_iterator_make(text)
 	for cluster, g in rl.grapheme_iterate(&it) {
@@ -1835,10 +1845,54 @@ rune_fit :: proc(
 	pen: f32 = 0
 	previous_emoji := false
 	previous: rune
-	base := at
-	it := utf8.decode_grapheme_iterator_make(text[at:end])
-	for cluster, grapheme in rl.grapheme_iterate(&it) {
-		i := base + grapheme.byte_index
+	for i := at; i < end; {
+		b := text[i]
+		// Pure ASCII byte followed by ASCII or end-of-slice cannot combine with
+		// VS16, ZWJ, keycap, or combining marks, so it is a single grapheme.
+		if b < 0x80 && (i + 1 >= end || text[i + 1] < 0x80) {
+			if cjk_cut != nil {
+				if i > at && previous >= 0x2E80 && wrap_cjk_break(previous, rune(b)) {cjk_cut^ = i}
+				previous = rune(b)
+			}
+			label, boundary := wrap_label_at(&labels, i)
+			linked := label.start <= i && i < label.end
+			literal := linked || mode == .Plain || text_literal(fonts, i)
+			next, atom_width := 0, f32(0)
+			if !literal && (b == 'h' || b == 'n' || b == 'N' || b == 'm' || b == 'M' || b == '@' || b == ':') {
+				limit := i < label.start ? min(end, label.start) : end
+				if mode == .Compose {
+					if b != ':' && b != 'h' {next, atom_width = compose_atom(text[:end], i)}
+				} else {
+					if b != ':' {next, atom_width = body_atom(text[:limit], i, font_size, mode)}
+					if next == 0 && b == ':' {
+						if sc_end, tex := shortcode_at(text[:limit], i); tex != nil {
+							tile := tile_px > 0 ? tile_px : f32(font_size) + 4
+							w, _ := emoji_tile_w(tex, tile)
+							next, atom_width = sc_end, w
+						}
+					}
+					if next > i && i > at {atom_width += 2}
+				}
+			}
+			if next > i {
+				if i > at && pen + atom_width > width {return i}
+				pen += atom_width
+				i, previous_emoji, previous = next, true, 0
+				continue
+			}
+			font := mode == .Plain && len(fonts) == 0 ? plain_font : text_font(fonts, i)
+			adv := rl.MeasureAsciiAdvance(font, font_size, b)
+			if linked && (i == at || i == label.start) {adv += 2 * f32(label.inset)}
+			if mode != .Compose && i > at && (previous_emoji || boundary) {adv += 2}
+			if i > at && pen + adv > width {return i}
+			pen += adv
+			previous_emoji = false
+			i += 1
+			continue
+		}
+		it := utf8.decode_grapheme_iterator_make(text[i:end])
+		cluster, _, ok := rl.grapheme_iterate(&it)
+		if !ok {break}
 		if cjk_cut != nil {
 			r, _ := utf8.decode_rune_in_string(cluster)
 			if i > at && wrap_cjk_break(previous, r) {cjk_cut^ = i}
@@ -1856,7 +1910,7 @@ rune_fit :: proc(
 			next, atom_width = compose_atom(text[:end], i)
 		case:
 			next, atom_width = body_atom(text[:limit], i, font_size, mode)
-			if next == 0 && text[i] == ':' {
+			if next == 0 && b == ':' {
 				if sc_end, tex := shortcode_at(text[:limit], i); tex != nil {
 					tile := tile_px > 0 ? tile_px : f32(font_size) + 4
 					w, _ := emoji_tile_w(tex, tile)
@@ -1870,9 +1924,7 @@ rune_fit :: proc(
 		if next > i {
 			if i > at && pen + atom_width > width {return i}
 			pen += atom_width
-			base, previous_emoji = next, true
-			it = utf8.decode_grapheme_iterator_make(text[next:end])
-			previous = 0
+			i, previous_emoji, previous = next, true, 0
 			continue
 		}
 		font := mode == .Plain && len(fonts) == 0 ? plain_font : text_font(fonts, i)
@@ -1887,6 +1939,7 @@ rune_fit :: proc(
 		}
 		pen += adv
 		previous_emoji = emoji
+		i += len(cluster)
 	}
 	return end
 }

@@ -41,6 +41,8 @@ anim_cols: map[u32]Anim_Color
 
 anim_frame: u32
 anim_dt: f32 = 1.0 / 60
+anim_step_default: f32
+anim_step_hover: f32
 anim_moving: int // values still settling this frame
 
 // One id, several animated properties: mix in a slot so a background
@@ -54,6 +56,8 @@ anim_key :: proc(id: u32, slot: u32) -> u32 {
 // forward rather than teleporting.
 anim_tick :: proc(dt: f32) {
 	anim_dt = clamp(dt, 0.001, 0.05)
+	anim_step_default = 1 - math.exp(-ANIM_RATE * anim_dt)
+	anim_step_hover = 1 - math.exp(-HOVER_RATE * anim_dt)
 	anim_frame += 1
 	anim_moving = 0
 
@@ -157,12 +161,30 @@ anim_kick :: proc(key: u32, velocity: f32) {
 }
 
 anim_color :: proc(key: u32, target: nendo.Color, rate: f32 = ANIM_RATE) -> nendo.Color {
-	entry, seen := anim_cols[key]
-	goal := [4]f32{target.r, target.g, target.b, target.a}
-	if !seen || !motion_on() {
-		entry.v = goal
+	if !motion_on() {
+		return target
 	}
-	step := 1 - math.exp(-rate * anim_dt)
+	goal := [4]f32{target.r, target.g, target.b, target.a}
+	entry, seen := &anim_cols[key]
+	if !seen {
+		anim_cols[key] = Anim_Color{v = goal, frame = anim_frame}
+		return target
+	}
+	entry.frame = anim_frame
+	if entry.v == goal {
+		return target
+	}
+	step: f32
+	if rate == HOVER_RATE {
+		step = anim_step_hover
+	} else if rate == ANIM_RATE {
+		step = anim_step_default
+	} else {
+		step = 1 - math.exp(-rate * anim_dt)
+	}
+	if step == 0 {
+		step = 1 - math.exp(-rate * anim_dt)
+	}
 	settled := true
 	for i in 0 ..< 4 {
 		entry.v[i] += (goal[i] - entry.v[i]) * step
@@ -175,8 +197,6 @@ anim_color :: proc(key: u32, target: nendo.Color, rate: f32 = ANIM_RATE) -> nend
 	if !settled {
 		anim_moving += 1
 	}
-	entry.frame = anim_frame
-	anim_cols[key] = entry
 	return {entry.v[0], entry.v[1], entry.v[2], entry.v[3]}
 }
 

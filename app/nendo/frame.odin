@@ -728,8 +728,19 @@ end :: proc(delta_time: f32) -> []Render_Command {
 		add_render_command(command)
 	} else {
 		if ctx.transition_datas.length > 0 {
-			calculate_final_layout(.Target)
+			// When every transition is already idle, emit render commands during
+			// the Target pass and skip the second Animated layout pass unless a
+			// transition actually starts on this frame.
+			had_active := false
+			for i: i32 = 0; i < ctx.transition_datas.length; i += 1 {
+				if array_get(&ctx.transition_datas, i).state != .Idle {
+					had_active = true
+					break
+				}
+			}
+			calculate_final_layout(.Target, !had_active)
 
+			needs_animated := had_active
 			for i: i32 = 0; i < ctx.transition_datas.length; i += 1 {
 				transition_data := array_get(&ctx.transition_datas, i)
 				current_element := transition_data.element_this_frame
@@ -765,6 +776,7 @@ end :: proc(delta_time: f32) -> []Render_Command {
 					   !(parent_map_item.appeared_this_frame &&
 							   current_element.config.transition.enter.trigger ==
 								   .Skip_On_First_Parent_Frame) {
+						needs_animated = true
 						transition_data.state = .Entering
 						transition_data.initial_state =
 							current_element.config.transition.enter.initial(
@@ -864,6 +876,7 @@ end :: proc(delta_time: f32) -> []Render_Command {
 						}
 
 						if new_active_properties != {} {
+							needs_animated = true
 							transition_data.elapsed_time = 0
 							transition_data.initial_state = transition_data.current_state
 							transition_data.state = .Transitioning
@@ -878,6 +891,7 @@ end :: proc(delta_time: f32) -> []Render_Command {
 						transition_data.target_state = target_state
 						transition_data.active_properties = {}
 					} else {
+						needs_animated = true
 						transition_complete := true
 						transition_complete = current_element.config.transition.handler(
 							Transition_Args {
@@ -915,14 +929,18 @@ end :: proc(delta_time: f32) -> []Render_Command {
 				}
 			}
 
-			calculate_final_layout(.Animated)
+			if needs_animated {
+				calculate_final_layout(.Animated)
+			}
 			clone_elements_with_exit_transition()
 		} else {
 			calculate_final_layout(.Static)
 		}
 	}
 
-	for i: i32 = 0; i < ctx.layout_elements_hash_map.capacity; i += 1 {
+	// Prune only occupied buckets (O(active elements) instead of O(max_element_count)).
+	for k: i32 = 0; k < ctx.layout_elements_hash_map_occupied.length; k += 1 {
+		i := array_get_value(&ctx.layout_elements_hash_map_occupied, k)
 		current_element_index := ctx.layout_elements_hash_map.items[i]
 		previous_element_index: i32 = -1
 		for current_element_index != -1 {
@@ -958,6 +976,10 @@ end :: proc(delta_time: f32) -> []Render_Command {
 				previous_element_index = current_element_index
 				current_element_index = next_index
 			}
+		}
+		if ctx.layout_elements_hash_map.items[i] == -1 {
+			array_remove_swapback(&ctx.layout_elements_hash_map_occupied, k)
+			k -= 1
 		}
 	}
 
