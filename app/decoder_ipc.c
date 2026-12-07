@@ -768,7 +768,8 @@ struct WnModelSession {
 };
 
 unsigned char *wn_image_decode(const char *helper, const unsigned char *data, int size,
-                               int max_dimension, unsigned int max_bytes, int *width, int *height) {
+                               int max_dimension, unsigned int max_bytes, unsigned int vector_edge,
+                               int *width, int *height) {
     if (width) {
         *width = 0;
     }
@@ -778,14 +779,15 @@ unsigned char *wn_image_decode(const char *helper, const unsigned char *data, in
     if (!width || !height || !helper || !*helper || !data || size <= 0 ||
         (unsigned int)size > WN_IMAGE_INPUT_MAX || max_dimension <= 0 ||
         (unsigned int)max_dimension > WN_IMAGE_DIM_MAX || !max_bytes ||
-        max_bytes > WN_IMAGE_OUTPUT_MAX) {
+        max_bytes > WN_IMAGE_OUTPUT_MAX || vector_edge > WN_IMAGE_VECTOR_MAX) {
         return NULL;
     }
-    unsigned char header[WN_IMAGE_HEADER];
-    memcpy(header, "WNI1", 4);
+    unsigned char header[WN_IMAGE_REQUEST_HEADER];
+    memcpy(header, "WNI2", 4);
     wn_image_put(header + 4, (uint32_t)size);
     wn_image_put(header + 8, (uint32_t)max_dimension);
     wn_image_put(header + 12, max_bytes);
+    wn_image_put(header + 16, vector_edge);
     struct image_reply reply = {0};
     reply.dimension = (uint32_t)max_dimension;
     reply.cap = max_bytes;

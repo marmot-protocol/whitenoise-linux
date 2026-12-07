@@ -1443,17 +1443,23 @@ GetClipboardBytes :: proc(mime: cstring, allocator := context.allocator) -> []u8
 
 // ── Textures / images ───────────────────────────────────────────────
 
+// WN_IMAGE_VECTOR_MAX (decoder_ipc.h): the largest vector_edge wn-image draws.
+IMAGE_VECTOR_MAX :: 4096
+
+// vector_edge 0 refuses SVG. A caller that can show a drawing names the
+// longest edge to draw it at.
 LoadImageFromMemory :: proc(
 	ext: cstring,
 	data: [^]u8,
 	size: i32,
 	max_dimension: i32 = 32768,
 	max_bytes: u32 = 256 * 1024 * 1024,
+	vector_edge: u32 = 0,
 ) -> Image {
 	helper := state.image_helper
 	if helper == nil {helper = IMAGE_HELPER_DEV}
 	w, h: c.int
-	pixels := wn_image_decode(helper, data, size, max_dimension, max_bytes, &w, &h)
+	pixels := wn_image_decode(helper, data, size, max_dimension, max_bytes, vector_edge, &w, &h)
 	return {data = pixels, width = i32(w), height = i32(h)}
 }
 

@@ -15,5 +15,5 @@ foreign import image_lib {IMAGE_BUILD_DIR + "/libwndecoder.a"}
 
 @(private, default_calling_convention = "c")
 foreign image_lib {
-	wn_image_decode :: proc(helper: cstring, data: [^]u8, size, max_dimension: c.int, max_bytes: c.uint, width, height: ^c.int) -> [^]u8 ---
+	wn_image_decode :: proc(helper: cstring, data: [^]u8, size, max_dimension: c.int, max_bytes, vector_edge: c.uint, width, height: ^c.int) -> [^]u8 ---
 }
