@@ -628,6 +628,61 @@ restore_chat_dispatch :: proc(t: ^testing.T) {
 	ui.chats[ui.selected].conversation_kind = .DIRECT
 	testing.expect(t, strings.contains(frame(&ui), "Delete group"))
 	append(&ui.members, Member_Ui{})
+	ui.members[1].id_hex = "test-member"
+	defer undo_clear(&ui)
+	for kind in ([]Confirm_Kind{.Leave_Chat, .Leave_Group, .Remove_Member, .Delete_All}) {
+		if kind != .Leave_Chat {ui.chats[ui.selected].conversation_kind = .GROUP}
+		arg := kind == .Remove_Member ? "test-member" : kind == .Delete_All ? "missing-message" : target
+		confirm_ask(&ui, kind, arg, "Undo fixture")
+		run_confirm(&ui, client)
+		undo_drain(&ui, client)
+		if !testing.expect_value(t, len(ui.undo_actions), 1) {return}
+		testing.expect(t, !ui.undo_actions[0].running)
+		toast(&ui, "Unrelated notice")
+		testing.expect(t, strings.contains(frame(&ui), "Undo fixture"))
+		point, found := control_point(t, undo_button_id(ui.undo_actions[0]))
+		if !found {return}
+		testing.expect(t, undo_mouse(&ui, client, point, true))
+		testing.expect(t, undo_mouse(&ui, client, point, false))
+		if !testing.expect_value(t, len(ui.undo_actions), 0) {return}
+	}
+	undo_origin := ui.selected
+	for kind in ([]Confirm_Kind{.Delete_All, .Remove_Member}) {
+		arg := kind == .Delete_All ? "missing-message" : "test-member"
+		confirm_ask(&ui, kind, arg)
+		run_confirm(&ui, client)
+		if !testing.expect_value(t, len(ui.undo_actions), 1) {return}
+		ui.selected = 1 - undo_origin
+		ui.undo_actions[0].until = rl.GetTime() - 0.1
+		undo_drain(&ui, client)
+		if !testing.expect(t, len(ui.undo_actions) == 1 && ui.undo_actions[0].running && len(send_threads) == 1) {return}
+		thread.join(send_threads[0])
+		thread.destroy(send_threads[0])
+		clear(&send_threads)
+		if !testing.expect_value(t, len(ops_done), 1) {return}
+		testing.expect_value(t, ops_done[0].group, target)
+		testing.expect_value(t, ops_done[0].target, arg)
+		drain_ops(&ui, client)
+		testing.expect_value(t, len(ui.undo_actions), 0)
+		if kind == .Delete_All {
+			testing.expect(t, message_hidden(ui.hidden, target, arg))
+			testing.expect(t, !message_hidden(ui.hidden, other, arg))
+		} else {
+			testing.expect(t, strings.contains(ui.client_status, "Couldn't remove the member."))
+		}
+		ui.selected = undo_origin
+	}
+	confirm_ask(&ui, .Delete_All, "not-with-a-different-account")
+	run_confirm(&ui, client)
+	if !testing.expect_value(t, len(ui.undo_actions), 1) {return}
+	ui.undo_actions[0].until = rl.GetTime() - 0.1
+	ui.account_ref = "missing-offline-account"
+	undo_drain(&ui, client)
+	ui.account_ref = account
+	testing.expect_value(t, len(ui.undo_actions), 0)
+	testing.expect_value(t, len(send_threads), 0)
+	ui.client_status = ""
+	ui.chats[ui.selected].conversation_kind = .DIRECT
 	testing.expect(t, strings.contains(frame(&ui), "Leave chat"))
 	ui.chats[ui.selected].conversation_kind = .GROUP
 	testing.expect(t, strings.contains(frame(&ui), "Leave group"))

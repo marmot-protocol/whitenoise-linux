@@ -167,29 +167,38 @@ shell_child_open :: proc(ui: ^Ui_State) -> bool {
 @(private)
 handle_shell_foreground :: proc(ui: ^Ui_State, client: ^marmot.Client, captured: bool) -> bool {
 	blocked := captured || shell_child_open(ui)
-	undo_id := nendo.id("ToastUndo", ui.toast_archive.serial)
-	undo_hit := !blocked && toast_undo_active(ui) && nendo.pointer_over(undo_id)
-	if mouse_pressed() {
-		ui.toast_archive.pressed = undo_hit
-		if undo_hit && rl.IsMouseButtonPressed(.LEFT) && rl.IsMouseButtonReleased(.LEFT) {
-			point, stationary := rl.GetCoalescedLeftClick()
-			bounds := nendo.element(undo_id).rect
-			x, y := point.x / UI_ZOOM, point.y / UI_ZOOM
-			ui.toast_archive.pressed =
-				stationary &&
-				x >= bounds.x &&
-				x < bounds.x + bounds.width &&
-				y >= bounds.y &&
-				y < bounds.y + bounds.height
+	undo_id: nendo.Id
+	archive := nendo.id("ToastUndo", ui.toast_archive.serial)
+	if !blocked {
+		for a in ui.undo_actions {
+			if a.running || a.account != ui.account_ref {continue}
+			id := undo_button_id(a)
+			if nendo.pointer_over(id) {undo_id = id; break}
+		}
+		if undo_id.id == 0 && toast_undo_active(ui) && nendo.pointer_over(archive) {
+			undo_id = archive
 		}
 	}
-	if !mouse_released() {return mouse_pressed() && ui.toast_archive.pressed}
-	pressed := ui.toast_archive.pressed
-	ui.toast_archive.pressed = false
+	if mouse_pressed() {
+		ui.undo_press = undo_id.id
+		if undo_id.id != 0 && rl.IsMouseButtonPressed(.LEFT) && rl.IsMouseButtonReleased(.LEFT) {
+			point, stationary := rl.GetCoalescedLeftClick()
+			if !stationary || nendo.pointer().position != transmute(nendo.Vector2)point / UI_ZOOM {
+				ui.undo_press = 0
+			}
+		}
+	}
+	if !mouse_released() {return mouse_pressed() && ui.undo_press != 0}
+	pressed := ui.undo_press
+	ui.undo_press = 0
 	if blocked {return false}
-	if undo_hit {
-		if pressed && start_archive_job(ui, client, ui.toast_archive.group, .Undo_Archive) {
-			ui.toast_until = 0
+	if undo_id.id != 0 {
+		if pressed == undo_id.id {
+			if undo_id == archive {
+				if start_archive_job(ui, client, ui.toast_archive.group, .Undo_Archive) {ui.toast_until = 0}
+			} else {
+				undo_cancel(ui, undo_id)
+			}
 		}
 		return true
 	}
@@ -2076,6 +2085,7 @@ app_main :: proc() {
 			// Drain after input: Enter finishing dictation must not send its result.
 			stt_tick(&ui)
 			backup_drain(&ui)
+			undo_drain(&ui, client)
 
 			// Destination chosen in the save dialog: fetch and write.
 			saved := rl.SavedFiles()

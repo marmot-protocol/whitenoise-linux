@@ -69,6 +69,7 @@ Account_Job :: struct {
 	fresh, open_chat, departed:                   bool,
 	form:                                         Maybe(Nc_Page),
 	accepted:                                     u64,
+	undo_serial:                                  u32,
 	skipped:                                      int, // requested members the create left out
 	key_rows:                                     [dynamic]Kp_Row,
 	contacts:                                     [dynamic]Contact_Ui,
@@ -938,6 +939,7 @@ account_job_drain :: proc(ui: ^Ui_State, live: ^Live = nil) {
 			continue
 		}
 		if job.kind == .Switch && job.error != "" {devices_switch_failed(ui, job.account)}
+		if job.undo_serial != 0 {undo_complete(ui, job.undo_serial, job.error != "")}
 		form_active :=
 			job.form != nil &&
 			job.open_chat &&
@@ -946,7 +948,7 @@ account_job_drain :: proc(ui: ^Ui_State, live: ^Live = nil) {
 			ui.new_chat_open &&
 			ui.nc_page == job.form &&
 			ui.account_ref == job.account
-		if job.error != "" {
+		if job.error != "" && job.undo_serial == 0 {
 			// The sign-in card shows its own failure; the banner sits behind it.
 			if job.kind == .Sign_In && (ui.account_ref == "" || ui.add_account_open) {
 				ui.login_error = strings.clone(job.error)
@@ -1211,6 +1213,7 @@ account_pending_ui :: proc(ui: ^Ui_State) {
 		}
 	}
 	for job, i in account_jobs {
+		if job.undo_serial != 0 && job.account == ui.account_ref {continue}
 		account_pending_row(
 			nendo.id("AccountPending", u32(i)),
 			fmt.tprintf("AccountPendingBusy%d", i),

@@ -2938,8 +2938,6 @@ admin_op :: proc(ui: ^Ui_State, client: ^marmot.Client, op: string, member_ref: 
 	switch op {
 	case "invite":
 		kind = .Invite
-	case "remove":
-		kind = .Remove
 	case "promote":
 		kind = .Promote
 	case "demote":

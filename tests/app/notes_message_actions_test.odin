@@ -112,6 +112,68 @@ notes_attachment_and_forward_keep_native_group :: proc(t: ^testing.T) {
 }
 
 @(test)
+notes_equal_ids_project_and_hide_independently :: proc(t: ^testing.T) {
+	if !test_isolated("notes_equal_ids_project_and_hide_independently") {return}
+	context.allocator = runtime.default_context().allocator
+	defer profile_session_clear()
+	sync.lock(&nendo_test_mutex)
+	defer sync.unlock(&nendo_test_mutex)
+	sync.lock(&test_home_lock)
+	defer sync.unlock(&test_home_lock)
+	home, err := os.make_directory_temp("", "wn-notes-actions-*", context.temp_allocator)
+	if !testing.expect_value(t, err, nil) {return}
+	defer os.remove_all(home)
+	old_config := os.get_env("XDG_CONFIG_HOME", context.temp_allocator)
+	os.set_env("XDG_CONFIG_HOME", home)
+	defer os.set_env("XDG_CONFIG_HOME", old_config)
+
+	ui := Ui_State{account_ref = "notes-action-account", notes_primary = "primary"}
+	append(&ui.notes_groups, "primary", "older")
+	append(&ui.chats, Chat_Row_Ui{group_id = "primary"})
+	old_retired, old_confirm := retired_messages, confirm_shown
+	retired_messages = {}
+	defer {
+		for msg in ui.messages {message_free(msg)}
+		undo_clear(&ui)
+		messages_collect(); delete(retired_messages)
+		retired_messages, confirm_shown = old_retired, old_confirm
+		for id in ui.hidden {delete(id)}
+		delete(ui.hidden); delete(ui.confirm.arg); delete(ui.confirm.name); delete(ui.confirm.account)
+		delete(ui.messages); delete(ui.messages_group); delete(ui.messages_account)
+		delete(ui.notes_groups); delete(ui.chats)
+	}
+	rows := [2]marmot.Timeline_Message_Record{
+		{message_id_hex = "same", group_id_hex = "primary", direction = "sent", plaintext = "unmodified", kind = KIND_CHAT_MESSAGE},
+		{message_id_hex = "same", group_id_hex = "older", direction = "sent", plaintext = "edited elsewhere", kind = KIND_CHAT_MESSAGE},
+	}
+	page := marmot.Timeline_Page{messages = raw_data(rows[:]), messages_len = len(rows)}
+	timeline_apply(nil, &ui, &page, cached = true)
+	if !testing.expect_value(t, len(ui.messages), 2) {return}
+	append(&ui.react_pending, Pending_React{msg_id = "same", group = "older", emoji = "👍"})
+	defer delete(ui.react_pending)
+	timeline_apply(nil, &ui, &page, cached = true)
+	if !testing.expect_value(t, len(ui.messages), 2) {return}
+	testing.expect_value(t, ui.messages[0].body, "unmodified")
+	testing.expect_value(t, ui.messages[1].body, "edited elsewhere")
+	testing.expect_value(t, len(ui.messages[0].reactions), 0)
+	testing.expect_value(t, len(ui.messages[1].reactions), 1)
+
+	source := ui.messages[1]
+	confirm_ask(&ui, .Delete_All, source.id, source_group = source.group)
+	testing.expect_value(t, ui.confirm.group, "older")
+	run_confirm(&ui, nil)
+	if !testing.expect_value(t, len(ui.undo_actions), 1) {return}
+	testing.expect_value(t, ui.undo_actions[0].group, "older")
+	undo_cancel(&ui, undo_button_id(ui.undo_actions[0]))
+	confirm_ask(&ui, .Delete_Me, source.id, source_group = source.group)
+	run_confirm(&ui, nil)
+	timeline_apply(nil, &ui, &page, cached = true)
+	if !testing.expect_value(t, len(ui.messages), 1) {return}
+	testing.expect_value(t, ui.messages[0].group, "primary")
+	testing.expect_value(t, ui.messages[0].body, "unmodified")
+}
+
+@(test)
 notes_edit_ack_keeps_its_source_outside_window :: proc(t: ^testing.T) {
 	sync.lock(&nendo_test_mutex)
 	defer sync.unlock(&nendo_test_mutex)

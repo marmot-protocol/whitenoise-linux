@@ -205,6 +205,9 @@ editor_forget :: proc(ui: ^Ui_State) {
 
 @(private)
 lock_scrub_ui :: proc(ui: ^Ui_State) {
+	undo_clear(ui)
+	notes_clear(ui)
+	notes_probes_free(&ui.notes_probes)
 	if ui.photo.pending {rl.DiscardFileDialogResult()}
 	contact_edit_close(ui)
 	photo_cancel(ui)

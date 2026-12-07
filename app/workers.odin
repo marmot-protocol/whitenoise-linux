@@ -1381,6 +1381,7 @@ drain_sends :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 // drain_sends, which joins whatever is done in send_threads.
 Op_Job :: struct {
 	ticket:         int,
+	undo_serial:    u32,
 	client:         ^marmot.Client,
 	op:             Msg_Op,
 	account:        cstring,
@@ -1410,6 +1411,7 @@ Activation_Op_Result :: struct {
 
 Op_Done :: struct {
 	ticket:                          int,
+	undo_serial:                     u32,
 	op:                              Msg_Op,
 	err:                             string, // "" = ok, else the owned marmot error
 	reply_revision:                  u64,
@@ -1613,6 +1615,7 @@ op_worker :: proc(t: ^thread.Thread) {
 	summary: ^marmot.Send_Summary
 	done := Op_Done {
 		ticket         = job.ticket,
+		undo_serial    = job.undo_serial,
 		op             = job.op,
 		reply_revision = job.reply_revision,
 	}
@@ -1786,6 +1789,7 @@ op_worker :: proc(t: ^thread.Thread) {
 		}
 	}
 	if job.op == .History ||
+	   job.undo_serial != 0 ||
 	   job.op == .Edit ||
 	   job.op == .Lookup_Member ||
 	   job.op == .Enable_Account_Devices ||
@@ -1890,6 +1894,7 @@ spawn_group_op :: proc(
 	ticket := op_ticket
 	job := new(Op_Job)
 	job.ticket = ticket
+	job.undo_serial = undo_serial
 	job.client = client
 	job.op = op
 	job.account = strings.clone_to_cstring(ui.account_ref)
@@ -1949,6 +1954,20 @@ drain_ops :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			}
 		}
 		if d.op == .Lookup_Member {nip05_complete(ui, d); continue}
+		if d.undo_serial != 0 {
+			visible := undo_complete(ui, d.undo_serial, d.err != "")
+			if d.err == "" && d.account == ui.account_ref && !account_revoked(ui, d.account) {
+				if d.op == .Delete {
+					message_hide(ui, d.group, d.target)
+					save_hidden(ui)
+				} else if visible {
+					load_members(client, ui)
+				}
+				reload ||= visible
+			}
+			edit_result_free(d)
+			continue
+		}
 		reload = true
 		if d.op == .History {
 			if d.ticket == ui.hist_ticket {

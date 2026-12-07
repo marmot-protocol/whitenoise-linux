@@ -68,7 +68,7 @@ confirm_copy :: proc(c: Confirm) -> (title, body, action: string) {
 	case .Delete_All:
 		return N_(
 			"Delete this message?",
-		), N_("It disappears for everyone in the chat. This can't be undone."), N_("Delete for everyone")
+		), N_("It disappears for everyone in the chat. Once deleted, it can't be restored."), N_("Delete for everyone")
 	case .Delete_Me:
 		return N_(
 			"Delete this message for you?",
@@ -336,6 +336,9 @@ confirm_modal :: proc(ui: ^Ui_State) {
 			}
 		}
 		nendo.text(tr(body), {font = FONT_BODY, size = 12, color = TEXT_DIM})
+		if shown.kind in UNDO_KINDS {
+			nendo.text(tr("You'll have a few seconds to undo this."), {font = FONT_BODY, size = 12, color = TEXT_DIM})
+		}
 
 		if nendo.box(nendo.id("ConfirmActions"))(
 		{width = nendo.grow(), gap = 10, padding = {top = 6}},
@@ -414,11 +417,10 @@ run_confirm :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		   !ui.chats[ui.selected].archived {
 			gm_send(ui, client)
 		}
-	case .Delete_All, .Delete_Me:
+	case .Delete_All:
+		if c.account == ui.account_ref && timeline_group_matches(ui, c.group) {undo_queue(ui, c)}
+	case .Delete_Me:
 		if c.account != ui.account_ref || !timeline_group_matches(ui, c.group) {return}
-		if c.kind == .Delete_All {
-			message_op(ui, client, .Delete, c.arg, "", c.group)
-		}
 		message_hide(ui, c.group, c.arg)
 		save_hidden(ui)
 		load_timeline(client, ui)
@@ -426,8 +428,11 @@ run_confirm :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		if c.account != ui.account_ref ||
 		   conversation_exit_kind(ui) != c.kind ||
 		   ui.chats[ui.selected].group_id != c.arg {return}
-		kind := c.kind == .Delete_Group ? Account_Operation.Delete_Conversation : .Leave
-		account_job_start(account_job_new(ui, client, kind))
+		if c.kind == .Delete_Group {
+			account_job_start(account_job_new(ui, client, .Delete_Conversation))
+		} else {
+			undo_queue(ui, c)
+		}
 	case .Block:
 		ui.blocked[strings.clone(c.arg)] = true
 		save_settings(ui)
@@ -450,7 +455,11 @@ run_confirm :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	case .Remove_Contact:
 		remove_contact(ui, client, c.arg)
 	case .Remove_Member:
-		admin_op(ui, client, "remove", c.arg)
+		if c.account != ui.account_ref || c.group == "" || c.group != message_group(ui) ||
+		   selected_chat_is_dm(ui) || !self_is_admin(ui) {return}
+		for member in ui.members {
+			if member.id_hex == c.arg && !member.is_self {undo_queue(ui, c); break}
+		}
 	case .Promote:
 		admin_op(ui, client, "promote", c.arg)
 	case .Demote, .Step_Down:

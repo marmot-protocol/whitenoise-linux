@@ -949,7 +949,6 @@ TOAST_ACTION_SECS :: 8.0 // long enough to reach the toast's button
 Toast_Archive :: struct {
 	account, group: string,
 	serial:         u32,
-	pressed:        bool,
 }
 
 @(private)
@@ -983,21 +982,32 @@ copy_text :: proc(ui: ^Ui_State, text: string, label: string) {
 	toast(ui, label)
 }
 
-toast_layer :: proc(ui: ^Ui_State) {
-	if len(ui.toast) == 0 || rl.GetTime() > ui.toast_until {
-		return
+@(private)
+toast_card :: proc(action: bool) -> nendo.Box {
+	return {
+		width = nendo.fit(max = fit_w(420)),
+		padding = {left = 16, right = action ? 9 : 16, top = 9, bottom = 9},
+		gap = 12,
+		align = {y = .Center},
+		color = CARD,
+		radius = rr(10),
+		border = {color = ELEVATED_BORDER, width = bw()},
 	}
-	undo := toast_undo_active(ui)
+}
+
+toast_layer :: proc(ui: ^Ui_State) {
+	show_toast := ui.toast != "" && rl.GetTime() <= ui.toast_until
+	if !show_toast && len(ui.undo_actions) == 0 {return}
+	undo := show_toast && toast_undo_active(ui)
 	action := undo || ui.toast_reveal != ""
-	// An actionable toast stays while the pointer is on it.
-	if action && nendo.pointer_over(nendo.id("Toast")) {
+	if show_toast && action && nendo.pointer_over(nendo.id("Toast")) {
 		ui.toast_until = max(ui.toast_until, rl.GetTime() + 1)
 	}
 	// Work in progress keeps its toast up until the result replaces it.
-	if ui.toast_busy {
+	if show_toast && ui.toast_busy {
 		ui.toast_until = max(ui.toast_until, rl.GetTime() + 1)
 	}
-	frame_deadline = min(frame_deadline, ui.toast_until)
+	if show_toast {frame_deadline = min(frame_deadline, ui.toast_until)}
 	window_height := f32(rl.GetScreenHeight()) / UI_ZOOM
 	bottom := min(f32(60), window_height / 4)
 	if ui.page == .Chats &&
@@ -1015,31 +1025,34 @@ toast_layer :: proc(ui: ^Ui_State) {
 	if motion_on() {
 		motion.enter.initial = toast_rise
 	}
-	if nendo.box(nendo.id("Toast"))(
+	if nendo.box(nendo.id("ToastStack"))(
 	{
-		width = nendo.fit(max = fit_w(420)),
-		padding = {left = 16, right = action ? 9 : 16, top = 9, bottom = 9},
-		gap = 12,
-		align = {y = .Center},
+		direction = .Column,
+		align = {x = .Center},
+		gap = 4,
+		height = nendo.fit(max = max(1, window_height - bottom - 8)),
+		clip = {y = true, scroll = true},
 		floating = {
 			attach_to = .Root,
 			z = 20,
 			offset = {0, -bottom},
 			attach = {element = .Center_Bottom, parent = .Center_Bottom},
 		},
-		color = CARD,
-		radius = rr(10),
-		border = {color = ELEVATED_BORDER, width = bw()},
 		transition = motion,
 	},
 	) {
-		nendo.text(ui.toast, {font = FONT_BODY, size = 12, color = TEXT})
-		if undo {
-			micro_button("ToastUndo", tr("Undo"), index = ui.toast_archive.serial)
-		} else if ui.toast_reveal != "" {
-			micro_button("ToastReveal", tr("Show in folder"))
+		for entry in ui.undo_actions {undo_action_card(entry)}
+		if show_toast {
+			if nendo.box(nendo.id("Toast"))(toast_card(action)) {
+				nendo.text(ui.toast, {font = FONT_BODY, size = 12, color = TEXT})
+				if undo {
+					micro_button("ToastUndo", tr("Undo"), index = ui.toast_archive.serial)
+				} else if ui.toast_reveal != "" {
+					micro_button("ToastReveal", tr("Show in folder"))
+				}
+				if ui.toast_busy {busy_bar("ToastBusy", 60)}
+			}
 		}
-		if ui.toast_busy {busy_bar("ToastBusy", 60)}
 	}
 }
 

@@ -1078,6 +1078,8 @@ Ui_State :: struct {
 	toast_busy:                          bool, // the toast describes work under way: indeterminate bar, no timeout
 	toast_reveal:                        string, // folder behind the toast's "Show in folder"; owned, "" = none
 	toast_archive:                       Toast_Archive, // account and chat behind the Undo button
+	undo_actions:                        [dynamic]Undo_Action,
+	undo_serial, undo_press:             u32,
 	pal_open:                            bool, // command palette (Ctrl+P)
 	pal_source_focus:                    Focus,
 	pal_input:                           [dynamic]u8,

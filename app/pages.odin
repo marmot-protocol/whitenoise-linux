@@ -1231,6 +1231,7 @@ account_workspace_clear :: proc(ui: ^Ui_State) {
 	ui.notes_open_pending = false
 	archive_press_clear(ui)
 	if ui.toast_archive.group != "" {ui.toast_until = 0}
+	undo_clear(ui)
 	chats_replace(&ui.chats, {}); chats_replace(&ui.archived, {})
 	clear(&ui.rail_rows)
 	chat_members_free(&ui.chat_members)
