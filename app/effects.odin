@@ -187,7 +187,6 @@ EMITTERS_MAX :: 4
 Emit_Mode :: enum {
 	Tile, // an emoji tile: reactions and message effects
 	Pill, // a stretched accent streak: the send whoosh
-	Shard, // small falling pieces: a deleted message coming apart
 }
 
 // One running burst of particles. `anchor` is the message id it hangs
@@ -248,15 +247,6 @@ WHOOSH_SECS :: 0.45
 
 whoosh :: proc() {
 	emit("", nil, WHOOSH_TRAILS, 120, 26, WHOOSH_SECS, .Pill)
-}
-
-// A deleted message coming apart: the row shrinks into its tombstone
-// (delete_collapse) while the body it held falls out of it.
-DISSOLVE_SHARDS :: 26
-DISSOLVE_SECS :: 0.7
-
-dissolve :: proc(msg_id: string) {
-	emit(msg_id, nil, DISSOLVE_SHARDS, 40, 520, DISSOLVE_SECS, .Shard)
 }
 
 // A reaction the user just added, popping off the message it lands on.
@@ -333,28 +323,6 @@ burst_particles :: proc(index: u32, slot: int) {
 		size := 14 + 10 * (1 - progress)
 		alpha := clamp(255 * (1 - progress * progress), 0, 255)
 		id := nendo.id("BurstDot", (index * EMITTERS_MAX + u32(slot)) * 64 + u32(i))
-		if e.mode == .Shard {
-			// Pieces of the row: fanned across its width, falling under
-			// their own gravity and thinning as they go.
-			drift := (spread - 0.5) * e.spread
-			fall := progress * progress * 90 * speed
-			side := 5 + 7 * (1 - progress)
-			if nendo.box(id)(
-			{
-				width = nendo.fixed(side),
-				height = nendo.fixed(side * 0.7),
-				floating = {
-					attach_to = .Parent,
-					z = 9,
-					offset = {drift, fall - 10},
-					attach = {element = .Center_Center, parent = .Center_Center},
-				},
-				color = {TEXT_LO.r, TEXT_LO.g, TEXT_LO.b, alpha},
-				radius = rr(2),
-			},
-			) {}
-			continue
-		}
 		if e.mode == .Pill {
 			// The whoosh: a stretched accent pill, thinning as it rises.
 			if nendo.box(id)(

@@ -380,7 +380,7 @@ drain_forwards :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		if !job.ok {
 			p.failed = true
 			if p.account_ref == ui.account_ref {
-				set_status(ui, strings.clone(tr("Couldn't forward. Please try again.")), .Error)
+				send_failure_notice(ui, strings.clone(tr("Couldn't forward. Please try again.")))
 			}
 			continue
 		}

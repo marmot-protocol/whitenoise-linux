@@ -206,9 +206,7 @@ ease_out :: proc(t: f32) -> f32 {
 }
 
 // Whether motion is allowed at all. With the Appearance toggle off,
-// every curve below snaps to its target and the one-shot effects
-// (flights, bursts, the theme reveal, shake) never start, so the app
-// still changes state, it just stops moving.
+// curves snap to their targets and one-shot effects stay static or are omitted.
 motion_on :: proc() -> bool {
 	return !reduce_motion_enabled(g_prefs)
 }
@@ -237,7 +235,6 @@ element_box :: proc(id: nendo.Id) -> (nendo.Rect, bool) {
 PAGE_SECS :: 0.22
 PAGE_SLIDE :: f32(10) // how far the new page rises into place
 PUSH_SECS :: 0.18
-PAGE_SETTLE :: 0.4 // grace after a switch: arrivals inside it are "already there"
 
 // What counts as a different view: the page, the selected chat, the
 // new-chat pane. Anything that swaps the whole main card.
@@ -434,46 +431,30 @@ layout_ease :: proc(args: nendo.Transition_Args) -> bool {
 	return t >= 1
 }
 
-// ── Message arrival ─────────────────────────────────────────────────
+IMPACT_HIT_SECS :: 0.075
+IMPACT_MARK_SECS :: 1.4
 
-MSG_FRESH_SECS :: 0.9
-MSG_SEEN_MAX :: 4000
+@(private)
+impact_level :: proc(at: f64, duration := IMPACT_MARK_SECS) -> f32 {
+	if at == 0 {return 0}
+	now := rl.GetTime()
+	if now >= at + duration {return 0}
+	if motion_on() && now < at + IMPACT_HIT_SECS {
+		frame_deadline = min(frame_deadline, at + IMPACT_HIT_SECS)
+		return 1
+	}
+	frame_deadline = min(frame_deadline, at + duration)
+	return 0.42
+}
 
-// First time each message id was laid out.
-msg_seen: map[string]f64
+@(private)
+impact_fill :: proc(base, ink: nendo.Color, level: f32) -> nendo.Color {
+	return mix_color(base, ink, level * 0.28)
+}
 
-// 1 the moment a message lands, 0 once it has settled, plus the edge:
-// `landed` is true only on the single frame the row first appeared.
-// Rows that were already there when the chat opened never light up.
-msg_fresh :: proc(id: string) -> (f32, bool) {
-	if len(id) == 0 {
-		return 0, false
-	}
-	first := false
-	at, ok := msg_seen[id]
-	if !ok {
-		at = rl.GetTime()
-		first = true
-		// ponytail: unbounded id set, dropped wholesale when it grows.
-		// A per-chat map keyed by the open chat is the upgrade.
-		if len(msg_seen) > MSG_SEEN_MAX {
-			for key in msg_seen {
-				delete(key)
-			}
-			clear(&msg_seen)
-		}
-		msg_seen[strings.clone(id)] = at
-	}
-	// Arrived with the view rather than into it: no glow, no sound.
-	if at - page_at < PAGE_SETTLE {
-		return 0, false
-	}
-	t := f32((rl.GetTime() - at) / MSG_FRESH_SECS)
-	if t >= 1 {
-		return 0, false
-	}
-	anim_moving += 1
-	return 1 - t, first
+@(private)
+impact_rule :: proc(ink: nendo.Color, level: f32) -> nendo.Border {
+	return {color = fade(ink, 0.60 + 0.40 * level), width = {left = 3}}
 }
 
 // ── Changed values ──────────────────────────────────────────────────
@@ -671,34 +652,4 @@ update_drag_scroll :: proc(ui: ^Ui_State, blocked: bool) {
 	if data.clip.y {data.position.y = clamp(data.position.y + step.y, -overflow.y, 0)} else {drag_vel.y = 0}
 	ui.scroll_pending = false // the user is driving; stop chasing the bottom
 	anim_moving += 1
-}
-
-// ── Screen shake ────────────────────────────────────────────────────
-
-// One global impulse, decayed per frame and applied as a render offset
-// (main.odin). Errors shake the window rather than only coloring a
-// label red: it is the one feedback nobody misses.
-shake_amount: f32
-
-SHAKE_DECAY :: f32(6)
-
-shake :: proc(strength: f32 = 7) {
-	if !motion_on() {
-		return
-	}
-	shake_amount = max(shake_amount, strength)
-}
-
-// Pixel offset for this frame, decaying toward rest.
-shake_offset :: proc() -> (dx, dy: f32) {
-	if shake_amount < 0.15 {
-		shake_amount = 0
-		return 0, 0
-	}
-	anim_moving += 1
-	t := f64(anim_frame)
-	dx = shake_amount * f32(math.sin(t * 1.7))
-	dy = shake_amount * 0.5 * f32(math.sin(t * 2.6 + 1.1))
-	shake_amount -= shake_amount * SHAKE_DECAY * anim_dt
-	return
 }

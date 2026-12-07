@@ -486,6 +486,8 @@ Msg_Ui :: struct {
 	// Clear the metrics to remeasure without losing the last height.
 	row_measure:         [4]f32, // width, pixel scale, corner scale, action height
 	visible_since:       time.Tick, // live observation until first presented row
+	arrived_at:          f64,
+	attention:           bool,
 	id:                  string, // message_id_hex
 	group:               string, // native group, even in a merged timeline
 	kind:                u64, // event kind; a thread reply names its root's kind
@@ -513,6 +515,7 @@ Msg_Ui :: struct {
 	delivery:            marmot.Delivery_State, // local projection versus published relay event
 	origin:              Message_Origin,
 	system:              bool, // kind-1210 group-system line; body holds the sentence
+	membership_change:   bool,
 	sys_text:            string, // system sentence with profile references for mention chips
 	sys_added_hex:       string, // member_added row: subject hex, "" = not an add
 	theme_name:          string, // a shared theme's name, "" = not a theme offer
@@ -1077,6 +1080,7 @@ Ui_State :: struct {
 	// linkguard.odin) ────────────────────────────────────────────────
 	banner:                              string, // status/error strip over the status bar; "" = none
 	banner_kind:                         Status_Kind, // .Error tints it danger
+	send_failure_at:                     f64,
 	banner_screen:                       Banner_Screen,
 	banner_seen:                         string, // client_status already routed to the banner
 	toast:                               string, // transient confirmation ("Copied")

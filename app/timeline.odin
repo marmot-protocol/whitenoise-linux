@@ -471,6 +471,11 @@ audio_tile :: proc(
 // Centered by grow spacers, like the unread divider (a cross-axis
 // x=center child drops in this nendo build, quirks).
 system_row :: proc(index: u32, msg: Msg_Ui) {
+	level := impact_level(msg.arrived_at)
+	pill, border := PLATE, nendo.Border{color = FIELD_BORDER, width = bw()}
+	if level > 0 {
+		pill, border = impact_fill(pill, WARNING, level), impact_rule(WARNING, level)
+	}
 	if nendo.box(nendo.id("SysRow", index))(
 	{
 		width = nendo.grow(),
@@ -484,9 +489,9 @@ system_row :: proc(index: u32, msg: Msg_Ui) {
 			padding = {left = 12, right = 12, top = 4, bottom = 4},
 			gap = 8,
 			align = {y = .Center},
-			color = PLATE,
+			color = pill,
 			radius = rr(11),
-			border = {color = FIELD_BORDER, width = bw()},
+			border = border,
 		},
 		) {
 			if len(msg.sys_text) > 0 {
@@ -929,15 +934,6 @@ message_actions_button :: proc(ui: ^Ui_State, msg: Msg_Ui, reveal: bool, height:
 MSG_PAD_Y :: u16(6) // a message row's vertical padding
 
 message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
-	// A message that just landed glows in the accent surface and fades
-	// back to the row's normal fill, so the eye is carried to it without
-	// anything moving.
-	fresh, landed := msg_fresh(msg.id)
-	if landed && !msg.mine && (g_ui == nil || !g_ui.blocked[msg.sender_id]) {
-		play_sound(.Receive)
-	}
-	// A deleted row shrinks into its tombstone rather than snapping to
-	// it, so the message visibly goes away instead of being swapped.
 	collapse_h, collapsing := f32(0), false
 	if msg.deleted {collapse_h, collapsing = delete_collapse(msg.id, msg.group, msg.row_height)}
 	// A continued row sits tight under the one above it.
@@ -956,20 +952,36 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 		base = CARD
 		if msg.mine && !notes {base = mix_color(base, ACCENT, 0.12)}
 	} else if msg.mine && !notes {base = mix_color(base, SELECTED, 0.22)}
-	glow := max(fresh * 0.85, gs_jump_glow(msg.id))
-	row_fill :: proc(base: nendo.Color, selected, hover: bool, glow: f32) -> nendo.Color {
-		return(
-			selected ? SELECTED : mix_color(hover && !rl.HasTouch() ? HOVER : base, SELECTED, glow) \
-		)
+	glow := gs_jump_glow(msg.id, msg.group)
+	level: f32
+	if msg.attention {
+		level = impact_level(msg.arrived_at)
+	} else if msg.arrived_at != 0 && motion_on() {
+		fresh := 1 - f32((rl.GetTime() - msg.arrived_at) / 0.28)
+		if fresh > 0 {
+			glow = max(glow, 0.16 * fresh)
+			anim_moving += 1
+		}
 	}
-	if nendo.box(nendo.id("MsgRow", index))(
+	row_id := nendo.id("MsgRow", index)
+	fill := editing || replying ? SELECTED : mix_color(!rl.HasTouch() && nendo.pointer_over(row_id) ? HOVER : base, SELECTED, glow)
+	border: nendo.Border
+	if editing || replying {
+		border = {color = ACCENT, width = {left = 3}}
+	} else if msg.mine && !notes {
+		border = {color = ACCENT_DIM, width = {left = 2}}
+	}
+	if level > 0 {
+		fill, border = impact_fill(fill, ACCENT, level), impact_rule(ACCENT, level)
+	}
+	if nendo.box(row_id)(
 	{
 		width = nendo.grow(),
 		height = collapsing ? nendo.fixed(collapse_h) : {},
 		padding = {left = 16, right = 16, top = pad_top, bottom = MSG_PAD_Y},
 		gap = 10,
-		color = row_fill(base, editing || replying, hovered(), glow),
-		border = editing || replying ? nendo.Border{color = ACCENT, width = {left = 3}} : (msg.mine && !notes ? nendo.Border{color = ACCENT_DIM, width = {left = 2}} : {}),
+		color = fill,
+		border = border,
 		clip = collapsing ? nendo.Clip{y = true} : {},
 	},
 	) {
@@ -977,7 +989,6 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 		more := g_ui != nil && message_menu_allowed(g_ui, msg)
 		message_ink := TEXT
 		if MESSAGE_SURFACE_TEXT {
-			fill := row_fill(base, editing || replying, row_hovered, glow)
 			solid := mix_color(CARD, fill, fill.a / 255)
 			message_ink = readable_ink(CARD_TEXT, solid, high_contrast_enabled(g_prefs) ? 7 : 4.5)
 		}
@@ -994,7 +1005,6 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 				tap_size() ? tap_min() : 28,
 				person_picture(msg.sender_id, msg.pic_url),
 				nendo.pointer_over(nendo.id("MsgAvatar", index)) ? .Open : .Closed,
-				fade(ACCENT, fresh),
 			)
 		} else {
 			// The avatar's column, holding the time while hovered.

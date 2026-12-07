@@ -625,8 +625,6 @@ timeline_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 	if page == nil {return}
 	local_timing_end(.timeline_handoff, at)
-	previous := make(map[string]bool, context.temp_allocator)
-	for msg in ui.messages {previous[msg.id] = true}
 	initial := ui.timeline_loading
 	// An explicit latest click must survive a page already in flight.
 	latest := ui.scroll_pending && ui.jump_id == ""
@@ -639,11 +637,6 @@ timeline_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if paged {
 		ui.timeline_paging = false
 		ui.scroll_pending = latest
-	}
-	if !initial && !paged {
-		for &msg in ui.messages {
-			if !previous[msg.id] && !msg.mine && !msg.system {msg.visible_since = at}
-		}
 	}
 	if !page.has_more_after && (initial || rl.IsWindowFocused()) {
 		timeline_mark_read(ui)

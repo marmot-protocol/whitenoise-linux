@@ -434,8 +434,7 @@ present_frame :: proc(
 	draw_start := time.tick_now()
 	timeline_drawn := !page_held
 	rl.BeginDrawing()
-	shake_x, shake_y := shake_offset()
-	rl.BeginMode2D(rl.Camera2D{zoom = UI_ZOOM, offset = {shake_x, shake_y}})
+	rl.BeginMode2D(rl.Camera2D{zoom = UI_ZOOM})
 	draw_frame(render_commands)
 	video_mark_drawn(render_commands)
 	rl.EndMode2D()

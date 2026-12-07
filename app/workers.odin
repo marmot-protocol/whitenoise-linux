@@ -1350,13 +1350,12 @@ drain_sends :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				} else {
 					p.failed = true
 					if current {
-						shake() // a send that is not coming back deserves it
 						play_sound(.Error)
 					}
 				}
-				if current {
+				if current && p.failed {
 					detail := p.thread_unavailable ? tr("Original message unavailable") : d.err
-					set_status(ui, fmt.aprintf(tr("Send failed: %s"), detail), .Error)
+					send_failure_notice(ui, fmt.aprintf(tr("Send failed: %s"), detail))
 				}
 			}
 			break
@@ -2033,7 +2032,6 @@ drain_ops :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		// d.err is marmot's error text or an N_ msgid from the worker.
 		set_status(ui, fmt.aprintf(tr("Action failed: %s"), tr(d.err)), .Error)
 		edit_result_free(d)
-		shake()
 		play_sound(.Error)
 	}
 	if reload {load_timeline(client, ui)}

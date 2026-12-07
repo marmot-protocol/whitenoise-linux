@@ -28,7 +28,6 @@ edit_complete :: proc(ui: ^Ui_State, done: Op_Done) {
 			.Error,
 		)
 		append(&failed_edits, done) // switching chats must not discard a failed edit
-		shake()
 		return
 	}
 	if ui.account_ref == done.account &&

@@ -146,10 +146,10 @@ media_slots_mixed :: proc(t: ^testing.T) {
 	defer sync.unlock(&nendo_test_mutex)
 	old_jobs, old_inflight := media_jobs, media_inflight
 	old_textures, old_videos, old_txts := media_textures, video_views, txt_views
-	old_sizes, old_seen, old_bars := blob_sizes, msg_seen, video_bars
+	old_sizes, old_bars := blob_sizes, video_bars
 	media_jobs, media_inflight = {}, {}
 	media_textures, video_views, txt_views = {}, {}, {}
-	blob_sizes, msg_seen, video_bars = {}, {}, {}
+	blob_sizes, video_bars = {}, {}
 	defer {
 		for job in media_jobs {
 			thread.join(job.worker)
@@ -161,12 +161,11 @@ media_slots_mixed :: proc(t: ^testing.T) {
 		for key in video_views {delete(key.key)}
 		for key in txt_views {delete(key)}
 		for key in blob_sizes {delete(key)}
-		for key in msg_seen {delete(key)}
 		delete(media_textures); delete(video_views); delete(txt_views)
-		delete(blob_sizes); delete(msg_seen); delete(video_bars)
+		delete(blob_sizes); delete(video_bars)
 		media_jobs, media_inflight = old_jobs, old_inflight
 		media_textures, video_views, txt_views = old_textures, old_videos, old_txts
-		blob_sizes, msg_seen, video_bars = old_sizes, old_seen, old_bars
+		blob_sizes, video_bars = old_sizes, old_bars
 	}
 	tex := rl.Texture2D {
 		width  = 40,

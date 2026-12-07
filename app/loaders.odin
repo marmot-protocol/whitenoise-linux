@@ -10,6 +10,7 @@ import "core:unicode"
 
 import marmot "../marmot"
 import "nendo"
+import rl "sdlrl"
 
 // Subscription opening window and each cursor-based pagination step.
 TL_PAGE :: 100
@@ -82,7 +83,6 @@ timeline_apply :: proc(
 	// locally before the relay ack, so its record shows up while the
 	// send worker is still in flight; the build loop below hides that
 	// copy so the grayed pending row stays alone until the ack.
-	old_times := make(map[string]time.Tick, context.temp_allocator)
 	group_id := ui.chats[ui.selected].group_id
 	inflight := make(map[[2]string]int, context.temp_allocator)
 	for p in ui.pending {
@@ -173,6 +173,8 @@ timeline_apply :: proc(
 				day           = format_day(record.timeline_at),
 				sort_at       = record.timeline_at,
 				system        = true,
+				membership_change = (kind == "member_added" || kind == "member_removed") &&
+				                    message_origin_view(record).kind == .None,
 				read_markable = timeline_record_markable(record),
 			}
 			if is_add {
@@ -456,20 +458,36 @@ timeline_apply :: proc(
 	// still advances in MLS order, so each row keeps its page position.
 	for &msg, i in ui.messages {msg.mls_order = i}
 	slice.stable_sort_by(ui.messages[:], proc(a, b: Msg_Ui) -> bool {return a.sort_at < b.sort_at})
+	arrived_at := rl.GetTime()
+	received := false
 	for &msg, i in ui.messages {
 		old, found := previous_ids[{msg.group, msg.id}]
 		if found && previous[old].id != "" {
 			// An omitted row has no box to seed its eventual deletion collapse.
 			msg.row_height = previous[old].row_height
+			if !msg.deleted {
+				msg.visible_since, msg.arrived_at, msg.attention =
+					previous[old].visible_since, previous[old].arrived_at, previous[old].attention
+			}
+		}
+		if live_at != {} && !page.has_more_after && !found && msg.id != "" &&
+		   !msg.mine && !msg.deleted && msg.origin.kind == .None && !ui.blocked[msg.sender_id] {
+			if msg.system {
+				if msg.membership_change {msg.arrived_at, msg.attention = arrived_at, true}
+			} else {
+				msg.arrived_at = arrived_at
+				cover, _ := hidden_message(msg.body)
+				msg.attention = ui.account_ref != "" && text_mentions_me(cover, ui.account_ref)
+				msg.visible_since = live_at
+				received = true
+			}
 		}
 		if !found || old != i {
 			msg.row_measure = {}
 		}
 	}
 
-	for &msg in ui.messages {
-		msg.visible_since = old_times[msg.id]
-	}
+	if received && rl.IsWindowFocused() {play_sound(.Receive)}
 	// Incoming messages follow the tail only while the reader is already there.
 	// Opening a chat and sending explicitly still reveal the newest message.
 	follow := true

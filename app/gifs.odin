@@ -624,7 +624,7 @@ drain_gif_sends :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		if job.error != "" {
 			p.failed = true
 			if p.account_ref ==
-			   ui.account_ref {set_status(ui, strings.clone(tr(job.error)), .Error)}
+			   ui.account_ref {send_failure_notice(ui, strings.clone(tr(job.error)))}
 			continue
 		}
 		name := gif_file_name(job.item.title, string(job.data[:4]) == "RIFF" ? ".webp" : ".gif")

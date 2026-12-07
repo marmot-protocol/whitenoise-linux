@@ -760,9 +760,16 @@ Status_Kind :: enum {
 set_status :: proc(ui: ^Ui_State, text: string, kind: Status_Kind) {
 	if ui.client_status == text {ui.banner_seen = ""}
 	ui.client_status = text
+	ui.send_failure_at = 0
 	ui.client_status_kind = kind
 	if kind == .Error {ui.banner_screen = banner_screen(ui)}
 	delete(ui.status_reveal); ui.status_reveal = ""
+}
+
+@(private)
+send_failure_notice :: proc(ui: ^Ui_State, text: string) {
+	set_status(ui, text, .Error)
+	ui.send_failure_at = rl.GetTime()
 }
 
 // Offer "Show in folder" on the toast of the status just posted, for a
@@ -833,13 +840,17 @@ banner_tick :: proc(ui: ^Ui_State) {
 
 banner_bar :: proc(ui: ^Ui_State) {
 	color := ui.banner_kind == .Error ? DANGER : ACCENT
+	fill := nendo.Color{color.r, color.g, color.b, 38}
+	if ui.banner == ui.client_status && ui.banner_kind == .Error {
+		fill = impact_fill(fill, color, impact_level(ui.send_failure_at))
+	}
 	if nendo.box(nendo.id("Banner"))(
 	{
 		width = nendo.grow(),
 		padding = {left = 14, right = 10, top = 8, bottom = 8},
 		gap = 10,
 		align = {y = .Center},
-		color = {color.r, color.g, color.b, 38},
+		color = fill,
 	},
 	) {
 		if nendo.box(nendo.id("BannerBar"))(
