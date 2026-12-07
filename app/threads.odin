@@ -98,6 +98,7 @@ thread_push :: proc(ui: ^Ui_State, root_id, source_group: string) {
 	append(&ui.thread_stack, Thread_Root{strings.clone(root_id), strings.clone(group)})
 	thread_check_placement(ui)
 	clear_reply(ui)
+	quick_react_new_route(ui)
 	ui.scroll_pending = true
 	thread_kick()
 }
@@ -114,6 +115,7 @@ thread_back :: proc(ui: ^Ui_State) {
 	gs_flash_jump(ui, root.id, root.group)
 	delete(root.id); delete(root.group)
 	clear_reply(ui)
+	quick_react_new_route(ui)
 	thread_check_placement(ui)
 	ui.scroll_pending = false
 	thread_kick()
@@ -129,6 +131,7 @@ thread_clear :: proc(ui: ^Ui_State) {
 	}
 	clear(&ui.thread_stack)
 	clear_reply(ui)
+	quick_react_new_route(ui)
 	thread_check_placement(ui)
 }
 

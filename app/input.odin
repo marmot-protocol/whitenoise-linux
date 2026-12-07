@@ -269,6 +269,7 @@ ed_end :: proc(ui: ^Ui_State, buf: ^[dynamic]u8) {
 	buf^ = ui.ed_view.buf
 	ui.ed.builder = nil
 	ui.ed_view.buf = {}
+	if buf == &ui.compose {quick_react_sync(ui)}
 }
 
 // Insert at the caret (replacing any selection), retargeting to buf.
@@ -286,6 +287,7 @@ ed_set :: proc(ui: ^Ui_State, buf: ^[dynamic]u8, text: string) {
 		n := len(buf)
 		ui.ed.selection = {n, n}
 	}
+	if buf == &ui.compose {quick_react_new_route(ui)}
 }
 
 // Sorted selection plus caret head for rendering buf. A field that

@@ -432,6 +432,7 @@ present_frame :: proc(
 	visible = rl.IsWindowVisible()
 	if !visible {return}
 	draw_start := time.tick_now()
+	timeline_drawn := !page_held
 	rl.BeginDrawing()
 	shake_x, shake_y := shake_offset()
 	rl.BeginMode2D(rl.Camera2D{zoom = UI_ZOOM, offset = {shake_x, shake_y}})
@@ -461,6 +462,7 @@ present_frame :: proc(
 	}
 	present_start := time.tick_now()
 	rl.EndDrawing()
+	if timeline_drawn {quick_react_present(ui)}
 	oota_present()
 	local_timing_end(.frame_present, present_start)
 	local_timing_end(.linux_frame_until_present, frame_start)
@@ -487,6 +489,7 @@ present_frame :: proc(
 @(private = "file")
 build_layout_pass :: proc(ui: ^Ui_State, frame_time: f32) -> []nendo.Render_Command {
 	tab_scroll_save(ui)
+	ui.quick_react_layout, ui.quick_react_layout_group = "", ""
 	ui.timeline_entries, ui.timeline_root = nil, -1
 	defer {ui.timeline_entries, ui.timeline_root = nil, -1}
 	timeline_draw_offset = 0
@@ -1721,6 +1724,10 @@ app_main :: proc() {
 					if colon := strings.index_byte(entry, ':');
 					   colon > 0 && frame == parse_int_or(entry[:colon], -1) {
 						ed_set(&ui, active_buf(&ui), entry[colon + 1:])
+						if active_buf(&ui) == &ui.compose {
+							quick_react_clear(&ui)
+							quick_react_sync(&ui)
+						}
 						test_send_now = ui.page == .Chats
 					}
 				}

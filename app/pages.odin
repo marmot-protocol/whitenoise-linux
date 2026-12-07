@@ -1261,6 +1261,9 @@ account_workspace_clear :: proc(ui: ^Ui_State) {
 	nes_close()
 	oota_cancel()
 	voice_cancel(); editor_forget(ui); session_buffer_forget(&ui.compose)
+	quick_react_clear(ui)
+	session_string_forget(&ui.quick_react_visible)
+	session_string_forget(&ui.quick_react_visible_group)
 	touch_field = {}
 	compose_keyboard = false
 	ui.focus = .Compose

@@ -1058,7 +1058,8 @@ handle_chat :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			}
 		}
 		if clicked("ReplyCancel") {
-			ui.replying = ""
+			clear_reply(ui)
+			quick_react_new_route(ui)
 			return
 		}
 		if clicked("EditCancel") {
@@ -1084,7 +1085,8 @@ handle_chat :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		if len(ui.editing) > 0 {
 			cancel_edit(ui)
 		}
-		ui.replying = ""
+		if ui.replying != "" {quick_react_new_route(ui)}
+		clear_reply(ui)
 	}
 
 	// Up in an empty composer edits your latest message in this view.
@@ -1142,9 +1144,9 @@ send_composer :: proc(ui: ^Ui_State, client: ^marmot.Client, read_only: bool) {
 		if ui.editing == "" && thread_send_paused(ui) {return}
 		if ui.editing == "" && len(ui.staged) == 0 {
 			if emoji := reaction_emoji(body); emoji != "" {
-				if target := reaction_target(ui); target != "" {
-					message_op(ui, client, .React, target, emoji, message_group(ui))
-					clear(&ui.compose)
+				if target := quick_react_message(ui); target != nil {
+					message_op(ui, client, .React, target.id, emoji, target.group)
+					ed_set(ui, &ui.compose, "")
 					drop_draft(ui)
 					clear_reply(ui)
 				} else {
@@ -1182,37 +1184,13 @@ send_composer :: proc(ui: ^Ui_State, client: ^marmot.Client, read_only: bool) {
 		}
 		if len(ui.editing) == 0 {
 			queue_staged(ui, client)
-			clear(&ui.compose)
+			ed_set(ui, &ui.compose, "")
 			drop_draft(ui)
 			fx_send_armed(ui)
 			play_sound(.Send)
 		}
 		clear_reply(ui)
 	}
-}
-
-@(private = "file")
-reaction_target :: proc(ui: ^Ui_State) -> string {
-	if ui.replying == "" && ui.tl_has_after {
-		return ""
-	}
-	cur := thread_cur(ui)
-	#reverse for msg in ui.messages {
-		if msg.id == "" ||
-		   msg.thread_of != cur ||
-		   msg.deleted ||
-		   msg.system ||
-		   msg.unsupported ||
-		   msg.delivery == .PENDING ||
-		   msg.delivery == .FAILED ||
-		   msg_blocked(ui, msg) {
-			continue
-		}
-		if ui.replying == "" || msg.id == ui.replying {
-			return msg.id
-		}
-	}
-	return ""
 }
 
 // Staged attachments now go out through queue_staged (optimistic
@@ -1971,7 +1949,8 @@ activate_ctx_item :: proc(
 start_reply :: proc(ui: ^Ui_State, msg: Msg_Ui) {
 	clear_reply(ui)
 	ui.reply_revision += 1
-	ui.replying = msg.id
+	ui.replying, ui.replying_group = strings.clone(msg.id), strings.clone(msg.group)
+	if quick_react_draft(ui) {quick_react_pin(ui, msg.id, msg.group)}
 	ui.reply_hint = fmt.aprintf("%s: %s", msg.sender, msg_preview(msg))
 	ui.focus = .Compose
 }

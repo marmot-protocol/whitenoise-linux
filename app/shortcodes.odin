@@ -78,6 +78,75 @@ catalog_alias :: proc(name, q: string) -> (alias: string, rank: int) {
 }
 
 @(private)
+quick_react_draft :: proc(ui: ^Ui_State) -> bool {
+	return ui.editing == "" && strings.has_prefix(strings.trim_left_space(string(ui.compose[:])), "+:")
+}
+
+@(private)
+quick_react_clear :: proc(ui: ^Ui_State) {
+	if id, armed := ui.quick_react_target.?; armed {delete(id)}
+	delete(ui.quick_react_target_group)
+	ui.quick_react_target_group = ""
+	ui.quick_react_target = nil
+}
+
+@(private)
+quick_react_pin :: proc(ui: ^Ui_State, id: string, group := "") {
+	if old, armed := ui.quick_react_target.?; armed && old == id &&
+	   ui.quick_react_target_group == group {return}
+	quick_react_clear(ui)
+	ui.quick_react_target = strings.clone(id)
+	ui.quick_react_target_group = strings.clone(group)
+}
+
+@(private)
+quick_react_sync :: proc(ui: ^Ui_State) {
+	if !quick_react_draft(ui) {
+		quick_react_clear(ui)
+	} else if ui.quick_react_target == nil {
+		if ui.replying != "" {
+			quick_react_pin(ui, ui.replying, ui.replying_group)
+		} else {
+			quick_react_pin(ui, ui.quick_react_visible, ui.quick_react_visible_group)
+		}
+	}
+}
+
+@(private)
+quick_react_new_route :: proc(ui: ^Ui_State) {
+	// A restored draft or a thread change has no implicit target in the new view.
+	if quick_react_draft(ui) {quick_react_pin(ui, "")} else {quick_react_clear(ui)}
+}
+
+@(private)
+quick_react_eligible :: proc(ui: ^Ui_State, msg: ^Msg_Ui) -> bool {
+	return msg.id != "" && !msg.deleted && !msg.system && !msg.unsupported &&
+	       msg.delivery != .PENDING && msg.delivery != .FAILED &&
+	       !message_hidden(ui.hidden, msg.group, msg.id) && !msg_blocked(ui, msg^)
+}
+
+@(private)
+quick_react_message :: proc(ui: ^Ui_State) -> ^Msg_Ui {
+	id, armed := ui.quick_react_target.?
+	if !armed || id == "" {return nil}
+	for &msg in ui.messages {
+		if msg.id == id && msg.group == ui.quick_react_target_group &&
+		   thread_contains(ui, msg.thread_of, msg.group) &&
+		   quick_react_eligible(ui, &msg) {return &msg}
+	}
+	return nil
+}
+
+@(private)
+quick_react_present :: proc(ui: ^Ui_State) {
+	if ui.quick_react_visible == ui.quick_react_layout &&
+	   ui.quick_react_visible_group == ui.quick_react_layout_group {return}
+	delete(ui.quick_react_visible); delete(ui.quick_react_visible_group)
+	ui.quick_react_visible = strings.clone(ui.quick_react_layout)
+	ui.quick_react_visible_group = strings.clone(ui.quick_react_layout_group)
+}
+
+@(private)
 reaction_emoji :: proc(text: string) -> string {
 	if !strings.has_prefix(text, "+:") {
 		return ""

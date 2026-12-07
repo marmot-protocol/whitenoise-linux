@@ -87,6 +87,10 @@ timeline_measure :: proc(ui: ^Ui_State) {
 			index := u32(entry.index)
 			body: nendo.Rect
 			if has_body {body = nendo.element(nendo.id(msg.system ? "SysRow" : "MsgRow", index)).rect}
+			if body.height > 0 && body.y < view.rect.y + view.rect.height &&
+			   body.y + body.height > view.rect.y && quick_react_eligible(ui, msg) {
+				ui.quick_react_layout, ui.quick_react_layout_group = msg.id, msg.group
+			}
 			slot := body
 			if timeline_has_markers(
 				entry.shape,

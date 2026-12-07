@@ -2348,6 +2348,7 @@ chat_composer :: proc(ui: ^Ui_State) {
 	placement := ui.editing != "" ? Thread_Placement.Ready : thread_placement_state(ui)
 	poll_suspended := ui.poll_open && ui.search_open
 	if (poll_suspended && ui.poll_ticket == 0) || (ui.timestamp.open && ui.search_open) {return}
+	reacting := !ui.poll_open && !ui.timestamp.open && len(ui.staged) == 0 && quick_react_draft(ui)
 	// Edit banner: the composer holds a sent message, not a new one.
 	// It stands in for the reply banner, which returns once the edit ends.
 	if len(ui.editing) > 0 {
@@ -2364,7 +2365,7 @@ chat_composer :: proc(ui: ^Ui_State) {
 			nendo.text(tr("Editing message"), {font = FONT_BODY, size = 12, color = TEXT_DIM})
 			action_chip("EditCancel", 0, tr("Cancel"))
 		}
-	} else if !ui.poll_open && len(ui.replying) > 0 {
+	} else if !ui.poll_open && (len(ui.replying) > 0 || reacting) {
 		if nendo.box(nendo.id("ReplyBanner"))(
 		{
 			width = nendo.grow(),
@@ -2376,11 +2377,20 @@ chat_composer :: proc(ui: ^Ui_State) {
 		},
 		) {
 			from, snippet := tr("Replying"), ui.reply_hint
-			for msg in ui.messages {
-				if msg.id != ui.replying {continue}
-				from, snippet = msg.sender, msg_preview(msg)
-				if nick := ui.nicknames[msg.sender_id]; nick != "" {from = nick}
-				break
+			if reacting {
+				from, snippet = tr("Choose a message to react to."), ""
+				if target := quick_react_message(ui); target != nil {
+					sender := ui.nicknames[target.sender_id]
+					if sender == "" {sender = target.sender}
+					from, snippet = fmt.tprintf(tr("Reacting to %s"), sender), msg_preview(target^)
+				}
+			} else {
+				for msg in ui.messages {
+					if msg.id != ui.replying || msg.group != ui.replying_group {continue}
+					from, snippet = msg.sender, msg_preview(msg)
+					if nick := ui.nicknames[msg.sender_id]; nick != "" {from = nick}
+					break
+				}
 			}
 			if nendo.box(nendo.id("ReplyBannerText"))(
 			{width = nendo.grow(), direction = .Column, gap = 2, clip = {x = true}},
@@ -2389,12 +2399,14 @@ chat_composer :: proc(ui: ^Ui_State) {
 					text_ellipsis(from, max(1, page_w(ui) - 90), FONT_TITLE, 12),
 					{font = FONT_TITLE, size = 12, color = ACCENT, wrap = .None},
 				)
-				nendo.text(
-					text_ellipsis(snippet, max(1, page_w(ui) - 90), FONT_BODY, 12),
-					{font = FONT_BODY, size = 12, color = TEXT_DIM, wrap = .None},
-				)
+				if snippet != "" {
+					nendo.text(
+						text_ellipsis(snippet, max(1, page_w(ui) - 90), FONT_BODY, 12),
+						{font = FONT_BODY, size = 12, color = TEXT_DIM, wrap = .None},
+					)
+				}
 			}
-			header_icon("ReplyCancel", ICON_CLOSE, tr("Cancel reply"))
+			if ui.replying != "" {header_icon("ReplyCancel", ICON_CLOSE, tr("Cancel reply"))}
 		}
 	}
 

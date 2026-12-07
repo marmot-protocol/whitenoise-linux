@@ -303,7 +303,15 @@ lock_scrub_ui :: proc(ui: ^Ui_State) {
 	session_string_forget(&ui.sticker_account)
 	ui.sticker_loaded = false
 	event_data_close(&ui.event_data)
-	for text in ([]^string{&ui.account_ref, &ui.raw_json, &ui.reply_hint, &ui.sel_copy, &ui.group_desc, &ui.debug_json, &ui.debug_text, &ui.kp_own_json, &ui.kp_peer_json}) {session_string_forget(text)}
+	quick_react_clear(ui)
+	session_string_forget(&ui.quick_react_visible)
+	session_string_forget(&ui.quick_react_visible_group)
+	clear_edit_target(ui)
+	clear_reply(ui)
+	jump_clear(ui)
+	session_string_forget(&ui.gs_flash_id)
+	session_string_forget(&ui.gs_flash_group)
+	for text in ([]^string{&ui.account_ref, &ui.raw_json, &ui.sel_copy, &ui.group_desc, &ui.debug_json, &ui.debug_text, &ui.kp_own_json, &ui.kp_peer_json}) {session_string_forget(text)}
 	for &pending in ui.pending {
 		mem.zero_slice(transmute([]u8)pending.body)
 		for attachment in pending.atts {mem.zero_slice(attachment.data)}

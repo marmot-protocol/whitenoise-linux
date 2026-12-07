@@ -739,6 +739,12 @@ Ui_State :: struct {
 		y:     f32,
 	},
 	compose:                             [dynamic]u8,
+	quick_react_target:                  Maybe(string), // owned; empty when no message was available
+	quick_react_visible:                 string, // owned ID from the last presented timeline
+	quick_react_layout:                  string, // borrowed ID from the current layout pass
+	quick_react_target_group:            string,
+	quick_react_visible_group:           string,
+	quick_react_layout_group:            string,
 	// One shared caret/selection/undo state, targeting whichever input
 	// buffer was edited last (ed_target). ed_view temporarily wraps the
 	// target [dynamic]u8 as the strings.Builder core:text/edit works on.
