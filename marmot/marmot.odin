@@ -1134,7 +1134,7 @@ Timeline_Message_Query :: struct {
 // system row (member/admin/rename/avatar/retention change). Reached by
 // pointer only; freed by timeline_page_free.
 Group_System_Event :: struct {
-	provenance:                               i32,
+	provenance:                               enum i32 { Authenticated_Group_State, Member_Authored },
 	actor_display_name, subject_display_name: cstring,
 	system_type:                              cstring,
 	text:                                     cstring, // human-readable fallback
