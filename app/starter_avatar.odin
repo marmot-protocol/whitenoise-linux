@@ -106,63 +106,78 @@ ADJECTIVES := [?]string {
 	"Wobbly",
 }
 
-// Every animal pairs its name with the emoji codepoint used for the
-// face, so any generated name is guaranteed to have art on disk.
+// Every animal pairs its name with its face, rasterized at STARTER_SIDE
+// from app/assets/animals/<name>.svg, so any generated name has art.
 Starter_Animal :: struct {
 	name: string,
-	cp:   rune,
+	art:  []u8,
 }
 
 ANIMALS := [?]Starter_Animal {
-	{"Bear", '🐻'},
-	{"Fox", '🦊'},
-	{"Otter", '🦦'},
-	{"Wolf", '🐺'},
-	{"Owl", '🦉'},
-	{"Badger", '🦡'},
-	{"Panda", '🐼'},
-	{"Koala", '🐨'},
-	{"Hedgehog", '🦔'},
-	{"Raccoon", '🦝'},
-	{"Penguin", '🐧'},
-	{"Toad", '🐸'},
-	{"Hare", '🐰'},
-	{"Falcon", '🦅'},
-	{"Parrot", '🦜'},
-	{"Gecko", '🦎'},
-	{"Beaver", '🦫'},
-	{"Seal", '🦭'},
-	{"Bison", '🦬'},
-	{"Lion", '🦁'},
-	{"Tiger", '🐯'},
-	{"Deer", '🦌'},
-	{"Duck", '🦆'},
-	{"Llama", '🦙'},
+	{"Badger", #load("assets/animals/badger.png")},
+	{"Bear", #load("assets/animals/bear.png")},
+	{"Bison", #load("assets/animals/bison.png")},
+	{"Capybara", #load("assets/animals/capybara.png")},
+	{"Crane", #load("assets/animals/crane.png")},
+	{"Falcon", #load("assets/animals/falcon.png")},
+	{"Ferret", #load("assets/animals/ferret.png")},
+	{"Finch", #load("assets/animals/finch.png")},
+	{"Fox", #load("assets/animals/fox.png")},
+	{"Gecko", #load("assets/animals/gecko.png")},
+	{"Hare", #load("assets/animals/hare.png")},
+	{"Hedgehog", #load("assets/animals/hedgehog.png")},
+	{"Heron", #load("assets/animals/heron.png")},
+	{"Kestrel", #load("assets/animals/kestrel.png")},
+	{"Koala", #load("assets/animals/koala.png")},
+	{"Lemur", #load("assets/animals/lemur.png")},
+	{"Lynx", #load("assets/animals/lynx.png")},
+	{"Marmot", #load("assets/animals/marmot.png")},
+	{"Mole", #load("assets/animals/mole.png")},
+	{"Mongoose", #load("assets/animals/mongoose.png")},
+	{"Moose", #load("assets/animals/moose.png")},
+	{"Narwhal", #load("assets/animals/narwhal.png")},
+	{"Newt", #load("assets/animals/newt.png")},
+	{"Ocelot", #load("assets/animals/ocelot.png")},
+	{"Otter", #load("assets/animals/otter.png")},
+	{"Owl", #load("assets/animals/owl.png")},
+	{"Panda", #load("assets/animals/panda.png")},
+	{"Pangolin", #load("assets/animals/pangolin.png")},
+	{"Penguin", #load("assets/animals/penguin.png")},
+	{"Puffin", #load("assets/animals/puffin.png")},
+	{"Quokka", #load("assets/animals/quokka.png")},
+	{"Raccoon", #load("assets/animals/raccoon.png")},
+	{"Raven", #load("assets/animals/raven.png")},
+	{"Stoat", #load("assets/animals/stoat.png")},
+	{"Tapir", #load("assets/animals/tapir.png")},
+	{"Toad", #load("assets/animals/toad.png")},
+	{"Walrus", #load("assets/animals/walrus.png")},
+	{"Wolf", #load("assets/animals/wolf.png")},
+	{"Wombat", #load("assets/animals/wombat.png")},
+	{"Yak", #load("assets/animals/yak.png")},
 }
 
-// Output edge; big enough that the 72px emoji tile upscales cleanly
-// for every avatar size the UI renders.
-@(private = "file")
+// Output edge, and the edge the animal art is rasterized at.
+@(private)
 STARTER_SIDE :: 256
 
 // Deterministic "[Adjective] [Animal]" pick from the npub hash, so the
 // same key always regenerates the same identity.
-starter_identity :: proc(npub: string) -> (name: string, cp: rune) {
+starter_identity :: proc(npub: string) -> (name: string, art: []u8) {
 	h := avatar_hash(npub)
 	animal := ANIMALS[(h >> 16) % len(ANIMALS)]
-	return fmt.tprintf("%s %s", ADJECTIVES[h % len(ADJECTIVES)], animal.name), animal.cp
+	return fmt.tprintf("%s %s", ADJECTIVES[h % len(ADJECTIVES)], animal.name), animal.art
 }
 
-// The face: vertical npub gradient with the animal glyph bilinearly
-// upscaled and alpha-blended over it. data == nil when the tile is
-// missing. Texture upload copies the pixels.
+// The face: vertical npub gradient with the full-canvas animal art
+// alpha-blended over it. data == nil when the art fails to decode.
+// Texture upload copies the pixels.
 @(private = "file")
-starter_face :: proc(npub: string, cp: rune, allocator := context.temp_allocator) -> rl.Image {
-	glyph := emoji_image(fmt.tprintf("%c", cp))
-	if glyph.data == nil {
+starter_face :: proc(npub: string, art: []u8, allocator := context.temp_allocator) -> rl.Image {
+	animal := rl.LoadImageFromMemory(".png", raw_data(art), i32(len(art)))
+	if animal.data == nil {
 		return {}
 	}
-	defer rl.UnloadImage(glyph)
+	defer rl.UnloadImage(animal)
 
 	// Gradient: the row-avatar hue on top fading to a darker shade.
 	hue := f32(avatar_hash(npub) % 360)
@@ -180,10 +195,8 @@ starter_face :: proc(npub: string, cp: rune, allocator := context.temp_allocator
 		}
 	}
 
-	// Glyph centered at ~66% of the canvas.
-	face := STARTER_SIDE * 2 / 3
-	off := (STARTER_SIDE - face) / 2
-	blend_tile(out, STARTER_SIDE, glyph, {off, off}, face)
+	// The art is drawn for a circular crop of the whole canvas.
+	blend_tile(out, STARTER_SIDE, animal, {0, 0}, STARTER_SIDE)
 	return {data = raw_data(out), width = STARTER_SIDE, height = STARTER_SIDE}
 }
 
@@ -276,9 +289,9 @@ prepare_starter :: proc(job: ^Auth_Job) {
 	defer delete(npub)
 	job.nsec, job.hex = nsec, public_hex
 	if npub != "" {
-		name, cp := starter_identity(npub)
+		name, art := starter_identity(npub)
 		job.name = strings.clone(name)
-		job.starter_image = starter_face(npub, cp, context.allocator)
+		job.starter_image = starter_face(npub, art, context.allocator)
 		if job.starter_image.data != nil {return}
 	}
 	job.err = strings.clone(tr("Couldn't prepare your starter profile. Please try again."))
@@ -339,9 +352,9 @@ restore_starter_pic :: proc(ui: ^Ui_State, client: ^marmot.Client, hex: string) 
 	npub := strings.clone(string(npub_c), context.temp_allocator)
 	marmot.string_free(npub_c)
 
-	name, cp := starter_identity(npub)
+	name, art := starter_identity(npub)
 	if name != profile_info(client, hex).name {
 		return
 	}
-	register_starter_pic(hex, name, fmt.tprintf("starter://%s", hex), starter_face(npub, cp))
+	register_starter_pic(hex, name, fmt.tprintf("starter://%s", hex), starter_face(npub, art))
 }

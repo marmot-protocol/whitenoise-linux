@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240">
+  <defs>
+    <radialGradient id="fur" cx=".42" cy=".3" r=".8">
+      <stop offset="0" stop-color="#bba98c"/>
+      <stop offset="1" stop-color="#98846a"/>
+    </radialGradient>
+  </defs>
+  <circle cx="52" cy="102" r="17" fill="#86735a"/>
+  <circle cx="188" cy="102" r="17" fill="#86735a"/>
+  <circle cx="54" cy="104" r="9" fill="#eaaa9c"/>
+  <circle cx="186" cy="104" r="9" fill="#eaaa9c"/>
+  <path d="M120 66 C164 66 190 94 188 128 Q200 136 204 146 Q192 146 186 150 Q194 158 192 166 Q180 162 172 164 C160 182 140 198 120 202 C100 198 80 182 68 164 Q60 162 48 166 Q46 158 54 150 Q48 146 36 146 Q40 136 52 128 C50 94 76 66 120 66 Z" fill="url(#fur)"/>
+  <ellipse cx="94" cy="122" rx="16" ry="13" fill="#7a6750" transform="rotate(-15 94 122)"/>
+  <ellipse cx="146" cy="122" rx="16" ry="13" fill="#7a6750" transform="rotate(15 146 122)"/>
+  <path d="M96 90 l6 -2 M138 88 l6 2 M117 80 l6 0 M70 120 l4 -3 M166 117 l4 3 M108 102 l5 -1 M128 101 l5 1" stroke="#ece2cf" stroke-width="3" stroke-linecap="round" stroke-opacity=".75"/>
+  <path d="M120 138 C140 138 156 150 154 164 C152 178 134 194 120 200 C106 194 88 178 86 164 C84 150 100 138 120 138 Z" fill="#efe3cd"/>
+  <ellipse cx="76" cy="150" rx="11" ry="6" fill="#f08a7a" fill-opacity=".45"/>
+  <ellipse cx="164" cy="150" rx="11" ry="6" fill="#f08a7a" fill-opacity=".45"/>
+  <path d="M110 176 Q120 170 130 176 Q128 186 120 189 Q112 186 110 176 Z" fill="#a8505c"/>
+  <ellipse cx="116" cy="176" rx="3.6" ry="1.7" fill="#fff" fill-opacity=".55"/>
+  <path d="M120 189 v3 M120 192 q-4 4 -8 1 M120 192 q4 4 8 1" stroke="#5a3a3a" stroke-width="3" fill="none" stroke-linecap="round"/>
+  <circle cx="94" cy="122" r="10" fill="#241a2e"/>
+  <circle cx="90.6" cy="118.6" r="3.6" fill="#fff"/>
+  <circle cx="97.2" cy="125.2" r="1.7" fill="#fff" fill-opacity=".85"/>
+  <circle cx="146" cy="122" r="10" fill="#241a2e"/>
+  <circle cx="142.6" cy="118.6" r="3.6" fill="#fff"/>
+  <circle cx="149.2" cy="125.2" r="1.7" fill="#fff" fill-opacity=".85"/>
+</svg>
