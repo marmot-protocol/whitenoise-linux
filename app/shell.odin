@@ -1007,8 +1007,11 @@ toast_card :: proc(action: bool) -> nendo.Box {
 }
 
 toast_layer :: proc(ui: ^Ui_State) {
+	linked_at: f64
+	if profile := device_current(ui); profile != nil {linked_at = profile.linked_at}
+	link_level := impact_level(linked_at, TOAST_SECS)
 	show_toast := ui.toast != "" && rl.GetTime() <= ui.toast_until
-	if !show_toast && len(ui.undo_actions) == 0 {return}
+	if !show_toast && link_level == 0 && len(ui.undo_actions) == 0 {return}
 	undo := show_toast && toast_undo_active(ui)
 	action := undo || ui.toast_reveal != ""
 	if show_toast && action && nendo.pointer_over(nendo.id("Toast")) {
@@ -1053,6 +1056,13 @@ toast_layer :: proc(ui: ^Ui_State) {
 	},
 	) {
 		for entry in ui.undo_actions {undo_action_card(entry)}
+		if link_level > 0 {
+			card := toast_card(false)
+			card.color, card.border = impact_fill(card.color, ACCENT, link_level), impact_rule(ACCENT, link_level)
+			if nendo.box(nendo.id("DeviceLinkedToast"))(card) {
+				nendo.text(tr("Device linked"), {font = FONT_TITLE, size = 12, color = TEXT})
+			}
+		}
 		if show_toast {
 			if nendo.box(nendo.id("Toast"))(toast_card(action)) {
 				nendo.text(ui.toast, {font = FONT_BODY, size = 12, color = TEXT})

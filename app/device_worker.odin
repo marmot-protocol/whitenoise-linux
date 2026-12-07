@@ -5,6 +5,7 @@ import "core:sync"
 import "core:thread"
 
 import marmot "../marmot"
+import rl "sdlrl"
 
 @(private)
 Device_Job :: struct {
@@ -421,6 +422,28 @@ device_action_error :: proc(command: Device_Action, reason: string) -> string {
 	return ""
 }
 
+@(private = "file")
+device_roster_gained_sibling :: proc(old, new: ^marmot.Linked_Device_List) -> bool {
+	if old == nil || new == nil {return false}
+	own: cstring
+	for row in old.items[:old.len] {if row.is_this_device {own = row.slot_id_hex; break}}
+	if own == nil {return false}
+	stayed := false
+	for row in new.items[:new.len] {
+		if row.is_this_device {stayed = string(row.slot_id_hex) == string(own); break}
+	}
+	if !stayed {return false}
+	for row in new.items[:new.len] {
+		if row.is_this_device || row.status != .ACTIVE || row.removal_pending {continue}
+		slot := string(row.slot_id_hex)
+		if slot == "" {continue}
+		existed := false
+		for prev in old.items[:old.len] {if string(prev.slot_id_hex) == slot {existed = true; break}}
+		if !existed {return true}
+	}
+	return false
+}
+
 @(private)
 device_apply :: proc(devices: ^Devices_State, profile: ^Device_Profile, job: ^Device_Job) {
 	if profile.revoked || !profile.signed_in || job.incarnation != profile.incarnation {return}
@@ -436,6 +459,7 @@ device_apply :: proc(devices: ^Devices_State, profile: ^Device_Profile, job: ^De
 	profile.known += ready
 	profile.stale = (profile.stale - ready) + job.failed
 	view, data := &profile.view, &job.data
+	linked := false
 	if .Link in ready {
 		if profile.link_result_seen {
 			previous := view.link == nil ? nil : view.link.new_device
@@ -455,15 +479,22 @@ device_apply :: proc(devices: ^Devices_State, profile: ^Device_Profile, job: ^De
 				   view.link.new_device.tag != .LINKED) {
 			profile.dirty += {.History}
 		}
+		if view.link != nil && view.link.new_device != nil &&
+		   data.link != nil && data.link.new_device != nil &&
+		   data.link.new_device.tag == .LINKED && !device_move_pending(data.link) {
+			linked = view.link.new_device.tag < .LINKED || device_move_pending(view.link)
+		}
 		if device_move_pending(view.link) &&
 		   !device_move_pending(data.link) {profile.dirty += {.Roster}}
 		view.link, data.link = data.link, view.link
 	}
 	if .Roster in ready && (view.roster == nil || !device_move_pending(view.link)) {
+		linked ||= device_roster_gained_sibling(view.roster, data.roster)
 		view.roster, data.roster = data.roster, view.roster
 		view.roster_labels, data.roster_labels = data.roster_labels, view.roster_labels
 		profile.roster_seen = job.roster_event
 	}
+	if linked && job.active {profile.linked_at = rl.GetTime()}
 	if .Sign_Ins in ready {view.sign_ins, data.sign_ins = data.sign_ins, view.sign_ins}
 	if .Warning in ready {view.warning, data.warning = data.warning, view.warning}
 	if .History in ready {

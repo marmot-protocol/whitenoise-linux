@@ -98,6 +98,7 @@ Device_Profile :: struct {
 	unlink_notice_seen:                      bool,
 	first_import:                            bool,
 	link_result_seen:                        bool,
+	linked_at:                               f64,
 	seen, incarnation:                       u64,
 	dirty, known, stale:                     Device_Parts,
 	view:                                    Device_View,
@@ -163,6 +164,7 @@ devices_select :: proc(ui: ^Ui_State) {
 	}
 	if old := devices.profiles[devices.active]; old != nil {
 		old.first_import = false
+		old.linked_at = 0
 		link := old.view.link
 		old.view.link = nil
 		device_view_free(&old.view)
