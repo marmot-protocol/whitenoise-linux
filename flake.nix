@@ -65,6 +65,21 @@
         export SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
         export CARGO_HTTP_CAINFO="$SSL_CERT_FILE"
       '';
+      graphicsProfile = ''
+        # Use the NixOS driver profile when available. Elsewhere, use Mesa
+        # built against the Nix libraries rather than the host distro's.
+        if [ -d /run/opengl-driver/lib ]; then
+          wn_driver_root=/run/opengl-driver
+        else
+          wn_driver_root=${pkgs.mesa}
+        fi
+        export LD_LIBRARY_PATH="$wn_driver_root/lib:${pkgs.libglvnd}/lib:${pkgs.vulkan-loader}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        export LIBGL_DRIVERS_PATH="''${LIBGL_DRIVERS_PATH:-$wn_driver_root/lib/dri}"
+        export GBM_BACKENDS_PATH="''${GBM_BACKENDS_PATH:-$wn_driver_root/lib/gbm}"
+        export __EGL_VENDOR_LIBRARY_DIRS="''${__EGL_VENDOR_LIBRARY_DIRS:-$wn_driver_root/share/glvnd/egl_vendor.d}"
+        export XDG_DATA_DIRS="$wn_driver_root/share:''${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+        unset wn_driver_root
+      '';
       commonRunScript = pkgs.writeShellScript "development-shell" ''
         if [ "$#" -eq 0 ]; then
           # Like mkShell's `nix develop`: keep the user's interactive bash setup.
@@ -124,7 +139,7 @@
       devShell = pkgs.mkShell {
         nativeBuildInputs = tools;
         buildInputs = libraries;
-        shellHook = commonProfile;
+        shellHook = commonProfile + graphicsProfile;
       };
       environment = pkgs.buildFHSEnv {
         name = "whitenoise-linux";
@@ -145,25 +160,11 @@
           "/usr/share/omarchy"
         ];
         profile = commonProfile + ''
+          export LD_LIBRARY_PATH="/usr/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           export LIBRARY_PATH="/usr/lib''${LIBRARY_PATH:+:$LIBRARY_PATH}"
           export PKG_CONFIG_PATH="/usr/lib/pkgconfig:/usr/share/pkgconfig''${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
           export CMAKE_PREFIX_PATH="/usr''${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
-
-          # Keep the host's complete driver set on NixOS. Elsewhere use Nix Mesa,
-          # not host /usr/lib drivers built against a different userspace ABI.
-          # These are discovery directories, never an individual GPU/vendor/ICD.
-          if [ -d /run/opengl-driver/lib ]; then
-            wn_driver_root=/run/opengl-driver
-          else
-            wn_driver_root=${pkgs.mesa}
-          fi
-          export LD_LIBRARY_PATH="$wn_driver_root/lib:/usr/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-          export LIBGL_DRIVERS_PATH="''${LIBGL_DRIVERS_PATH:-$wn_driver_root/lib/dri}"
-          export GBM_BACKENDS_PATH="''${GBM_BACKENDS_PATH:-$wn_driver_root/lib/gbm}"
-          export __EGL_VENDOR_LIBRARY_DIRS="''${__EGL_VENDOR_LIBRARY_DIRS:-$wn_driver_root/share/glvnd/egl_vendor.d}"
-          export XDG_DATA_DIRS="$wn_driver_root/share:''${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-          unset wn_driver_root
-        '';
+        '' + graphicsProfile;
       };
     in
     {

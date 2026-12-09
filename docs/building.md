@@ -37,7 +37,7 @@ nix --extra-experimental-features 'nix-command flakes' develop -c odin version
 | Rust | 1.97.1; install that toolchain with `rustup` if it is not already available |
 | Cargo output | `target/nix` in the working directory, unless `CARGO_TARGET_DIR` is set |
 
-The GUI needs access to your desktop session, display and audio sockets, and GPU devices. To build and run in the FHS environment instead, enter it with `nix --extra-experimental-features 'nix-command flakes' run .`. It uses the host drivers on NixOS and Nix Mesa elsewhere, and does not require a global `nix-ld` setup. The first build still downloads the pinned dependencies and resource bundles described below.
+The GUI needs access to your desktop session, display and audio sockets, and GPU devices. Both `nix develop` and the FHS environment use the host graphics driver profile on NixOS and Nix Mesa elsewhere. To enter the FHS environment, run `nix --extra-experimental-features 'nix-command flakes' run .`. It does not require a global `nix-ld` setup. The first build still downloads the pinned dependencies and resource bundles described below.
 
 ## Build it with your distribution's packages
 
