@@ -165,6 +165,49 @@ shell_child_open :: proc(ui: ^Ui_State) -> bool {
 }
 
 @(private)
+shell_back_keys_open :: proc(ui: ^Ui_State) -> bool {
+	return ui.new_chat_open || ui.row_menu >= 0
+}
+
+@(private)
+handle_shell_back :: proc(ui: ^Ui_State, captured, keys_captured: bool) -> bool {
+	if captured {return false}
+	if !clicked("PhoneBack") {
+		// The foreground handlers get Escape before the chat can go back.
+		if keys_captured ||
+		   !rl.IsKeyPressed(.ESCAPE) ||
+		   ui.page != .Chats ||
+		   ui.selected < 0 ||
+		   ui.add_account_open ||
+		   shell_back_keys_open(ui) ||
+		   shell_child_open(ui) ||
+		   ui.timeline_focus.id.id != 0 ||
+		   ui.mi_open ||
+		   ui.chat_head_menu ||
+		   ui.compose_more ||
+		   ui.fx_open ||
+		   ui.poll_open ||
+		   ui.timestamp.open ||
+		   ui.mention_active ||
+		   ui.shortcode_active ||
+		   slash_open(ui) ||
+		   ui.show_members ||
+		   ui.group_files_open ||
+		   ui.search_open ||
+		   voice_active() ||
+		   (ui.stt.file != nil && ui.stt.message == "") ||
+		   ui.focus != .Compose ||
+		   len(rl.Preedit()) != 0 ||
+		   rl.HasTypedText(' ') ||
+		   ui.editing != "" ||
+		   ui.replying != "" {return false}
+		if len(ui.thread_stack) == 0 && (len(ui.compose) > 0 || len(ui.staged) > 0) {return false}
+	}
+	phone_back_action(ui)
+	return true
+}
+
+@(private)
 handle_shell_foreground :: proc(ui: ^Ui_State, client: ^marmot.Client, captured: bool) -> bool {
 	blocked := captured || shell_child_open(ui)
 	undo_id: nendo.Id
@@ -1228,6 +1271,7 @@ app_main :: proc() {
 			location_captured := ui.location_open
 			overlay_captured := shell_overlay_open(&ui)
 			child_captured := shell_child_open(&ui)
+			back_keys_captured := shell_back_keys_open(&ui)
 			photo_interactive := photo_has_modal(&ui)
 			defer messages_collect()
 			defer chats_collect()
@@ -1774,35 +1818,11 @@ app_main :: proc() {
 					}
 				}
 			}
-			shell_back := !background_captured && clicked("PhoneBack")
-			if !background_captured &&
-			   single_pane() &&
-			   rl.IsKeyPressed(.ESCAPE) &&
-			   ui.page == .Chats &&
-			   ui.selected >= 0 &&
-			   !ui.add_account_open &&
-			   !modal_open(&ui) &&
-			   !ui.picker_open &&
-			   !ui.poll_open &&
-			   !ui.timestamp.open &&
-			   !ui.ctx_open &&
-			   ui.timeline_focus.id.id == 0 &&
-			   !ui.mi_open &&
-			   !ui.chat_head_menu &&
-			   !ui.compose_more &&
-			   !ui.fx_open &&
-			   !ui.mention_active &&
-			   !ui.shortcode_active &&
-			   !slash_open(&ui) {
-				if ui.show_members ||
-				   ui.group_files_open ||
-				   ui.search_open ||
-				   len(ui.thread_stack) > 0 ||
-				   (len(ui.compose) == 0 && ui.editing == "" && ui.replying == "") {
-					shell_back = true
-				}
-			}
-			if shell_back {phone_back_action(&ui)}
+			shell_back := handle_shell_back(
+				&ui,
+				background_captured,
+				settings_captured || child_captured || back_keys_captured,
+			)
 			if !background_captured && !shell_back {
 				if clicked("LockNow") {
 					lock_now(&ui)
@@ -1930,8 +1950,8 @@ app_main :: proc() {
 					}
 				}
 			} else {
+				chat_input := ui.page == .Chats && !ui.add_account_open
 				handle_login(&ui, client)
-				chat_input := ui.page == .Chats
 				handle_pages(&ui, client)
 				if ui.account_ref != "" &&
 				   chat_input &&

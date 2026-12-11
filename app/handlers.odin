@@ -777,21 +777,9 @@ handle_chat :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			if buf == &ui.compose {typed_len = n}
 		}
 	}
-	// Thread route: back chevron pops one level; Escape does too while
-	// the composer holds no draft or edit.
-	if len(ui.thread_stack) > 0 {
-		if clicked("ThreadBack") {
-			thread_back(ui)
-			return
-		}
-		if !ui.poll_open &&
-		   !ui.timestamp.open &&
-		   rl.IsKeyPressed(.ESCAPE) &&
-		   len(ui.compose) == 0 &&
-		   len(ui.editing) == 0 {
-			thread_back(ui)
-			return
-		}
+	if len(ui.thread_stack) > 0 && clicked("ThreadBack") {
+		thread_back(ui)
+		return
 	}
 	if !ui.poll_open && !ui.timestamp.open {compose_mouse(ui)}
 	if ui.search_open &&

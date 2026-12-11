@@ -117,10 +117,14 @@ rail_width :: proc(ui: ^Ui_State) -> f32 {
 	if page == .Archived || page == .Settings {
 		return RAIL_W_COLLAPSED
 	}
-	// Resize immediately; preserving the pref restores the list when it fits.
 	if !ui.rail_peek && !rail_fits(f32(rl.GetScreenWidth()) / UI_ZOOM, ui.prefs.rail_w) {
-		anim_set(nendo.id("RailWidth").id, RAIL_W_COLLAPSED)
-		return RAIL_W_COLLAPSED
+		width := f32(RAIL_W_COLLAPSED)
+		// An empty chat pane doesn't need the space at the expense of the list.
+		if page == .Chats && !phone_detail(ui) && !ui.prefs.rail_collapsed {
+			width = rail_full_w(ui)
+		}
+		anim_set(nendo.id("RailWidth").id, width)
+		return width
 	}
 	target := ui.prefs.rail_collapsed ? f32(RAIL_W_COLLAPSED) : rail_full_w(ui)
 	// Dragging the gutter must track the pointer exactly; only the
@@ -133,15 +137,10 @@ rail_width :: proc(ui: ^Ui_State) -> f32 {
 	return anim_to(nendo.id("RailWidth").id, target, 20)
 }
 
-// Width of the open rail. Opened by hand in a window too narrow for the
-// saved width beside a full page card, it gives up the excess down to
-// its minimum and the page card takes the squeeze.
+// Cap the open rail in a window too narrow for its saved width.
 @(private)
 rail_full_w :: proc(ui: ^Ui_State) -> f32 {
 	full := f32(clamp(ui.prefs.rail_w, RAIL_W_MIN, RAIL_W_MAX))
-	if !ui.rail_peek {
-		return full
-	}
 	room := f32(rl.GetScreenWidth()) / UI_ZOOM - GUTTER_W - PAGE_W_MIN
 	return min(full, max(f32(RAIL_W_MIN), room))
 }
