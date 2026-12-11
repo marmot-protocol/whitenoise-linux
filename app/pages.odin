@@ -42,7 +42,8 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 					   keys_reveal_frames > 0)) {
 		keys_forget(ui)
 	}
-	if ui.settings_profile_return && (ui.page != .Profile || (!ui.profile.editing && !ui.profile_edit_wait)) {
+	if ui.settings_profile_return &&
+	   (ui.page != .Profile || (!ui.profile.editing && !ui.profile_edit_wait)) {
 		ui.settings_profile_return = false
 	}
 	if ui.sticker_open {handle_sticker_panel(ui); return}
@@ -203,6 +204,7 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				if single_pane() {
 					if page == .Chats {
 						if !phone_detail(ui) {
+							inbox_cursor_clear(ui)
 							for name in tab_scroll_ids(.Chats) {
 								if name == "" {continue}
 								if data := nendo.scroll(nendo.id(name));
@@ -1235,6 +1237,7 @@ account_workspace_clear :: proc(ui: ^Ui_State) {
 	undo_clear(ui)
 	chats_replace(&ui.chats, {}); chats_replace(&ui.archived, {})
 	clear(&ui.rail_rows)
+	inbox_cursor_clear(ui)
 	chat_members_free(&ui.chat_members)
 	chat_members_free(&ui.archive_members)
 	ui.chat_folder_reads, ui.archive_folder_reads = {}, {}
@@ -1781,8 +1784,7 @@ boot_marmot :: proc(home: string, ui: ^Ui_State) -> ^marmot.Client {
 			}
 			hex := string(row.account_id_hex)
 			last := hex == ui.prefs.last_account
-			local :=
-				(row.local_signing && !row.external_signing) || local_signer_find(hex) != nil
+			local := (row.local_signing && !row.external_signing) || local_signer_find(hex) != nil
 			if last && !local {
 				if item := nip46_find(hex); item != nil {
 					item.switch_requested = true
@@ -1980,9 +1982,7 @@ row_to_ui :: proc(
 		native_muted        = row.muted,
 		has_muted_until     = row.has_muted_until_ms,
 		muted_until         = row.muted_until_ms,
-		last_id             = strings.clone(
-			last != nil ? string(last.message_id_hex) : "",
-		),
+		last_id             = strings.clone(last != nil ? string(last.message_id_hex) : ""),
 		last_kind           = last != nil ? last.kind : 0,
 		last_mine           = mine,
 		last_blocked        = blocked,
@@ -2109,13 +2109,18 @@ chat_list_apply :: proc(ui: ^Ui_State, job: ^Chat_List_Work) {
 		group := string(row.row.group_id_hex)
 		if row.row.archived || notes_destination(ui, group) != group {continue}
 		if ui.notes_incomplete &&
-		   (notes_have_group(ui, group) || job.notes_known[group] || string(row.row.group_name) == NOTES_TITLE) {continue}
+		   (notes_have_group(ui, group) ||
+				   job.notes_known[group] ||
+				   string(row.row.group_name) == NOTES_TITLE) {continue}
 		chat := chat_work_row_to_ui(job, &rows.rows[i], previous)
 		if selected_group != "" && chat.group_id == selected_group {selected_index = len(fresh)}
 		append(&fresh, chat)
 	}
 	// A read can see an archive before the account worker delivers its result.
-	if !reselect && selected_group != "" && selected_index < 0 && !search_only {park_conversation(ui)}
+	if !reselect &&
+	   selected_group != "" &&
+	   selected_index < 0 &&
+	   !search_only {park_conversation(ui)}
 	if index := ui.row_menu;
 	   index >= 0 &&
 	   (index >= len(ui.chats) ||

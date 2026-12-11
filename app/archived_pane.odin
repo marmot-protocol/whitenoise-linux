@@ -29,7 +29,9 @@ archived_apply :: proc(ui: ^Ui_State, job: ^Chat_List_Work) {
 		group := string(row.row.group_id_hex)
 		if !row.row.archived || notes_destination(ui, group) != group {continue}
 		if ui.notes_incomplete &&
-		   (notes_have_group(ui, group) || job.notes_known[group] || string(row.row.group_name) == NOTES_TITLE) {continue}
+		   (notes_have_group(ui, group) ||
+				   job.notes_known[group] ||
+				   string(row.row.group_name) == NOTES_TITLE) {continue}
 		chat := chat_work_row_to_ui(job, row, previous)
 		if members, known := job.members[chat.group_id]; known {
 			key, _ := delete_key(&job.members, chat.group_id)
@@ -118,7 +120,7 @@ select_archived_chat :: proc(
 }
 
 @(private)
-archived_row :: proc(index: u32, chat: Chat_Row_Ui) {
+archived_row :: proc(index: u32, chat: Chat_Row_Ui, focused := false) {
 	key := nendo.id(chat.group_id).id
 	if nendo.box(nendo.id("ArchivedRow", key))(
 	{
@@ -129,7 +131,7 @@ archived_row :: proc(index: u32, chat: Chat_Row_Ui) {
 		align = {y = .Center},
 		color = ROW_BG,
 		radius = rr(10),
-		border = {color = DIVIDER, width = bw()},
+		border = focused ? kb_ring(ACCENT) : nendo.Border{color = DIVIDER, width = bw()},
 	},
 	) {
 		peephole_avatar(

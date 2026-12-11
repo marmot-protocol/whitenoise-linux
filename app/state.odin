@@ -431,14 +431,14 @@ Md_Timestamp :: struct {
 //         Ready  Ready  Rejected  Failed Loading
 @(private)
 Att_Slot :: struct {
-	name:      string, // owned display name, "" when rejected
-	key:       string, // owned cache key (plaintext sha256), "" when rejected
-	rejection: string, // static translatable text while .Rejected
-	view:      Att_View, // set while .Ready, except for kinds with nothing to decode
+	name:         string, // owned display name, "" when rejected
+	key:          string, // owned cache key (plaintext sha256), "" when rejected
+	rejection:    string, // static translatable text while .Rejected
+	view:         Att_View, // set while .Ready, except for kinds with nothing to decode
 	image_aspect: f32, // stable tile aspect from dim or ThumbHash
-	thumb:     ^Thumbhash_Preview, // owned; its texture is created on first draw
-	kind:      Media_Kind,
-	state:     Att_State,
+	thumb:        ^Thumbhash_Preview, // owned; its texture is created on first draw
+	kind:         Media_Kind,
+	state:        Att_State,
 }
 
 @(private)
@@ -727,7 +727,8 @@ Ui_State :: struct {
 	theme:                               int, // index into theme_packs
 	accent:                              int,
 	selected:                            int, // index into chats, -1 = none
-	rail_rows:                           [dynamic]Inbox_Row, // expanded conversations for Ctrl+Tab, even if unmounted
+	rail_rows:                           [dynamic]Inbox_Row, // expanded conversations, even if unmounted
+	inbox_cursor:                        string, // owned group ID of the highlighted overview row
 	rail_peek:                           bool, // chat list opened by hand in a window too narrow for it; see toggle_rail
 	messages:                            [dynamic]Msg_Ui, // selected chat's timeline
 	reading_places:                      map[string]Reading_Place, // account and group -> message anchor

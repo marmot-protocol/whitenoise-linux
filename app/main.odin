@@ -195,7 +195,12 @@ handle_shell_foreground :: proc(ui: ^Ui_State, client: ^marmot.Client, captured:
 	if undo_id.id != 0 {
 		if pressed == undo_id.id {
 			if undo_id == archive {
-				if start_archive_job(ui, client, ui.toast_archive.group, .Undo_Archive) {ui.toast_until = 0}
+				if start_archive_job(
+					ui,
+					client,
+					ui.toast_archive.group,
+					.Undo_Archive,
+				) {ui.toast_until = 0}
 			} else {
 				undo_cancel(ui, undo_id)
 			}
@@ -488,6 +493,8 @@ present_frame :: proc(
 @(private = "file")
 build_layout_pass :: proc(ui: ^Ui_State, frame_time: f32) -> []nendo.Render_Command {
 	tab_scroll_save(ui)
+	inbox_mounted := false
+	defer if !layout_overflow && !inbox_mounted && ui.inbox_cursor != "" {inbox_cursor_clear(ui)}
 	ui.quick_react_layout, ui.quick_react_layout_group = "", ""
 	ui.timeline_entries, ui.timeline_root = nil, -1
 	defer {ui.timeline_entries, ui.timeline_root = nil, -1}
@@ -577,6 +584,7 @@ build_layout_pass :: proc(ui: ^Ui_State, frame_time: f32) -> []nendo.Render_Comm
 						shell_navigation(ui)
 						if !rail_narrow(ui) {
 							rail_content(ui, page)
+							inbox_mounted = page == .Chats
 						}
 					}
 				}
@@ -1045,15 +1053,7 @@ app_main :: proc() {
 		   os.get_env("WN_TEST_GROUP", context.allocator) != "" {
 			created: ^marmot.Group_Creation_Result
 			account := strings.clone_to_cstring(ui.account_ref, context.temp_allocator)
-			if marmot.create_group(
-				   client,
-				   account,
-				   NOTES_TITLE,
-				   nil,
-				   0,
-				   "test group",
-				   &created,
-			   ) !=
+			if marmot.create_group(client, account, NOTES_TITLE, nil, 0, "test group", &created) !=
 			   .OK {
 				set_status(
 					&ui,
@@ -1231,6 +1231,7 @@ app_main :: proc() {
 			location_captured := ui.location_open
 			overlay_captured := shell_overlay_open(&ui)
 			child_captured := shell_child_open(&ui)
+			row_menu_captured := ui.row_menu >= 0
 			photo_interactive := photo_has_modal(&ui)
 			defer messages_collect()
 			defer chats_collect()
@@ -1938,7 +1939,13 @@ app_main :: proc() {
 				   chat_input &&
 				   ui.page == .Chats &&
 				   !ui.add_account_open {
-					handle_chat(&ui, client)
+					handle_chat(
+						&ui,
+						client,
+						overview_captured = background_captured ||
+						child_captured ||
+						row_menu_captured,
+					)
 				}
 			}
 			// The new-chat form belongs to Chats but outranks every page in
@@ -2064,7 +2071,12 @@ app_main :: proc() {
 					} else if stt_hover.action == .Cancel {
 						stt_stop(&ui)
 					} else {
-						stt_start(&ui, stt_hover.message, stt_hover.attachment, source_group = stt_hover.group)
+						stt_start(
+							&ui,
+							stt_hover.message,
+							stt_hover.attachment,
+							source_group = stt_hover.group,
+						)
 					}
 				}
 				handle_video()
@@ -2116,10 +2128,7 @@ app_main :: proc() {
 				nendo.set_dimensions(
 					{f32(rl.GetScreenWidth()) / UI_ZOOM, f32(rl.GetScreenHeight()) / UI_ZOOM},
 				)
-				nendo.set_pointer(
-					pointer_px / UI_ZOOM,
-					rl.IsMouseButtonDown(.LEFT) ? .Down : .Up,
-				)
+				nendo.set_pointer(pointer_px / UI_ZOOM, rl.IsMouseButtonDown(.LEFT) ? .Down : .Up)
 				reset_build_hovers()
 				render_commands = layout_frame(&ui, &pin, 0)
 				if layout_overflow {regrow_layout(&memory, &pin); continue}
@@ -2350,6 +2359,7 @@ app_main :: proc() {
 		}
 		delete(ui.staged_drafts)
 		archive_press_clear(&ui)
+		inbox_cursor_clear(&ui)
 		for row in ui.chats {chat_free(row)}
 		for row in ui.archived {chat_free(row)}
 		delete(ui.chats); delete(ui.archived); delete(retired_chats); retired_chats = {}
