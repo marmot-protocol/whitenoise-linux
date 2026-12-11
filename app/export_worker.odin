@@ -199,8 +199,9 @@ export_pages_snapshot :: proc(ui: ^Ui_State, job: ^Transcript_Job, pages: []^mar
 	job.messages = make([]Transcript_Message, len(rows))
 	for row, i in rows {
 		record := row.record
+		sender := string(record.sender)
 		msg := Msg_Ui {
-			sender  = dm_title(job.client, string(record.sender)),
+			sender  = job.kind == .Markdown ? sender_label(sender) : dm_title(job.client, sender),
 			body    = string(record.plaintext),
 			at_full = format_full(record.timeline_at),
 			mine    = message_is_mine(record.direction, record.sender, job.account),
@@ -211,7 +212,7 @@ export_pages_snapshot :: proc(ui: ^Ui_State, job: ^Transcript_Job, pages: []^mar
 		} else {
 			if row.class == .System && record.group_system != nil {
 				msg.system = true
-				msg.body = system_text(job.client, record.group_system)
+				msg.body = system_text(job.kind == .Markdown ? nil : job.client, record.group_system)
 			}
 			if record.poll != nil {msg.body = string(record.poll.question)}
 			for outcome in record.media[:record.media_len] {

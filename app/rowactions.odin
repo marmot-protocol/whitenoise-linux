@@ -277,11 +277,13 @@ chat_row_menu :: proc(ui: ^Ui_State) {
 	},
 	) {
 		if single_pane() {sheet_title(chat.title)}
-		ctx_item(
-			"RowInfo",
-			ICON_SETTINGS,
-			chat_is_dm(chat^) ? tr("Chat settings") : tr("Group settings"),
-		)
+		if !chat_holds_media(chat^) {
+			ctx_item(
+				"RowInfo",
+				ICON_SETTINGS,
+				chat_is_dm(chat^) ? tr("Chat settings") : tr("Group settings"),
+			)
+		}
 		ctx_item("RowPin", ICON_PIN, ui.prefs.pinned[key] ? tr("Unpin") : tr("Pin to top"))
 		muted := chat_notify_mode(ui, chat^, notify_now_ms()) == .Nothing
 		ctx_item("RowMute", ICON_BELL_OFF, muted ? tr("Unmute") : tr("Mute"))
@@ -292,7 +294,9 @@ chat_row_menu :: proc(ui: ^Ui_State) {
 		}
 		ctx_item("RowFolder", ICON_FOLDER, tr("Move to folder"))
 		ctx_item("RowArchive", ICON_ARCHIVE, tr("Archive"))
-		ctx_item("RowExportHtml", ICON_DOWNLOAD, tr("Export as HTML"))
+		if !chat_holds_media(chat^) {
+			ctx_item("RowExportHtml", ICON_DOWNLOAD, tr("Export as HTML"))
+		}
 		ctx_item("RowExportMd", ICON_DOWNLOAD, tr("Export as Markdown"))
 	}
 	scrollbar(nendo.id("RowMenu"), 11)

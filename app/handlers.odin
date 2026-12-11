@@ -691,7 +691,8 @@ handle_chat :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		return
 	}
 
-	if clicked("FilesBtn") {
+	hold_media := chat_holds_media(ui.chats[ui.selected])
+	if !hold_media && clicked("FilesBtn") {
 		ui.group_files_open = !ui.group_files_open
 		ui.show_members = false
 		ui.group_files_type, ui.group_files_sender, ui.group_files_menu = .All, "", .None
@@ -759,7 +760,7 @@ handle_chat :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	// handle_web_input can forward them.
 	// A DM with someone you blocked has no composer to type into.
 	blocked_dm := blocked_peer(ui)
-	read_only := ui.chats[ui.selected].archived
+	read_only := ui.chats[ui.selected].archived || hold_media
 	typed_len := -1
 	if ui.focus != .Filter &&
 	   ui.focus != .Timestamp &&
@@ -945,6 +946,7 @@ handle_chat :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		return
 	}
 
+	if hold_media {return}
 	if ui.poll_open &&
 	   !read_only &&
 	   blocked_dm == "" &&
@@ -2153,7 +2155,7 @@ select_chat :: proc(ui: ^Ui_State, client: ^marmot.Client, requested_index: int)
 // Show one page of the selected chat's group info, closing whatever pane
 // it replaces. Focus lands in that page's text box, so typing goes there.
 open_group_info :: proc(ui: ^Ui_State, client: ^marmot.Client, tab: Info_Tab) {
-	if ui.selected < 0 || ui.selected >= len(ui.chats) {return}
+	if ui.selected < 0 || ui.selected >= len(ui.chats) || chat_holds_media(ui.chats[ui.selected]) {return}
 	dm := selected_chat_is_dm(ui)
 	ui.group_files_open = false
 	if !ui.show_members {

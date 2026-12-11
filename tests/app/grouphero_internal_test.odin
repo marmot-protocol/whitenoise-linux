@@ -4,6 +4,25 @@ package main
 import "base:runtime"
 import "core:testing"
 
+@(test)
+pending_invite_holds_group_avatar :: proc(t: ^testing.T) {
+	sync.lock(&nendo_test_mutex)
+	defer sync.unlock(&nendo_test_mutex)
+	context.allocator = context.temp_allocator
+	old_queue, old_asked := gimg_queue, gimg_asked
+	gimg_queue, gimg_asked = {}, {}
+	defer {gimg_queue, gimg_asked = old_queue, old_asked}
+	ui := Ui_State{account_ref = "account"}
+	append(&ui.chats, Chat_Row_Ui{group_id = "invite", pending = true, image_hash = "photo"})
+	queue_group_pics(&ui, nil)
+	testing.expect_value(t, len(gimg_queue), 0)
+	ui.chats[0].pending = false
+	queue_group_pics(&ui, nil)
+	if testing.expect_value(t, len(gimg_queue), 1) {
+		testing.expect_value(t, gimg_queue[0].url, "blossom://photo")
+	}
+}
+
 photo_test_layout :: proc(ui: ^Ui_State) {
 	nendo.begin()
 	if nendo.box(nendo.id("PhotoTestRoot"))(

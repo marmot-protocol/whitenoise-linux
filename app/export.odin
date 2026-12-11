@@ -186,6 +186,8 @@ export_chat :: proc(ui: ^Ui_State, client: ^marmot.Client, kind: Transcript_Kind
 	index := index >= 0 ? index : ui.selected
 	if index < 0 || index >= len(ui.chats) {return}
 	chat := ui.chats[index]
+	hold_media := chat_holds_media(chat)
+	if hold_media && kind == .Html {return}
 
 	ui.transcript = new(Transcript_Job)
 	ui.transcript^ = {
@@ -198,7 +200,11 @@ export_chat :: proc(ui: ^Ui_State, client: ^marmot.Client, kind: Transcript_Kind
 	}
 	job := ui.transcript
 	if !job.reading {
-		transcript_snapshot(ui, job, timeline_page)
+		if hold_media {
+			export_pages_snapshot(ui, job, []^marmot.Timeline_Page{timeline_page})
+		} else {
+			transcript_snapshot(ui, job, timeline_page)
+		}
 		return
 	}
 	sources: []string

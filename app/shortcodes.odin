@@ -120,7 +120,8 @@ quick_react_new_route :: proc(ui: ^Ui_State) {
 
 @(private)
 quick_react_eligible :: proc(ui: ^Ui_State, msg: ^Msg_Ui) -> bool {
-	return msg.id != "" && !msg.deleted && !msg.system && !msg.unsupported &&
+	return !(ui.selected >= 0 && ui.selected < len(ui.chats) && chat_holds_media(ui.chats[ui.selected])) &&
+	       msg.id != "" && !msg.deleted && !msg.system && !msg.unsupported &&
 	       msg.delivery != .PENDING && msg.delivery != .FAILED &&
 	       !message_hidden(ui.hidden, msg.group, msg.id) && !msg_blocked(ui, msg^)
 }

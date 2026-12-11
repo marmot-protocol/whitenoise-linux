@@ -73,6 +73,30 @@ transcript_owns_loaded_window :: proc(t: ^testing.T) {
 }
 
 @(test)
+held_chat_markdown_exports_the_loaded_window :: proc(t: ^testing.T) {
+	sync.lock(&nendo_test_mutex)
+	defer sync.unlock(&nendo_test_mutex)
+	old_page := timeline_page
+	defer {timeline_page = old_page}
+	record := marmot.Timeline_Message_Record {
+		group_id_hex = "group", message_id_hex = "old",
+		kind = 9, plaintext = "From the older page",
+	}
+	page := marmot.Timeline_Page{messages = &record, messages_len = 1, has_more_after = true}
+	timeline_page = &page
+	ui := Ui_State{account_ref = "account"}
+	append(&ui.chats, Chat_Row_Ui{group_id = "group", departed = true})
+	defer {export_stop(&ui); delete(ui.chats)}
+	export_chat(&ui, nil, .Html)
+	testing.expect(t, ui.transcript == nil, "Do not start image inlining for a held chat")
+	export_chat(&ui, nil, .Markdown)
+	if !testing.expect(t, ui.transcript != nil) {return}
+	b := strings.builder_make(context.temp_allocator)
+	transcript_md(ui.transcript, &b)
+	testing.expect(t, strings.contains(strings.to_string(b), "From the older page"))
+}
+
+@(test)
 transcript_discards_changed_account :: proc(t: ^testing.T) {
 	sync.lock(&nendo_test_mutex)
 	defer sync.unlock(&nendo_test_mutex)
