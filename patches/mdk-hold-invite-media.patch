@@ -89,3 +89,65 @@ diff --git a/crates/storage-sqlite/src/app/avatar_cache/acquisition.rs b/crates/
                      $($filter,)?
                      " ORDER BY q.priority DESC, q.due, q.token LIMIT 1"
                  )
+diff --git a/crates/storage-sqlite/src/app/chat_presentation/tests.rs b/crates/storage-sqlite/src/app/chat_presentation/tests.rs
+--- a/crates/storage-sqlite/src/app/chat_presentation/tests.rs
++++ b/crates/storage-sqlite/src/app/chat_presentation/tests.rs
+@@ -1054,18 +1054,46 @@
+ }
+ 
+ #[test]
+-fn selected_avatar_and_demand_commit_atomically_even_for_pending_invitations() {
+-    let store = SqliteAccountStorage::in_memory().unwrap();
+-    let app = store.app_storage();
+-    seed(&store, "11");
+-    store
+-        .lock()
+-        .unwrap()
+-        .execute(
+-            "UPDATE chat_list_rows SET pending_confirmation = 1 WHERE group_id_hex = '11'",
+-            [],
+-        )
+-        .unwrap();
++fn avatar_acquisition_waits_for_invite_acceptance() {
++    let store = SqliteAccountStorage::in_memory().unwrap();
++    let app = store.app_storage();
++    seed(&store, "11");
++    let standing = |pending, membership: &str| {
++        store.lock().unwrap().execute(
++            "UPDATE account_groups SET pending_confirmation=?1, self_membership=?2 WHERE group_id_hex='11'",
++            rusqlite::params![pending, membership],
++        ).unwrap();
++    };
++    standing(true, "member");
++    let input = app.chat_presentation_input("11").unwrap().unwrap();
++    let avatar = SelectedAvatar::RemoteImage {
++        url: "https://example.com/a.png".into(),
++        cache_key: "a".into(),
++    };
++    let mut selected = value("bb", "Invite", 1);
++    selected.presentation.avatar = avatar.clone();
++    app.store_chat_presentation(&input, &selected).unwrap();
++    let chat = app.chat_avatar_reference("11").unwrap().unwrap();
++    let owner = format!("identity:chat:{}:{}", hex::encode(&input.row_epoch), "bb".repeat(32));
++    let identity = app.request_avatar_acquisition(&owner, &avatar, true).unwrap().unwrap();
++    let held = || {
++        assert_eq!(app.avatar_work_schedule().unwrap().0, None);
++        assert!(app.claim_avatar_acquisition(0).unwrap().is_none());
++    };
++    held();
++    standing(false, "left");
++    held();
++    standing(false, "member");
++    assert_eq!(app.avatar_work_schedule().unwrap().0, Some(0));
++    assert_eq!(app.claim_avatar_acquisition(0).unwrap().unwrap().reference, identity);
++    assert_eq!(app.claim_avatar_acquisition(0).unwrap().unwrap().reference, chat);
++}
++
++#[test]
++fn selected_avatar_and_demand_commit_atomically() {
++    let store = SqliteAccountStorage::in_memory().unwrap();
++    let app = store.app_storage();
++    seed(&store, "11");
+     let input = app.chat_presentation_input("11").unwrap().unwrap();
+     let mut selected = value("bb", "Invite", 1);
+     selected.presentation.avatar = SelectedAvatar::RemoteImage {
