@@ -411,6 +411,7 @@ handle_folder_navigation :: proc(ui: ^Ui_State) -> bool {
 	if clicked("ChatViewBtn") {
 		ui.prefs.recent_chats = !ui.prefs.recent_chats
 		ui.chat_folder = ""
+		inbox_cursor_clear(ui)
 		if data := nendo.scroll(nendo.id("ChatList")); data.found {
 			data.position.y = 0
 		}

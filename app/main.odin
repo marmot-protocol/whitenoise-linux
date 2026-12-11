@@ -536,6 +536,8 @@ present_frame :: proc(
 @(private = "file")
 build_layout_pass :: proc(ui: ^Ui_State, frame_time: f32) -> []nendo.Render_Command {
 	tab_scroll_save(ui)
+	inbox_mounted := false
+	defer if !layout_overflow && !inbox_mounted && ui.inbox_cursor != "" {inbox_cursor_clear(ui)}
 	ui.quick_react_layout, ui.quick_react_layout_group = "", ""
 	ui.timeline_entries, ui.timeline_root = nil, -1
 	defer {ui.timeline_entries, ui.timeline_root = nil, -1}
@@ -625,6 +627,7 @@ build_layout_pass :: proc(ui: ^Ui_State, frame_time: f32) -> []nendo.Render_Comm
 						shell_navigation(ui)
 						if !rail_narrow(ui) {
 							rail_content(ui, page)
+							inbox_mounted = page == .Chats
 						}
 					}
 				}
@@ -1955,7 +1958,13 @@ app_main :: proc() {
 				   chat_input &&
 				   ui.page == .Chats &&
 				   !ui.add_account_open {
-					handle_chat(&ui, client)
+					handle_chat(
+						&ui,
+						client,
+						overview_captured = background_captured ||
+						child_captured ||
+						back_keys_captured,
+					)
 				}
 			}
 			// The new-chat form belongs to Chats but outranks every page in
@@ -2369,6 +2378,7 @@ app_main :: proc() {
 		}
 		delete(ui.staged_drafts)
 		archive_press_clear(&ui)
+		inbox_cursor_clear(&ui)
 		for row in ui.chats {chat_free(row)}
 		for row in ui.archived {chat_free(row)}
 		delete(ui.chats); delete(ui.archived); delete(retired_chats); retired_chats = {}
