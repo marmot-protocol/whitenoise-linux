@@ -63,7 +63,7 @@ keys_package_layout :: proc(t: ^testing.T) {
 	append(
 		&ui.kp_list,
 		Kp_Row {
-			id = strings.clone("0123456789abcdef"),
+			id = strings.clone("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
 			at = strings.clone("2026-10-28"),
 			local = true,
 			relay = true,
@@ -82,6 +82,12 @@ keys_package_layout :: proc(t: ^testing.T) {
 			settings_resolve_scroll(&ui)
 			commands := build_layout(&ui, 0)
 			location_lines := keys_check_package_row(t, commands, ui.kp_list[0], locale)
+			copy := nendo.element(nendo.id("KpCopy", nendo.id(ui.kp_list[0].id).id))
+			row := nendo.element(nendo.id("KpRow", 0))
+			testing.expect(
+				t,
+				copy.found && copy.rect.x + copy.rect.width <= row.rect.x + row.rect.width + 0.1,
+			)
 			if size[0] == 340 && locale == "en" {
 				testing.expect(
 					t,
@@ -90,7 +96,9 @@ keys_package_layout :: proc(t: ^testing.T) {
 				)
 			}
 		}
+		if size[0] == 340 {settings_relay_copy(t, &ui)}
 	}
+	keys_package_copy(t, &ui)
 	keys_public_layout(t, &ui)
 }
 
@@ -144,6 +152,108 @@ keys_check_package_row :: proc(
 		testing.expectf(t, remaining == "", "%s: missing row text %q", locale, remaining)
 	}
 	return lines
+}
+
+@(private = "file")
+keys_package_copy :: proc(t: ^testing.T, ui: ^Ui_State) {
+	clipboard := sdl.GetClipboardText()
+	defer {
+		if clipboard != nil {sdl.SetClipboardText(cstring(clipboard))}
+		sdl.free(clipboard)
+	}
+	set_locale("en")
+	LOCAL_ID :: "local-package"
+	append(&ui.kp_list, Kp_Row{id = strings.clone(LOCAL_ID), local = true})
+	published := ui.kp_list[0].id
+	copy_id := nendo.id("KpCopy", nendo.id(published).id)
+	unpublished_row := nendo.id("KpRow", 1)
+	for external in ([2]bool{false, true}) {
+		ui.accounts[0].external = external
+		settings_open(ui, nil, .Account, "KpStatus")
+		settings_test_frame(ui)
+		testing.expect(t, !nendo.element(nendo.id("KpCopy", nendo.id(LOCAL_ID).id)).found)
+		testing.expect(t, nendo.element(unpublished_row).found)
+		sdl.SetClipboardText("before unpublished row click")
+		settings_test_point(unpublished_row)
+		testing.expect(t, nendo.pointer_over(unpublished_row))
+		settings_test_release(ui)
+		keys_expect_clipboard(t, "before unpublished row click")
+		sdl.SetClipboardText("before package copy")
+		settings_test_point(copy_id)
+		testing.expect(t, nendo.pointer_over(copy_id))
+		settings_test_release(ui)
+		keys_expect_clipboard(t, ui.kp_list[0].id)
+		testing.expect_value(t, ui.toast, tr("Key package ID copied"))
+		sdl.SetClipboardText("before package rotation")
+		ui.kp_list[0].id = "replacement-package"
+		settings_test_release(ui)
+		ui.kp_list[0].id = published
+		keys_expect_clipboard(t, "before package rotation")
+	}
+	ui.accounts[0].external = false
+}
+
+@(private = "file")
+settings_relay_copy :: proc(t: ^testing.T, ui: ^Ui_State) {
+	clipboard := sdl.GetClipboardText()
+	fetch := ui.prefs.fetch_relays[0]
+	defer {
+		if clipboard != nil {sdl.SetClipboardText(cstring(clipboard))}
+		sdl.free(clipboard)
+		ui.prefs.fetch_relays[0] = fetch
+		delete(ui.profile.nip65)
+		delete(ui.profile.inbox)
+		ui.profile.nip65, ui.profile.inbox = nil, nil
+		confirm_close(ui)
+		delete(ui.confirm.arg)
+		delete(ui.confirm.name)
+		delete(ui.confirm.account)
+		ui.confirm = {}
+	}
+	OUTBOX :: "wss://outbox.example.com/a/relay/path/that/does/not/fit"
+	INBOX :: "wss://inbox.example.com/a/relay/path/that/does/not/fit"
+	FETCH :: "wss://fetch.example.com/a/relay/path/that/does/not/fit"
+	append(&ui.profile.nip65, OUTBOX)
+	append(&ui.profile.inbox, INBOX)
+	append(&ui.profile.inbox, "wss://another-inbox.example")
+	ui.prefs.fetch_relays[0] = FETCH
+	for item in ([3]struct {
+			group, row, copy, remove, url: string,
+		}{{"NetworkOutboxGroup", "RelayRow", "RelayCopy", "RelayRemove", OUTBOX}, {"NetworkInboxGroup", "InboxRow", "InboxCopy", "InboxRemove", INBOX}, {"NetworkFetchGroup", "FetchRow", "FetchCopy", "FetchRemove", FETCH}}) {
+		settings_open(ui, nil, .Connection, item.group)
+		settings_test_frame(ui)
+		row := nendo.element(nendo.id(item.row, 0))
+		copy_id := relay_copy_id(item.copy, item.url, 0)
+		remove_id := nendo.id(item.remove, 0)
+		copy := nendo.element(copy_id)
+		remove := nendo.element(remove_id)
+		testing.expect(t, row.found && copy.found && remove.found)
+		testing.expect(t, copy.rect.x + copy.rect.width <= remove.rect.x)
+		testing.expect(t, remove.rect.x + remove.rect.width <= row.rect.x + row.rect.width + 0.1)
+		sdl.SetClipboardText("before relay copy")
+		settings_test_point(copy_id)
+		testing.expect(t, nendo.pointer_over(copy_id), item.copy)
+		settings_test_release(ui)
+		keys_expect_clipboard(t, item.url)
+		testing.expect_value(t, ui.toast, tr("Relay URL copied"))
+		testing.expect_value(t, ui.confirm.kind, Confirm_Kind.None)
+		if item.url == INBOX {
+			sdl.SetClipboardText("before inbox reorder")
+			ui.profile.inbox[0], ui.profile.inbox[1] = ui.profile.inbox[1], ui.profile.inbox[0]
+			settings_test_release(ui)
+			ui.profile.inbox[0], ui.profile.inbox[1] = ui.profile.inbox[1], ui.profile.inbox[0]
+			keys_expect_clipboard(t, INBOX)
+
+			// Use the same visible row instead of jumping back from the fetch list.
+			r := remove.rect
+			nendo.set_pointer({r.x + r.width / 4, r.y + r.height / 2}, .Up)
+			testing.expect(t, nendo.pointer_over(remove_id), "inbox remove is reachable")
+			settings_test_release(ui)
+			testing.expect_value(t, ui.confirm.kind, Confirm_Kind.Remove_Inbox)
+			testing.expect_value(t, ui.confirm.arg, INBOX)
+			confirm_close(ui)
+		}
+	}
 }
 
 @(private = "file")

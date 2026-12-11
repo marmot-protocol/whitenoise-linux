@@ -60,7 +60,7 @@ settings_link_prefs :: proc(ui: ^Ui_State) {
 				}
 			}
 			for site, i in ui.prefs.trusted_sites {
-				relay_row("TrustRow", "TrustRemove", u32(i), site)
+				relay_row("TrustRow", "", "TrustRemove", u32(i), site)
 			}
 			if len(ui.prefs.trusted_sites) > 0 {
 				if nendo.box(nendo.id("TrustActions"))(
