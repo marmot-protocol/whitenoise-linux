@@ -151,3 +151,65 @@ diff --git a/crates/storage-sqlite/src/app/chat_presentation/tests.rs b/crates/s
      let input = app.chat_presentation_input("11").unwrap().unwrap();
      let mut selected = value("bb", "Invite", 1);
      selected.presentation.avatar = SelectedAvatar::RemoteImage {
+diff --git a/crates/marmot-app/src/client/mod.rs b/crates/marmot-app/src/client/mod.rs
+--- a/crates/marmot-app/src/client/mod.rs
++++ b/crates/marmot-app/src/client/mod.rs
+@@ -6517,15 +6517,7 @@
+         reference: MediaAttachmentReference,
+         max_bytes: u64,
+     ) -> Result<Option<EncryptedMediaDownloadHttp>, AppError> {
+-        self.ensure_group(group_id)?;
+-        let policy = self
+-            .state
+-            .groups
+-            .iter()
+-            .find(|group| group.group_id_hex == hex::encode(group_id.as_slice()))
+-            .ok_or_else(|| AppError::InvalidEncryptedMedia("group projection unavailable".into()))?
+-            .encrypted_media
+-            .endpoint_policy()?;
++        let policy = self.media_group(group_id)?.encrypted_media.endpoint_policy()?;
+         let version = EncryptedMediaVersion::parse(&reference.version)?;
+         let storage = self.app.account_storage(&self.state.label)?;
+         let secret = if storage
+@@ -6622,7 +6614,7 @@
+         group_id: &GroupId,
+         reference: MediaAttachmentReference,
+     ) -> Result<EncryptedMediaDownloadHttp, AppError> {
+-        self.ensure_group(group_id)?;
++        self.media_group(group_id)?;
+         let policy = self.encrypted_media_policy_for_group(group_id)?;
+         // The current group policy governs fetch endpoints, but the retained
+         // attachment's own version governs KDF/AAD and which versioned cache
+@@ -6736,7 +6728,7 @@
+         &mut self,
+         group_id: &GroupId,
+     ) -> Result<GroupImageDownloadHttp, AppError> {
+-        self.ensure_group(group_id)?;
++        self.media_group(group_id)?;
+         self.sync_runtime_groups_for_send("prepare_group_image_download")
+             .await?;
+         let mut input = self.image_for_group(group_id);
+@@ -6902,6 +6894,23 @@
+                 marmot_observability::success_or_failure,
+             )
+             .await
++    }
++
++    fn media_group(&self, group_id: &GroupId) -> Result<&AppGroupRecord, AppError> {
++        let id = hex::encode(group_id.as_slice());
++        let Some(group) = self.state.groups.get_hex(&id) else {
++            return Err(AppError::UnknownGroup(id));
++        };
++        let standing = self.app.stored_group_standing(&self.state.label, &id)?;
++        if !standing.is_some_and(|standing| {
++            standing.self_membership == SelfMembership::Member
++                && !standing.pending_confirmation
++        }) {
++            return Err(AppError::InvalidEncryptedMedia(
++                "media download requires an accepted group membership".into(),
++            ));
++        }
++        Ok(group)
+     }
+ 
+     fn ensure_group(&self, group_id: &GroupId) -> Result<(), AppError> {
