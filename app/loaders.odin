@@ -83,7 +83,10 @@ timeline_apply :: proc(
 	// locally before the relay ack, so its record shows up while the
 	// send worker is still in flight; the build loop below hides that
 	// copy so the grayed pending row stays alone until the ack.
-	group_id := ui.chats[ui.selected].group_id
+	chat := &ui.chats[ui.selected]
+	group_id := chat.group_id
+	hold_media := chat_holds_media(chat^)
+	profile_client := hold_media ? nil : client
 	inflight := make(map[[2]string]int, context.temp_allocator)
 	for p in ui.pending {
 		if !p.failed && len(p.atts) == 0 && pending_in_timeline(ui, p) {
@@ -96,7 +99,9 @@ timeline_apply :: proc(
 	previous := make([]Msg_Ui, len(ui.messages), context.temp_allocator)
 	copy(previous, ui.messages[:])
 	previous_ids := make(map[[2]string]int, context.temp_allocator)
-	if ui.messages_group == group_id && ui.messages_account == ui.account_ref {
+	if ui.messages_group == group_id &&
+	   ui.messages_account == ui.account_ref &&
+	   ui.messages_hold_media == hold_media {
 		for msg, i in previous {
 			key := [2]string{msg.group, msg.id}
 			previous_ids[key] = i
@@ -110,6 +115,7 @@ timeline_apply :: proc(
 	delete(ui.messages_account)
 	ui.messages_group = strings.clone(group_id)
 	ui.messages_account = strings.clone(ui.account_ref)
+	ui.messages_hold_media = hold_media
 	defer append(&retired_messages, ..previous)
 	clear(&ui.messages)
 	if !cached {xdc_collect_begin()}
@@ -166,8 +172,8 @@ timeline_apply :: proc(
 			msg := Msg_Ui {
 				id            = strings.clone(id_str),
 				group         = strings.clone(origin_group),
-				body          = strings.clone(system_text(client, sys)),
-				sys_text      = strings.clone(system_text(client, sys, .Mentions)),
+				body          = strings.clone(system_text(profile_client, sys)),
+				sys_text      = hold_media ? "" : strings.clone(system_text(client, sys, .Mentions)),
 				at            = format_when(record.timeline_at),
 				at_full       = format_full(record.timeline_at),
 				day           = format_day(record.timeline_at),
@@ -196,10 +202,10 @@ timeline_apply :: proc(
 			if len(name) == 0 {
 				continue
 			}
-			info := profile_info(client, sender)
+			info := hold_media ? profile_cached(sender) : profile_info(client, sender)
 			label := info.name
 			if len(label) == 0 {
-				label = mine ? "you" : profile_label(client, sender)
+				label = mine ? "you" : hold_media ? sender_label(sender) : profile_label(client, sender)
 			}
 			if nick := ui.nicknames[sender]; len(nick) > 0 && !mine {
 				label = nick
@@ -230,10 +236,10 @@ timeline_apply :: proc(
 		// Sender label + picture from the kind-0 cache; deterministic alias
 		// (or "you") when the profile is unknown. Your private nickname for
 		// a peer wins, as it does in People and the peer popup.
-		info := profile_info(client, sender)
+		info := hold_media ? profile_cached(sender) : profile_info(client, sender)
 		label := info.name
 		if len(label) == 0 {
-			label = mine ? "you" : profile_label(client, sender)
+			label = mine ? "you" : hold_media ? sender_label(sender) : profile_label(client, sender)
 		}
 		if nick := ui.nicknames[sender]; len(nick) > 0 && !mine {
 			label = nick
@@ -311,6 +317,13 @@ timeline_apply :: proc(
 			msg.body = strings.clone(body)
 			msg.edited = record.edit != nil
 			msg.effect = record_effect(record)
+		}
+		// An invitation shows text without admitting attachments, reactions,
+		// or other content that can start a fetch.
+		if hold_media {
+			if parent != "" {msg.thread_of = strings.clone(parent)}
+			append(&ui.messages, msg)
+			continue
 		}
 		// Native poll projections include votes outside the visible page.
 		if record.poll != nil {
@@ -578,12 +591,14 @@ system_text :: proc(
 	if len(actor) == 0 &&
 	   ev.actor_account_id_hex != nil &&
 	   len(string(ev.actor_account_id_hex)) > 0 {
-		actor = profile_label(client, string(ev.actor_account_id_hex))
+		id := string(ev.actor_account_id_hex)
+		actor = client == nil ? sender_label(id) : profile_label(client, id)
 	}
 	if len(subject) == 0 &&
 	   ev.subject_account_id_hex != nil &&
 	   len(string(ev.subject_account_id_hex)) > 0 {
-		subject = profile_label(client, string(ev.subject_account_id_hex))
+		id := string(ev.subject_account_id_hex)
+		subject = client == nil ? sender_label(id) : profile_label(client, id)
 	}
 	if names == .Mentions {
 		if ev.actor_account_id_hex != nil {

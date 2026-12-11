@@ -9,6 +9,11 @@ chat_is_dm :: proc(chat: Chat_Row_Ui) -> bool {
 }
 
 @(private)
+chat_holds_media :: proc(chat: Chat_Row_Ui) -> bool {
+	return chat.pending || chat.departed
+}
+
+@(private)
 selected_chat_is_dm :: proc(ui: ^Ui_State) -> bool {
 	return(
 		ui != nil &&

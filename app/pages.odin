@@ -1966,6 +1966,7 @@ row_to_ui :: proc(
 		unread_mentions     = row.unread_mention_count,
 		archived            = row.archived,
 		pending             = row.pending_confirmation,
+		departed            = row.self_membership != .MEMBER,
 		accepted            = !row.pending_confirmation && row.self_membership == .MEMBER && !row.leave_request_pending,
 		stable              = row.lifecycle_state == .STABLE,
 		tick                = tick,
@@ -2059,11 +2060,11 @@ chat_list_apply :: proc(ui: ^Ui_State, job: ^Chat_List_Work) {
 	notes_probes_free(&ui.notes_probes)
 	ui.notes_probes, job.notes_probes = job.notes_probes, nil
 	selected_group: string
-	search_only := false
+	search_only, held_media := false, false
 	if ui.selected >= 0 && ui.selected < len(ui.chats) {
 		selected := &ui.chats[ui.selected]
 		selected_group = selected.group_id
-		search_only = selected.search_only
+		search_only, held_media = selected.search_only, chat_holds_media(selected^)
 	}
 	was_notes := len(notes_sources(ui)) > 0
 	was_incomplete := ui.notes_incomplete
@@ -2104,10 +2105,17 @@ chat_list_apply :: proc(ui: ^Ui_State, job: ^Chat_List_Work) {
 	previous := chat_facts_previous(ui.chats[:], job.failed_facts)
 	fresh := make([dynamic]Chat_Row_Ui, 0, int(rows.rows_len))
 	selected_index := -1
+	selected_archive: ^marmot.Presented_Chat_Row
 	for i in 0 ..< rows.rows_len {
 		row := &rows.rows[i]
 		group := string(row.row.group_id_hex)
-		if row.row.archived || notes_destination(ui, group) != group {continue}
+		if notes_destination(ui, group) != group {continue}
+		if row.row.archived {
+			if search_only && group == selected_group && (job.include_archived || group == job.open_archive) {
+				selected_archive = row
+			}
+			continue
+		}
 		if ui.notes_incomplete &&
 		   (notes_have_group(ui, group) || job.notes_known[group] || string(row.row.group_name) == NOTES_TITLE) {continue}
 		chat := chat_work_row_to_ui(job, &rows.rows[i], previous)
@@ -2128,6 +2136,11 @@ chat_list_apply :: proc(ui: ^Ui_State, job: ^Chat_List_Work) {
 	ui.selected = selected_index
 	if reselect {
 		notes_open_selected(ui, job.client)
+	} else if selected_archive != nil {
+		chat := chat_work_row_to_ui(job, selected_archive, previous)
+		chat.search_only = true
+		ui.selected = len(ui.chats)
+		append(&ui.chats, chat)
 	} else if search_only && selected_index < 0 {
 		count := len(ui.chats)
 		gs_keep_open_chat(ui, selected_group)
@@ -2138,6 +2151,9 @@ chat_list_apply :: proc(ui: ^Ui_State, job: ^Chat_List_Work) {
 		if ui.page == .Chats && !notes_open_selected(ui, job.client) {
 			set_status(ui, tr("Couldn't open your notes. Please try again."), .Error)
 		}
+	} else if ui.selected >= 0 && held_media != chat_holds_media(ui.chats[ui.selected]) {
+		if job.client != nil && !chat_is_dm(ui.chats[ui.selected]) {load_members(job.client, ui)}
+		load_timeline(job.client, ui, string(ui.search_input[:]))
 	} else if notes_changed && (was_notes || len(notes_sources(ui)) > 0) && !reselect {
 		load_timeline(job.client, ui, string(ui.search_input[:]))
 	}

@@ -27,6 +27,7 @@ Chat_List_Work :: struct {
 	read_facts:       Folder_Async_Facts,
 	failed_facts:     Folder_Async_Facts,
 	include_archived: bool,
+	open_archive:     string,
 	err:              string,
 	revision:         u64,
 }
@@ -103,6 +104,9 @@ folder_reads_missing :: proc(ui: ^Ui_State, members: bool, facts: Folder_Async_F
 // The job's own copies of UI state, taken on the UI thread.
 @(private)
 chat_list_snapshot :: proc(job: ^Chat_List_Work, ui: ^Ui_State) {
+	if ui.selected >= 0 && ui.selected < len(ui.chats) && ui.chats[ui.selected].archived {
+		job.open_archive = strings.clone(ui.chats[ui.selected].group_id)
+	}
 	for hex in ui.blocked {job.blocked[strings.clone(hex)] = true}
 	if len(ui.prefs.notes_known) > 0 {
 		prefix := draft_key(string(job.account), "")
@@ -165,12 +169,13 @@ chat_list_read :: proc(job: ^Chat_List_Work) {
 		marmot.string_list_free(list)
 	}
 	for i in 0 ..< job.rows.rows_len {
-		if job.rows.rows[i].row.archived && !job.include_archived {
+		row := &job.rows.rows[i].row
+		if row.archived && !job.include_archived && string(row.group_id_hex) != job.open_archive {
 			in_notes := false
-			for row in job.notes_rows {if row == &job.rows.rows[i].row {in_notes = true; break}}
+			for note in job.notes_rows {if note == row {in_notes = true; break}}
 			if !in_notes {continue}
 		}
-		chat_prepare_preview(job, job.client, string(job.account), &job.rows.rows[i].row)
+		chat_prepare_preview(job, job.client, string(job.account), row)
 	}
 }
 
@@ -260,5 +265,5 @@ chat_list_free :: proc(job: ^Chat_List_Work) {
 	for id in job.folder_facts {delete(id)}
 	delete(job.folder_facts)
 	if job.rows != nil {marmot.presented_chat_list_free(job.rows)}
-	delete(job.account); delete(job.err)
+	delete(job.account); delete(job.err); delete(job.open_archive)
 }

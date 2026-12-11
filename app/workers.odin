@@ -539,7 +539,7 @@ members_retired: [dynamic]^Members_Work
 
 // Group details enrich every member. Keep that database work off the UI thread.
 load_members :: proc(client: ^marmot.Client, ui: ^Ui_State) {
-	if ui.selected < 0 {return}
+	if ui.selected < 0 || chat_holds_media(ui.chats[ui.selected]) {return}
 	group_relays_clear(ui)
 	if members_job != nil {append(&members_retired, members_job)}
 	job := new(Members_Work)

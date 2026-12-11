@@ -252,6 +252,7 @@ Chat_Row_Ui :: struct {
 	unread:              u64,
 	archived:            bool,
 	pending:             bool, // invite awaiting accept/decline
+	departed:            bool,
 	accepted:            bool,
 	unread_mention:      bool,
 	unread_mentions:     u64, // native unread mention count; a rise alerts an Only mentions chat
@@ -677,6 +678,7 @@ Ui_State :: struct {
 	timeline_entries:                    []Timeline_Entry, // only live from declaration to measurement
 	timeline_root:                       int, // pinned row index for the same build, -1 if absent
 	messages_group, messages_account:    string,
+	messages_hold_media:             bool,
 	account_ref:                         string, // active account's full hex; "" when logged out
 	accounts:                            [dynamic]Account_Row_Ui, // switcher rows; non-empty means signed in
 	signed_out_accounts:                 [dynamic]Account_Row_Ui, // signed out, key still in the vault; offered for sign-in
