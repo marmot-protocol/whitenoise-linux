@@ -961,7 +961,7 @@ settings_chats :: proc(ui: ^Ui_State) {
 
 	if nendo.box(nendo.id("CustomEmojiGroup"))(settings_box()) {
 		settings_group(tr("Custom emoji"))
-		emoji_busy := ui.emoji_sets_job != nil
+		emoji_busy := ui.emoji_sets_job != nil || ui.emoji_save != nil
 		row := settings_row()
 		row.direction = .Column
 		if nendo.box(nendo.id("RowEmoji"))(row) {
@@ -1025,11 +1025,15 @@ settings_chats :: proc(ui: ^Ui_State) {
 					"EmojiNameBox",
 					&ui.emoji_name,
 					"party_parrot",
-					ui.focus == .EmojiName,
+					ui.emoji_save == nil && ui.focus == .EmojiName,
 					single_pane() ? 0 : min(220, settings_body_width(ui) - 200),
 				)
 				if !emoji_busy {settings_button("EmojiSave", tr("Save"))}
-				settings_button("EmojiCancel", tr("Cancel"))
+				if !emoji_save_publishing(ui) {settings_button("EmojiCancel", tr("Cancel"))}
+			}
+			if ui.emoji_save != nil && !ui.emoji_save.canceled {
+				emoji_set_text(tr("Saving your emoji..."))
+				busy_bar("EmojiSaveBusy")
 			}
 		}
 		emoji_sets_panel(ui)
@@ -1153,6 +1157,7 @@ emoji_sets_feedback :: proc(ui: ^Ui_State) {
 @(private)
 emoji_sets_panel :: proc(ui: ^Ui_State) {
 	busy := ui.emoji_sets_job != nil
+	import_busy := busy || ui.emoji_save != nil
 	if ui.emoji_sets_selected < 0 {
 		settings_button(
 			"EmojiSetsBrowse",
@@ -1299,7 +1304,11 @@ emoji_sets_panel :: proc(ui: ^Ui_State) {
 		if set.description !=
 		   "" {emoji_set_text(text_ellipsis(set.description, settings_body_width(ui) - 48, FONT_BODY, 12))}
 		if nendo.box(nendo.id("EmojiSetActions"))(settings_choices(nendo.id("EmojiSetActions"))) {
-			settings_button("EmojiSetsImport", tr("Import set"), busy ? TEXT_DIM : nendo.Color{})
+			settings_button(
+				"EmojiSetsImport",
+				tr("Import set"),
+				import_busy ? TEXT_DIM : nendo.Color{},
+			)
 			if hovered() {tooltip(tr("Existing shortcodes are never replaced."))}
 			settings_button(
 				"EmojiSetsPreview",
@@ -1363,7 +1372,7 @@ emoji_sets_panel :: proc(ui: ^Ui_State) {
 							width = nendo.fixed(import_size),
 							height = nendo.fixed(import_size),
 							align = {x = .Center, y = .Center},
-							color = busy ? ROW_BG : (hovered() ? ACCENT_DIM : ACCENT),
+							color = import_busy ? ROW_BG : (hovered() ? ACCENT_DIM : ACCENT),
 							radius = rr(5),
 						},
 						) {
@@ -1376,7 +1385,7 @@ emoji_sets_panel :: proc(ui: ^Ui_State) {
 									{
 										font = FONT_TITLE,
 										size = 16,
-										color = busy ? TEXT_DIM : ink_on(ACCENT),
+										color = import_busy ? TEXT_DIM : ink_on(ACCENT),
 									},
 								)}
 							if hovered() {tooltip(fmt.tprintf(tr("Import :%s:"), item.code))}
@@ -2588,9 +2597,11 @@ handle_settings :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			index := ui.emoji_sets_selected
 			if index >= 0 && index < len(ui.emoji_sets) {
 				if clicked("EmojiSetsPreview") {emoji_sets_job_start(ui, .Preview, index); return}
-				if clicked("EmojiSetsImport") {emoji_sets_job_start(ui, .Import, index); return}
+				if ui.emoji_save == nil &&
+				   clicked("EmojiSetsImport") {emoji_sets_job_start(ui, .Import, index); return}
 				for _, i in ui.emoji_sets[index].items {
-					if nendo.pointer_over(nendo.id("EmojiSetImportItem", u32(i))) {
+					if ui.emoji_save == nil &&
+					   nendo.pointer_over(nendo.id("EmojiSetImportItem", u32(i))) {
 						emoji_sets_job_start(ui, .Import, index, i)
 						return
 					}
@@ -2622,12 +2633,14 @@ handle_settings :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			return
 		}
 		for name, i in custom_emoji_names {
-			if ui.emoji_sets_job == nil && nendo.pointer_over(nendo.id("EmojiChip", u32(i))) {
+			if ui.emoji_save == nil &&
+			   ui.emoji_sets_job == nil &&
+			   nendo.pointer_over(nendo.id("EmojiChip", u32(i))) {
 				emoji_remove(ui, name)
 				return
 			}
 		}
-		if clicked("EmojiAdd") && ui.emoji_sets_job == nil {
+		if clicked("EmojiAdd") && ui.emoji_sets_job == nil && ui.emoji_save == nil {
 			ui.picking_emoji = true
 			rl.OpenFileDialog(true)
 			return
@@ -2636,7 +2649,7 @@ handle_settings :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			save_staged_emoji(ui)
 			return
 		}
-		if clicked("EmojiCancel") {
+		if !emoji_save_publishing(ui) && clicked("EmojiCancel") {
 			cancel_staged_emoji(ui)
 			return
 		}
@@ -2691,13 +2704,17 @@ settings_fields :: proc(ui: ^Ui_State) {
 		if field_mouse(ui, &ui.gm_input, "GmBox", 14) {
 			ui.focus = .Gm
 		}
-		if len(ui.emoji_staged) > 0 && field_mouse(ui, &ui.emoji_name, "EmojiNameBox", 14) {
+		if ui.emoji_save == nil &&
+		   len(ui.emoji_staged) > 0 &&
+		   field_mouse(ui, &ui.emoji_name, "EmojiNameBox", 14) {
 			ui.focus = .EmojiName
 		}
 	}
 	if ui.new_chat_open {return}
 	#partial switch ui.focus {
-	case .Relay, .Inbox, .Fetch, .Client, .Gm, .KP, .EmojiName:
+	case .EmojiName:
+		if ui.emoji_save == nil {edit_text(ui, &ui.emoji_name)}
+	case .Relay, .Inbox, .Fetch, .Client, .Gm, .KP:
 		edit_text(ui, active_buf(ui))
 	case .Socks5, .Socks5User, .Socks5Password:
 		if ui.socks5_job == nil {edit_text(ui, active_buf(ui))}
