@@ -599,6 +599,7 @@ emoji_sets_job_start :: proc(
 	code: string = "", // .Add: the shortcode to import from it
 ) {
 	if ui.emoji_sets_job != nil {return}
+	if ui.emoji_save != nil && (op == .Import || op == .Add) {return}
 	if op != .Browse && op != .Add && (index < 0 || index >= len(ui.emoji_sets)) {return}
 	if item_index < -1 ||
 	   (item_index >= 0 &&
@@ -821,6 +822,10 @@ emoji_sets_order :: proc(ui: ^Ui_State) {
 @(private)
 emoji_sets_stop :: proc(ui: ^Ui_State) {
 	emoji_preview_finish(.Discard)
+	if job := ui.emoji_save; job != nil {
+		for job.phase != .Done {emoji_save_advance(ui, .Discard, wait = true)}
+		emoji_save_finish(ui)
+	}
 	if job := ui.emoji_sets_cover; job != nil {
 		thread.join(job.worker); thread.destroy(job.worker)
 		emoji_sets_job_free(job); ui.emoji_sets_cover = nil

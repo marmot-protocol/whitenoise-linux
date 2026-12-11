@@ -431,14 +431,14 @@ Md_Timestamp :: struct {
 //         Ready  Ready  Rejected  Failed Loading
 @(private)
 Att_Slot :: struct {
-	name:      string, // owned display name, "" when rejected
-	key:       string, // owned cache key (plaintext sha256), "" when rejected
-	rejection: string, // static translatable text while .Rejected
-	view:      Att_View, // set while .Ready, except for kinds with nothing to decode
+	name:         string, // owned display name, "" when rejected
+	key:          string, // owned cache key (plaintext sha256), "" when rejected
+	rejection:    string, // static translatable text while .Rejected
+	view:         Att_View, // set while .Ready, except for kinds with nothing to decode
 	image_aspect: f32, // stable tile aspect from dim or ThumbHash
-	thumb:     ^Thumbhash_Preview, // owned; its texture is created on first draw
-	kind:      Media_Kind,
-	state:     Att_State,
+	thumb:        ^Thumbhash_Preview, // owned; its texture is created on first draw
+	kind:         Media_Kind,
+	state:        Att_State,
 }
 
 @(private)
@@ -1007,6 +1007,7 @@ Ui_State :: struct {
 	cache_scanned:                       bool,
 	emoji_staged:                        string, // picked emoji file awaiting its shortcode
 	emoji_name:                          [dynamic]u8, // its shortcode box
+	emoji_save:                          ^Emoji_Save_Job,
 	emoji_sets:                          [dynamic]Nostr_Emoji_Set,
 	emoji_sets_query:                    [dynamic]u8,
 	emoji_sets_job:                      ^Emoji_Set_Job,

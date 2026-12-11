@@ -171,7 +171,10 @@ reaction_peek :: proc(
 				if tex := emoji_tex(chip.emoji); tex != nil {
 					if nendo.box()({width = nendo.fixed(28), aspect = 1, image = tex}) {}
 				} else if !custom {
-					nendo.text(chip.emoji, {font = FONT_BODY, size = 22, color = TEXT, wrap = .None})
+					nendo.text(
+						chip.emoji,
+						{font = FONT_BODY, size = 22, color = TEXT, wrap = .None},
+					)
 				}
 				if nendo.box()({width = nendo.grow(), direction = .Column, gap = 2}) {
 					nendo.text(
@@ -183,12 +186,7 @@ reaction_peek :: proc(
 					)
 					if custom {
 						nendo.text(
-							text_ellipsis(
-								fmt.tprintf(":%s:", code),
-								width - 74,
-								FONT_BODY,
-								11,
-							),
+							text_ellipsis(fmt.tprintf(":%s:", code), width - 74, FONT_BODY, 11),
 							{font = FONT_BODY, size = 11, color = TEXT_LO, wrap = .None},
 						)
 					}
@@ -208,7 +206,10 @@ reaction_peek :: proc(
 						radius = rr(6),
 					},
 					) {
-						if pointed && hovered() {reaction_peek_hover = {message = message, sender = sender}}
+						if pointed && hovered() {reaction_peek_hover = {
+								message = message,
+								sender  = sender,
+							}}
 						reaction_sender(sender, width - 24, TEXT, 13, 22)
 					}
 				}
@@ -223,7 +224,10 @@ reaction_peek :: proc(
 						radius = rr(6),
 					},
 					) {
-						if pointed && hovered() {reaction_peek_hover = {message = message, group = group}}
+						if pointed && hovered() {reaction_peek_hover = {
+								message = message,
+								group   = group,
+							}}
 						nendo.text(
 							fmt.tprintf(tr("+%d more"), more),
 							{font = FONT_BODY, size = 12, color = TEXT_DIM, wrap = .None},
@@ -263,10 +267,7 @@ reaction_peek :: proc(
 							}
 						}
 						if nendo.box()({width = nendo.grow(), direction = .Column, gap = 2}) {
-							nendo.text(
-								tr("FROM"),
-								{font = FONT_BODY, size = 10, color = TEXT_LO},
-							)
+							nendo.text(tr("FROM"), {font = FONT_BODY, size = 10, color = TEXT_LO})
 							nendo.text(
 								text_ellipsis(source, title_w, FONT_BODY, 13),
 								{
@@ -295,7 +296,8 @@ reaction_peek :: proc(
 reaction_peek_add :: proc(message, set, code: string, pointed: bool) {
 	job := g_ui.emoji_sets_job
 	adding := job != nil && job.op == .Add && job.code == code
-	ready := job == nil && pointed
+	busy := job != nil || g_ui.emoji_save != nil
+	ready := !busy && pointed
 	if nendo.box(nendo.id("ReactionPeekAdd"))(
 	{
 		height = nendo.fixed(30),
@@ -318,7 +320,7 @@ reaction_peek_add :: proc(message, set, code: string, pointed: bool) {
 					add     = code,
 				}
 			}
-			ink := job != nil ? TEXT_LO : TEXT
+			ink := busy ? TEXT_LO : TEXT
 			nendo.text("+", {font = FONT_BODY, size = 16, color = ink})
 			nendo.text(tr("Add"), {font = FONT_BODY, size = 13, color = ink})
 		}
@@ -393,7 +395,12 @@ timeline_message_pointer :: proc(ui: ^Ui_State, messages: []Msg_Ui) -> u32 {
 }
 
 @(private)
-reaction_modal_open :: proc(ui: ^Ui_State, message: string, return_to: Timeline_Control, group := "") {
+reaction_modal_open :: proc(
+	ui: ^Ui_State,
+	message: string,
+	return_to: Timeline_Control,
+	group := "",
+) {
 	fan_cancel()
 	if ui.mention_active {
 		ui.mention_dismissed = ui.mention_at_b
@@ -483,7 +490,8 @@ timeline_pointer :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
 				return true
 			}
 			for msg in ui.messages {
-				if message_menu_allowed(ui, msg) && message_more_id(msg.id, msg.group).id == press_id {
+				if message_menu_allowed(ui, msg) &&
+				   message_more_id(msg.id, msg.group).id == press_id {
 					open_msg_menu(ui, msg.id, .Button, msg.group)
 					break
 				}
@@ -645,7 +653,10 @@ timeline_keys :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
 						ui.timeline_retry_back = {}
 						retry_pending(ui, client, retry)
 					} else if slot == 0 || menu_key {
-						if message_menu_allowed(ui, msg^) {open_msg_menu(ui, msg.id, .Keyboard, msg.group)}
+						if message_menu_allowed(
+							ui,
+							msg^,
+						) {open_msg_menu(ui, msg.id, .Keyboard, msg.group)}
 					} else {
 						reaction_modal_open(ui, msg.id, focus, msg.group)
 					}
