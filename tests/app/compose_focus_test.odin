@@ -247,6 +247,7 @@ escape_keeps_draft :: proc(t: ^testing.T) {
 @(test)
 escape_during_chat_job :: proc(t: ^testing.T) {
 	if !test_isolated("escape_during_chat_job") {return}
+	context.allocator = runtime.default_context().allocator
 	memory: []u8
 	init_layout(&memory, 32768, {1000, 700})
 	defer delete(memory)
@@ -263,12 +264,14 @@ escape_during_chat_job :: proc(t: ^testing.T) {
 	edit.init(&ui.ed, context.allocator, context.allocator)
 	defer {
 		edit.destroy(&ui.ed)
+		chats_collect()
+		for row in ui.chats {chat_free(row)}
 		delete(ui.chats)
 		delete(ui.compose)
 		delete(ui.prefs.last_chat)
 		account_jobs_stop()
 	}
-	append(&ui.chats, Chat_Row_Ui{group_id = "g"})
+	append(&ui.chats, chat_clone(Chat_Row_Ui{group_id = "g"}))
 	queue_completed_job :: proc(job: ^Account_Job, ui: ^Ui_State) {
 		job.account = strings.clone(ui.account_ref)
 		job.worker = thread.create_and_start(proc() {})
@@ -282,12 +285,26 @@ escape_during_chat_job :: proc(t: ^testing.T) {
 
 	rl.PushKey(.ESCAPE, true)
 	defer rl.PushKey(.ESCAPE, false)
-	new_chat_captured := ui.new_chat_open
+	keys_captured := shell_back_keys_open(&ui)
 	account_job_drain(&ui)
 	testing.expect(t, !ui.new_chat_open)
 	testing.expect_value(t, ui.selected, 0)
-	testing.expect(t, !handle_shell_back(&ui, false, new_chat_captured))
+	testing.expect(t, !handle_shell_back(&ui, false, keys_captured))
 	testing.expect_value(t, ui.selected, 0)
+
+	ui.row_menu = 0
+	keys_captured = shell_back_keys_open(&ui)
+	rows := [?]marmot.Presented_Chat_Row {
+		{row = {group_id_hex = "other"}},
+		{row = {group_id_hex = "g"}},
+	}
+	list := marmot.Presented_Chat_List{rows = raw_data(rows[:]), rows_len = len(rows)}
+	refresh := Chat_List_Work{account = "account", rows = &list, notes_complete = true}
+	chat_list_apply(&ui, &refresh)
+	testing.expect_value(t, ui.row_menu, -1)
+	testing.expect_value(t, ui.selected, 1)
+	testing.expect(t, !handle_shell_back(&ui, false, keys_captured))
+	testing.expect_value(t, ui.selected, 1)
 
 	rl.PushKey(.ESCAPE, false)
 	ui.show_members, ui.info_tab = true, .Settings

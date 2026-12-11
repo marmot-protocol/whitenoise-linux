@@ -165,6 +165,11 @@ shell_child_open :: proc(ui: ^Ui_State) -> bool {
 }
 
 @(private)
+shell_back_keys_open :: proc(ui: ^Ui_State) -> bool {
+	return ui.new_chat_open || ui.row_menu >= 0
+}
+
+@(private)
 handle_shell_back :: proc(ui: ^Ui_State, captured, keys_captured: bool) -> bool {
 	if captured {return false}
 	if !clicked("PhoneBack") {
@@ -174,9 +179,8 @@ handle_shell_back :: proc(ui: ^Ui_State, captured, keys_captured: bool) -> bool 
 		   ui.page != .Chats ||
 		   ui.selected < 0 ||
 		   ui.add_account_open ||
-		   ui.new_chat_open ||
+		   shell_back_keys_open(ui) ||
 		   shell_child_open(ui) ||
-		   ui.row_menu >= 0 ||
 		   ui.timeline_focus.id.id != 0 ||
 		   ui.mi_open ||
 		   ui.chat_head_menu ||
@@ -1267,7 +1271,7 @@ app_main :: proc() {
 			location_captured := ui.location_open
 			overlay_captured := shell_overlay_open(&ui)
 			child_captured := shell_child_open(&ui)
-			new_chat_captured := ui.new_chat_open
+			back_keys_captured := shell_back_keys_open(&ui)
 			photo_interactive := photo_has_modal(&ui)
 			defer messages_collect()
 			defer chats_collect()
@@ -1815,7 +1819,7 @@ app_main :: proc() {
 			shell_back := handle_shell_back(
 				&ui,
 				background_captured,
-				settings_captured || child_captured || new_chat_captured,
+				settings_captured || child_captured || back_keys_captured,
 			)
 			if !background_captured && !shell_back {
 				if clicked("LockNow") {
