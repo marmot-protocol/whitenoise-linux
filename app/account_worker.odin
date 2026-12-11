@@ -1099,8 +1099,9 @@ account_job_drain :: proc(ui: ^Ui_State, live: ^Live = nil) {
 				case .Avatar:
 					if local, ok := gpic_local[job.group];
 					   ok {delete(local); delete_key(&gpic_local, job.group)}
-					ui.ov_open = false
-					ui.focus = .Invite
+					if ui.ov_open &&
+					   ui.selected >= 0 &&
+					   ui.chats[ui.selected].group_id == job.group {ov_close(ui)}
 					chat_list_request(ui)
 				case .Switch,
 				     .Sign_In,

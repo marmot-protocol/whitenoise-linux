@@ -111,55 +111,55 @@ TextureFilter :: enum {
 
 @(private)
 State :: struct {
-	window:         ^sdl.Window,
-	renderer:       ^sdl.Renderer,
-	image_helper:   cstring,
-	quit:           bool,
-	fullscreen:     bool,
+	window:          ^sdl.Window,
+	renderer:        ^sdl.Renderer,
+	image_helper:    cstring,
+	quit:            bool,
+	fullscreen:      bool,
 	// per-frame input
-	pressed:        [KeyboardKey]bool,
-	repeated:       [KeyboardKey]bool,
-	down:           [KeyboardKey]bool,
-	m_pressed:      [MouseButton]bool,
-	m_released:     [MouseButton]bool,
-	m_down:         [MouseButton]bool,
-	m_clicks:       u8, // click count of this frame's LEFT press (2 = double)
-	left_press:     Vector2,
-	left_release:   Vector2,
-	m_click_at:     Maybe(Vector2), // stationary LEFT press and release in one poll
-	wheel:          Vector2,
-	dragged:        bool, // the pointer moved with a button held
-	chars:          [dynamic]rune,
-	preedit:        string,
-	drop_active:    bool,
-	drop_position:  Vector2, // SDL drop coordinates, independent of mouse motion
-	drop_paths:     [dynamic]string, // incomplete batch, never exposed to callers
-	dropped_files:  [dynamic]Dropped_File, // completed batches, valid for one frame
+	pressed:         [KeyboardKey]bool,
+	repeated:        [KeyboardKey]bool,
+	down:            [KeyboardKey]bool,
+	m_pressed:       [MouseButton]bool,
+	m_released:      [MouseButton]bool,
+	m_down:          [MouseButton]bool,
+	m_clicks:        u8, // click count of this frame's LEFT press (2 = double)
+	left_press:      Vector2,
+	left_release:    Vector2,
+	m_click_at:      Maybe(Vector2), // stationary LEFT press and release in one poll
+	wheel:           Vector2,
+	dragged:         bool, // the pointer moved with a button held
+	chars:           [dynamic]rune,
+	preedit:         string,
+	drop_active:     bool,
+	drop_position:   Vector2, // SDL drop coordinates, independent of mouse motion
+	drop_paths:      [dynamic]string, // incomplete batch, never exposed to callers
+	dropped_files:   [dynamic]Dropped_File, // completed batches, valid for one frame
 	// timing
-	last_frame_ns:  u64,
-	frame_dt:       f32,
-	density:        f32, // output pixels per window point
-	touch:          bool, // a touch screen is attached
-	touch_active:   bool, // last pointer event came from a finger
-	touch_position: Vector2,
+	last_frame_ns:   u64,
+	frame_dt:        f32,
+	density:         f32, // output pixels per window point
+	touch:           bool, // a touch screen is attached
+	touch_active:    bool, // last pointer event came from a finger
+	touch_position:  Vector2,
 	// A finger leaves no pointer behind. The frame after a touch release
 	// parks it off-window, so hover states and tooltips do not stick.
-	touch_lifting:  bool,
-	touch_lifted:   bool,
-	text_input:     bool, // text-input-v3 enabled (raises a phone's keyboard)
+	touch_lifting:   bool,
+	touch_lifted:    bool,
+	text_input:      bool, // text-input-v3 enabled (raises a phone's keyboard)
 	// rendering state
 	draw_blend_none: bool,
 	// text engine
-	pixel_scale:    f32, // glyph rasterization multiplier (dpi * zoom)
-	fonts:          [dynamic]Font_File,
-	stacks:         map[u16][]int, // font id -> indices into fonts
-	font_selection: map[u16]u16, // logical id -> preloaded stack id
-	glyphs:         map[u64]Glyph, // (file, px, chalk, r) -> shared metrics + atlas rect
-	stack_glyphs:   map[u64]Glyph, // (stack_id, px, chalk, r) -> resolved glyph (skips stack search)
-	ascii_cache:    map[u64]^Ascii_Table, // (stack_id, px, chalk) -> direct-indexed ASCII table
-	atlases:        [dynamic]Glyph_Atlas,
-	ascents:        map[u64]f32, // (file, px) -> ascent in atlas px
-	text_image:     proc(text: string) -> ^Texture2D,
+	pixel_scale:     f32, // glyph rasterization multiplier (dpi * zoom)
+	fonts:           [dynamic]Font_File,
+	stacks:          map[u16][]int, // font id -> indices into fonts
+	font_selection:  map[u16]u16, // logical id -> preloaded stack id
+	glyphs:          map[u64]Glyph, // (file, px, chalk, r) -> shared metrics + atlas rect
+	stack_glyphs:    map[u64]Glyph, // (stack_id, px, chalk, r) -> resolved glyph (skips stack search)
+	ascii_cache:     map[u64]^Ascii_Table, // (stack_id, px, chalk) -> direct-indexed ASCII table
+	atlases:         [dynamic]Glyph_Atlas,
+	ascents:         map[u64]f32, // (file, px) -> ascent in atlas px
+	text_image:      proc(text: string) -> ^Texture2D,
 }
 
 @(private)
@@ -1289,9 +1289,9 @@ GetCharPressed :: proc() -> rune {
 	return r
 }
 
-HasTypedText :: proc() -> bool {
+HasTypedText :: proc(min_char: rune = '!') -> bool {
 	for ch in state.chars {
-		if ch > ' ' {return true}
+		if ch >= min_char {return true}
 	}
 	return false
 }
@@ -2138,7 +2138,15 @@ font_ascent :: proc(file: int, px: u16) -> f32 {
 }
 
 @(private)
-atlas_alloc :: proc(w, h: i32, bitmap: [^]u8, r: rune) -> (atlas_idx: i32, src: sdl.FRect, ok: bool) {
+atlas_alloc :: proc(
+	w, h: i32,
+	bitmap: [^]u8,
+	r: rune,
+) -> (
+	atlas_idx: i32,
+	src: sdl.FRect,
+	ok: bool,
+) {
 	if state.renderer == nil || w <= 0 || h <= 0 || bitmap == nil {return -1, {}, false}
 	pw, ph := w + 2 * ATLAS_PAD, h + 2 * ATLAS_PAD
 	target_idx := i32(-1)
@@ -2414,7 +2422,8 @@ MeasureTextLine :: proc(font_id: u16, size: u16, text: string, letter_spacing: f
 	for cluster, _ in grapheme_iterate(&it) {
 		if len(cluster) == 1 && cluster[0] < 0x80 {
 			b := cluster[0]
-			g := table.valid[b] ? table.glyphs[b] : resolve_glyph_slow(stack_id, px, rune(b), false, table)
+			g :=
+				table.valid[b] ? table.glyphs[b] : resolve_glyph_slow(stack_id, px, rune(b), false, table)
 			width += g.advance * inv_ps + letter_spacing
 			continue
 		}

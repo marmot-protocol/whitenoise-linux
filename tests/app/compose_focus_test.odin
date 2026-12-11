@@ -1,8 +1,11 @@
 package main
 
-import "core:sync"
+import "base:runtime"
 import "core:strings"
+import "core:sync"
 import "core:testing"
+import "core:text/edit"
+import "core:thread"
 
 import marmot "../marmot"
 import "nendo"
@@ -144,8 +147,7 @@ ctx_reply_edit_focus :: proc(t: ^testing.T) {
 	testing.expect(t, !nendo.element(nendo.id("CtxThread")).found)
 }
 
-// Escape closes the chat filter or drops a reply, and never takes the
-// unsent draft with it.
+// Escape leaves the chat open until its controls and unsent draft are clear.
 @(test)
 escape_keeps_draft :: proc(t: ^testing.T) {
 	sync.lock(&nendo_test_mutex)
@@ -164,7 +166,17 @@ escape_keeps_draft :: proc(t: ^testing.T) {
 		row_menu    = -1,
 		focus       = .Filter,
 	}
+	edit.init(&ui.ed, context.allocator, context.allocator)
 	defer {
+		edit.destroy(&ui.ed)
+		text_field_live = false
+		clear_edit_target(&ui)
+		jump_clear(&ui)
+		delete(ui.gs_flash_id)
+		delete(ui.gs_flash_group)
+		for root in ui.thread_stack {delete(root.id)}
+		delete(ui.thread_stack)
+		delete(ui.staged)
 		delete(ui.accounts)
 		delete(ui.chats)
 		delete(ui.compose)
@@ -172,20 +184,125 @@ escape_keeps_draft :: proc(t: ^testing.T) {
 	}
 	append(&ui.accounts, Account_Row_Ui{name = "Test"})
 	append(&ui.chats, Chat_Row_Ui{group_id = "g"})
-	append(&ui.compose, "draft")
 	client: marmot.Client
 	press_escape :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		rl.PushKey(.ESCAPE, true)
-		handle_chat(ui, client)
-		rl.PushKey(.ESCAPE, false)
+		defer rl.PushKey(.ESCAPE, false)
+		if !handle_shell_back(ui, false, false) {handle_chat(ui, client)}
 	}
 
 	press_escape(&ui, &client)
 	testing.expect_value(t, ui.focus, Focus.Compose)
-	testing.expect_value(t, string(ui.compose[:]), "draft")
+	testing.expect_value(t, ui.selected, 0)
+
+	for typed in ([2]rune{' ', 'あ'}) {
+		{
+			context.allocator = runtime.default_context().allocator
+			rl.PushChar(typed)
+		}
+		press_escape(&ui, &client)
+		testing.expect_value(t, ui.selected, 0)
+		testing.expect_value(t, string(ui.compose[:]), typed == ' ' ? " " : "あ")
+		clear(&ui.compose)
+	}
+
+	ui.timeline_focus.id = nendo.id("Timeline")
+	press_escape(&ui, &client)
+	testing.expect_value(t, ui.timeline_focus.id.id, u32(0))
+	testing.expect_value(t, ui.selected, 0)
+
+	ui.group_files_open = true
+	ui.group_files_menu = .Type
+	press_escape(&ui, &client)
+	testing.expect(t, ui.group_files_open && ui.group_files_menu == .None)
+	press_escape(&ui, &client)
+	testing.expect(t, !ui.group_files_open)
+	testing.expect_value(t, ui.selected, 0)
+
+	append(&ui.thread_stack, Thread_Root{id = strings.clone("thread")})
+	set_edit_target(&ui, Msg_Ui{id = "m", group = "g"})
+	press_escape(&ui, &client)
+	testing.expect_value(t, ui.editing, "")
+	testing.expect_value(t, thread_cur(&ui), "thread")
 
 	ui.replying = strings.clone("m")
 	press_escape(&ui, &client)
 	testing.expect_value(t, ui.replying, "")
+	testing.expect_value(t, thread_cur(&ui), "thread")
+
+	append(&ui.compose, "draft")
+	press_escape(&ui, &client)
+	testing.expect_value(t, thread_cur(&ui), "")
+	press_escape(&ui, &client)
 	testing.expect_value(t, string(ui.compose[:]), "draft")
+	testing.expect_value(t, ui.selected, 0)
+
+	clear(&ui.compose)
+	append(&ui.staged, Staged_File{name = "attachment.txt"})
+	press_escape(&ui, &client)
+	testing.expect_value(t, ui.selected, 0)
+	testing.expect_value(t, len(ui.staged), 1)
+}
+
+@(test)
+escape_during_chat_job :: proc(t: ^testing.T) {
+	if !test_isolated("escape_during_chat_job") {return}
+	memory: []u8
+	init_layout(&memory, 32768, {1000, 700})
+	defer delete(memory)
+
+	ui := Ui_State {
+		account_ref   = "account",
+		selected      = -1,
+		row_menu      = -1,
+		member_menu   = -1,
+		new_chat_open = true,
+		nc_page       = .Group,
+		focus         = .NC_Name,
+	}
+	edit.init(&ui.ed, context.allocator, context.allocator)
+	defer {
+		edit.destroy(&ui.ed)
+		delete(ui.chats)
+		delete(ui.compose)
+		delete(ui.prefs.last_chat)
+		account_jobs_stop()
+	}
+	append(&ui.chats, Chat_Row_Ui{group_id = "g"})
+	queue_completed_job :: proc(job: ^Account_Job, ui: ^Ui_State) {
+		job.account = strings.clone(ui.account_ref)
+		job.worker = thread.create_and_start(proc() {})
+		thread.join(job.worker)
+		append(&account_jobs, job)
+	}
+	create := new(Account_Job)
+	create.kind, create.form, create.open_chat = .Create_Chat, .Group, true
+	create.result = strings.clone("g")
+	queue_completed_job(create, &ui)
+
+	rl.PushKey(.ESCAPE, true)
+	defer rl.PushKey(.ESCAPE, false)
+	new_chat_captured := ui.new_chat_open
+	account_job_drain(&ui)
+	testing.expect(t, !ui.new_chat_open)
+	testing.expect_value(t, ui.selected, 0)
+	testing.expect(t, !handle_shell_back(&ui, false, new_chat_captured))
+	testing.expect_value(t, ui.selected, 0)
+
+	rl.PushKey(.ESCAPE, false)
+	ui.show_members, ui.info_tab = true, .Settings
+	ov_show(&ui)
+	avatar := new(Account_Job)
+	avatar.kind = .Avatar
+	avatar.group = strings.clone("g")
+	queue_completed_job(avatar, &ui)
+	rl.PushKey(.ESCAPE, true)
+	handle_openverse(&ui, nil)
+	rl.PushKey(.ESCAPE, false)
+	close_group_info(&ui)
+	account_job_drain(&ui)
+	testing.expect_value(t, ui.focus, Focus.Compose)
+	rl.PushKey(.ESCAPE, true)
+	testing.expect(t, handle_shell_back(&ui, false, false))
+	testing.expect_value(t, ui.selected, -1)
 }
