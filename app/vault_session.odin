@@ -159,7 +159,16 @@ session_stop :: proc(ui: ^Ui_State, client: ^marmot.Client, live: ^Live) {
 	worker.data = &job
 	thread.start(worker)
 	if ui.lock_requested {
-		for !thread.is_done(worker) && dev_resume() {
+		stop_done := false
+		for dev_resume() {
+			if !stop_done && thread.is_done(worker) {
+				thread.join(worker)
+				stop_done = true
+			}
+			if stop_done {
+				emoji_save_advance(ui, .Discard)
+				if ui.emoji_save == nil || ui.emoji_save.phase == .Done {break}
+			}
 			// Consume close events, but do not destroy the window until every
 			// client borrower has joined. The gate observes close afterwards.
 			rl.WindowShouldClose()

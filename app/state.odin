@@ -1017,6 +1017,7 @@ Ui_State :: struct {
 	cache_scanned:                         bool,
 	emoji_staged:                          string, // picked emoji file awaiting its shortcode
 	emoji_name:                            [dynamic]u8, // its shortcode box
+	emoji_save:                          ^Emoji_Save_Job,
 	emoji_sets:                            [dynamic]Nostr_Emoji_Set,
 	emoji_sets_query:                      [dynamic]u8,
 	emoji_sets_job:                        ^Emoji_Set_Job,

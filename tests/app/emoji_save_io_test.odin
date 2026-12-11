@@ -69,6 +69,7 @@ test_emoji_save_io_dispatch :: proc(t: ^testing.T) {
 	custom_emoji_names, emoji_sources, custom_emoji_scanned = nil, nil, true
 	custom_emoji_textures = nil
 	defer {
+		emoji_sets_stop(&ui)
 		for name, tex in custom_emoji_textures {
 			if tex != nil {rl.UnloadTexture(tex^); free(tex)}
 			delete(name)
@@ -218,8 +219,7 @@ emoji_io_click :: proc(t: ^testing.T, ui: ^Ui_State, id: string) -> bool {
 
 @(private = "file")
 emoji_io_save_dispatch :: proc(t: ^testing.T, ui: ^Ui_State, keyboard, fail_write: bool) -> bool {
-	// Scope process-global failure injection to dispatch only. Keep the hard
-	// limit unchanged and restore the full signal disposition, even on return.
+	// Keep the limit and signal disposition in force until the worker drains.
 	if fail_write {
 		previous_limit: posix.rlimit
 		if !testing.expect_value(
@@ -254,7 +254,10 @@ emoji_io_save_dispatch :: proc(t: ^testing.T, ui: ^Ui_State, keyboard, fail_writ
 	if keyboard {
 		rl.PushKey(.ENTER, true); settings_fields(ui)
 		rl.PushKey(.ENTER, false); rl.WindowShouldClose()
+		test_emoji_save_drain(ui)
 		return true
 	}
-	return emoji_io_click(t, ui, "EmojiSave")
+	if !emoji_io_click(t, ui, "EmojiSave") {return false}
+	test_emoji_save_drain(ui)
+	return true
 }
