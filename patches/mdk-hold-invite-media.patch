@@ -1,0 +1,91 @@
+diff --git a/crates/storage-sqlite/src/app/avatar_cache/acquisition.rs b/crates/storage-sqlite/src/app/avatar_cache/acquisition.rs
+--- a/crates/storage-sqlite/src/app/avatar_cache/acquisition.rs
++++ b/crates/storage-sqlite/src/app/avatar_cache/acquisition.rs
+@@ -3,6 +3,22 @@
+ use crate::SqliteAppStorage;
+ use crate::base::connection::{CachedSql, canonical_group_id_hex};
+ use crate::{ChatPresentationRead, ChatPresentationVersion, SelectedAvatar};
++
++// Both chat and identity owner keys carry the chat row epoch. Look up that
++// indexed epoch instead of scanning or re-queuing work when standing changes.
++macro_rules! avatar_invite_allowed {
++    () => {
++        " AND NOT EXISTS (
++            SELECT 1 FROM chat_list_rows r LEFT JOIN account_groups g USING(group_id_hex)
++            WHERE r.presentation_row_epoch = unhex(CASE
++                WHEN a.owner_key GLOB 'chat:*' THEN substr(a.owner_key, 6)
++                WHEN a.owner_key GLOB 'identity:chat:*' THEN substr(a.owner_key, 15, 32)
++            END)
++              AND (COALESCE(g.pending_confirmation, r.pending_confirmation) != 0
++                OR COALESCE(g.self_membership, r.self_membership) IN ('left', 'removed', 'device_removed'))
++        )"
++    };
++}
+ 
+ macro_rules! encrypted_avatar_only {
+     () => {
+@@ -176,15 +192,21 @@
+         &self,
+         include_public: bool,
+     ) -> StorageResult<(Option<u64>, bool)> {
++        macro_rules! schedule_sql {
++            ($($filter:expr)?) => {
++                concat!(
++                    "SELECT (SELECT MIN(due) FROM avatar_acquisition q JOIN avatar_assets a USING(token)
++                     WHERE q.due IS NOT NULL",
++                    avatar_invite_allowed!(),
++                    $($filter,)?
++                    "), EXISTS(SELECT 1 FROM avatar_acquisition_bootstrap)"
++                )
++            };
++        }
+         let sql = if include_public {
+-            "SELECT (SELECT MIN(due) FROM avatar_acquisition WHERE due IS NOT NULL),
+-                    EXISTS(SELECT 1 FROM avatar_acquisition_bootstrap)"
++            schedule_sql!()
+         } else {
+-            concat!(
+-                "SELECT (SELECT MIN(due) FROM avatar_acquisition q WHERE due IS NOT NULL",
+-                encrypted_avatar_only!(),
+-                "), EXISTS(SELECT 1 FROM avatar_acquisition_bootstrap)"
+-            )
++            schedule_sql!(encrypted_avatar_only!())
+         };
+         let (due, bootstrap): (Option<i64>, bool) = self
+             .lock()?
+@@ -248,14 +270,21 @@
+         include_public: bool,
+     ) -> StorageResult<Option<AvatarAcquisition>> {
+         let now = u64_to_i64(now)?;
++        macro_rules! due_sql {
++            ($($filter:expr)?) => {
++                concat!(
++                    "SELECT EXISTS(SELECT 1 FROM avatar_acquisition q JOIN avatar_assets a USING(token)
++                     WHERE q.due <= ?1",
++                    avatar_invite_allowed!(),
++                    $($filter,)?
++                    ")"
++                )
++            };
++        }
+         let due_sql = if include_public {
+-            "SELECT EXISTS(SELECT 1 FROM avatar_acquisition WHERE due <= ?1)"
++            due_sql!()
+         } else {
+-            concat!(
+-                "SELECT EXISTS(SELECT 1 FROM avatar_acquisition q WHERE due <= ?1",
+-                encrypted_avatar_only!(),
+-                ")"
+-            )
++            due_sql!(encrypted_avatar_only!())
+         };
+         let due: bool = self
+             .lock()?
+@@ -271,6 +300,7 @@
+                      FROM avatar_acquisition q JOIN avatar_assets a USING(token)
+                      CROSS JOIN chat_presentation_meta m
+                      WHERE q.due <= ?1 AND m.id = 1",
++                    avatar_invite_allowed!(),
+                     $($filter,)?
+                     " ORDER BY q.priority DESC, q.due, q.token LIMIT 1"
+                 )
