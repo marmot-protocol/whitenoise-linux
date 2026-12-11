@@ -213,3 +213,78 @@ diff --git a/crates/marmot-app/src/client/mod.rs b/crates/marmot-app/src/client/
      }
  
      fn ensure_group(&self, group_id: &GroupId) -> Result<(), AppError> {
+diff --git a/crates/storage-sqlite/src/app/attachment_acquisition.rs b/crates/storage-sqlite/src/app/attachment_acquisition.rs
+--- a/crates/storage-sqlite/src/app/attachment_acquisition.rs
++++ b/crates/storage-sqlite/src/app/attachment_acquisition.rs
+@@ -171,7 +171,7 @@
+  AND h.attachment_index=q.attachment_index AND h.source_message_id_hex=q.source_message_id_hex
+  AND h.source_epoch=q.source_epoch AND h.slot_json=q.slot_json AND h.visible=1)";
+ const ACCEPTED: &str = "EXISTS(SELECT 1 FROM account_groups g
+- WHERE g.group_id_hex=q.group_id_hex AND g.pending_confirmation=0)";
++ WHERE g.group_id_hex=q.group_id_hex AND g.pending_confirmation=0 AND g.self_membership='member')";
+ 
+ /// Called after whole-group rebuild (never during its DELETE/INSERT interval).
+ pub(crate) fn reconcile_attachment_acquisition_tx(
+@@ -348,7 +348,8 @@
+                  FROM attachment_history h JOIN app_events a USING(group_id_hex,message_id_hex)
+                  JOIN account_groups g USING(group_id_hex)
+                  WHERE h.group_id_hex=?1 AND h.message_id_hex=?2 AND h.attachment_index=?3
+-                   AND h.visible=1 AND h.source_epoch IS NOT NULL AND g.pending_confirmation=0
++                   AND h.visible=1 AND h.source_epoch IS NOT NULL
++                   AND g.pending_confirmation=0 AND g.self_membership='member'
+                    AND (a.retention_expires_at IS NULL OR a.retention_expires_at>?4)",
+                 params![group, message, index, now],
+                 |r| Ok((
+diff --git a/crates/storage-sqlite/src/app/attachment_acquisition/controls.rs b/crates/storage-sqlite/src/app/attachment_acquisition/controls.rs
+--- a/crates/storage-sqlite/src/app/attachment_acquisition/controls.rs
++++ b/crates/storage-sqlite/src/app/attachment_acquisition/controls.rs
+@@ -653,7 +653,7 @@
+         };
+         let sql = format!(
+             "SELECT token FROM attachment_acquisition AS q INDEXED BY {index}
+-            WHERE due IS NOT NULL AND due<=?1 AND cancelled=0{explicit_filter} AND {}
++            WHERE due IS NOT NULL AND due<=?1 AND cancelled=0{explicit_filter} AND {ACCEPTED} AND {}
+             ORDER BY explicit_request DESC,priority_at DESC,due,token LIMIT ?2",
+             super::outgoing::STAGED_UPLOAD_MATCH
+         );
+@@ -997,7 +997,8 @@
+         self.lock()?.query_row("SELECT h.source_epoch,h.sender,h.timeline_at,h.received_at,h.slot_json FROM attachment_history h
+             JOIN app_events a USING(group_id_hex,message_id_hex) JOIN account_groups g USING(group_id_hex)
+             WHERE h.group_id_hex=?1 AND h.message_id_hex=?2 AND h.source_message_id_hex=?3 AND h.attachment_index=?4
+-            AND h.visible=1 AND g.pending_confirmation=0 AND length(CAST(h.slot_json AS BLOB))<=16384
++            AND h.visible=1 AND g.pending_confirmation=0 AND g.self_membership='member'
++            AND length(CAST(h.slot_json AS BLOB))<=16384
+             AND (a.retention_expires_at IS NULL OR a.retention_expires_at>?5)",params![group.as_ref(),message,source,index,u64_to_i64(now)?],|r| {
+                 let slot:String=r.get(4)?;
+                 Ok(crate::AttachmentHistoryEntry { reaction_artwork: false, emoji_tags: Vec::new(),message_id_hex:message.into(),source_message_id_hex:source.into(),attachment_index:index as usize,
+diff --git a/crates/storage-sqlite/src/app/attachment_acquisition/work_schedule.rs b/crates/storage-sqlite/src/app/attachment_acquisition/work_schedule.rs
+--- a/crates/storage-sqlite/src/app/attachment_acquisition/work_schedule.rs
++++ b/crates/storage-sqlite/src/app/attachment_acquisition/work_schedule.rs
+@@ -36,7 +36,7 @@
+         };
+         let candidates = format!(
+             "SELECT MIN(due) FROM attachment_acquisition AS q
+-             WHERE due IS NOT NULL AND cancelled=0{explicit_filter} AND {}",
++             WHERE due IS NOT NULL AND cancelled=0{explicit_filter} AND {ACCEPTED} AND {}",
+             super::outgoing::STAGED_UPLOAD_MATCH
+         );
+         let conn = self.lock()?;
+diff --git a/crates/storage-sqlite/src/app/attachment_acquisition/tests.rs b/crates/storage-sqlite/src/app/attachment_acquisition/tests.rs
+--- a/crates/storage-sqlite/src/app/attachment_acquisition/tests.rs
++++ b/crates/storage-sqlite/src/app/attachment_acquisition/tests.rs
+@@ -315,7 +315,14 @@
+             .unwrap(),
+         AttachmentDemand::Unavailable
+     );
+-    sql(&store, "UPDATE account_groups SET pending_confirmation=0");
++    sql(&store, "UPDATE account_groups SET pending_confirmation=0, self_membership='left'");
++    assert_eq!(
++        app.request_attachment_acquisition(GROUP, &selected("one"), digest(), 11)
++            .unwrap(),
++        AttachmentDemand::Unavailable
++    );
++    assert!(app.attachment_transfer_candidates(11, 64, true).unwrap().is_empty());
++    sql(&store, "UPDATE account_groups SET self_membership='member'");
+     let r = request(&app, "one");
+     let job = app
+         .claim_attachment_acquisition(&r, 11, 100)
