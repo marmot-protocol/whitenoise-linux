@@ -190,6 +190,7 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				if single_pane() {
 					if page == .Chats {
 						if !phone_detail(ui) {
+							inbox_cursor_clear(ui)
 							for name in tab_scroll_ids(.Chats) {
 								if name == "" {continue}
 								if data := nendo.scroll(nendo.id(name));
@@ -1340,6 +1341,7 @@ account_workspace_clear :: proc(ui: ^Ui_State) {
 	undo_clear(ui)
 	chats_replace(&ui.chats, {}); chats_replace(&ui.archived, {})
 	clear(&ui.rail_rows)
+	inbox_cursor_clear(ui)
 	chat_members_free(&ui.chat_members)
 	chat_members_free(&ui.archive_members)
 	ui.chat_folder_reads, ui.archive_folder_reads = {}, {}

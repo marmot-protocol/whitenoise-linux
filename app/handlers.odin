@@ -445,7 +445,7 @@ retry_pending :: proc(ui: ^Ui_State, client: ^marmot.Client, p: ^Pending_Send) {
 	spawn_send(ui, client, p)
 }
 
-handle_chat :: proc(ui: ^Ui_State, client: ^marmot.Client) {
+handle_chat :: proc(ui: ^Ui_State, client: ^marmot.Client, overview_captured := false) {
 	if slash_open(ui) &&
 	   mouse_pressed() &&
 	   !nendo.pointer_over(nendo.id("SlashMenu")) &&
@@ -682,6 +682,8 @@ handle_chat :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			return
 		}
 	}
+
+	if !overview_captured && inbox_overview_keys(ui, client) {return}
 
 	if ui.selected < 0 {
 		return
@@ -2096,6 +2098,7 @@ drop_draft :: proc(ui: ^Ui_State) {
 // Select a chat, load its timeline, and clear the unread badge by
 // marking the newest message read.
 select_chat :: proc(ui: ^Ui_State, client: ^marmot.Client, requested_index: int) {
+	inbox_cursor_clear(ui)
 	ui.archive_return_to_folder = false
 	close_msg_menu(ui)
 	switching := ui.selected != requested_index

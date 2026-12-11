@@ -119,6 +119,8 @@ State :: struct {
 	// per-frame input
 	pressed:         [KeyboardKey]bool,
 	repeated:        [KeyboardKey]bool,
+	plain_pressed:   bit_set[KeyboardKey],
+	plain_repeated:  bit_set[KeyboardKey],
 	down:            [KeyboardKey]bool,
 	m_pressed:       [MouseButton]bool,
 	m_released:      [MouseButton]bool,
@@ -929,6 +931,7 @@ ClearFrameInput :: proc() {
 		state.pressed[key] = false
 		state.repeated[key] = false
 	}
+	state.plain_pressed, state.plain_repeated = {}, {}
 	for button in MouseButton {
 		state.m_pressed[button] = false
 		state.m_released[button] = false
@@ -993,6 +996,14 @@ WindowShouldClose :: proc(changed: ^bool = nil) -> bool {
 		case .QUIT:
 			state.quit = true
 		case .KEY_DOWN:
+			modifiers :=
+				sdl.KMOD_CTRL |
+				sdl.KMOD_SHIFT |
+				sdl.KMOD_GUI |
+				sdl.KMOD_ALT |
+				sdl.KMOD_MODE |
+				sdl.KMOD_LEVEL5
+			plain := event.key.mod & modifiers == {}
 			for key in KeyboardKey {
 				if SCANCODES[key] != event.key.scancode {
 					continue
@@ -1000,8 +1011,10 @@ WindowShouldClose :: proc(changed: ^bool = nil) -> bool {
 				state.down[key] = true
 				if event.key.repeat {
 					state.repeated[key] = true
+					if plain {state.plain_repeated += {key}}
 				} else {
 					state.pressed[key] = true
+					if plain {state.plain_pressed += {key}}
 				}
 			}
 		case .KEY_UP:
@@ -1276,6 +1289,10 @@ IsKeyPressedRepeat :: proc(key: KeyboardKey) -> bool {
 	return state.repeated[key]
 }
 
+IsPlainKeyPressed :: proc(key: KeyboardKey, repeat := false) -> bool {
+	return key in state.plain_pressed || (repeat && key in state.plain_repeated)
+}
+
 IsKeyDown :: proc(key: KeyboardKey) -> bool {
 	return state.down[key]
 }
@@ -1309,6 +1326,17 @@ PushChar :: proc(r: rune) {
 PushKey :: proc(key: KeyboardKey, down: bool) {
 	state.pressed[key] = down
 	state.down[key] = down
+	if down &&
+	   !state.down[.LEFT_CONTROL] &&
+	   !state.down[.RIGHT_CONTROL] &&
+	   !state.down[.LEFT_SHIFT] &&
+	   !state.down[.RIGHT_SHIFT] &&
+	   !state.down[.LEFT_SUPER] &&
+	   !state.down[.RIGHT_SUPER] {
+		state.plain_pressed += {key}
+	} else {
+		state.plain_pressed -= {key}
+	}
 }
 
 PushMouseButton :: proc(button: MouseButton, down: bool) {
