@@ -576,7 +576,7 @@ phone_back_action :: proc(ui: ^Ui_State) {
 		ui.chat_head_menu = false
 		ui.selected = -1
 	case .Contacts:
-		if ui.focus == .Nick {save_nickname(ui)}
+		contact_nickname_close(ui)
 		reset_profile_view(ui)
 		ui.selected_contact = -1
 	case .Settings:
@@ -1058,7 +1058,8 @@ toast_layer :: proc(ui: ^Ui_State) {
 		for entry in ui.undo_actions {undo_action_card(entry)}
 		if link_level > 0 {
 			card := toast_card(false)
-			card.color, card.border = impact_fill(card.color, ACCENT, link_level), impact_rule(ACCENT, link_level)
+			card.color, card.border =
+				impact_fill(card.color, ACCENT, link_level), impact_rule(ACCENT, link_level)
 			if nendo.box(nendo.id("DeviceLinkedToast"))(card) {
 				nendo.text(tr("Device linked"), {font = FONT_TITLE, size = 12, color = TEXT})
 			}

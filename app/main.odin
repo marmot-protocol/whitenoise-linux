@@ -195,7 +195,12 @@ handle_shell_foreground :: proc(ui: ^Ui_State, client: ^marmot.Client, captured:
 	if undo_id.id != 0 {
 		if pressed == undo_id.id {
 			if undo_id == archive {
-				if start_archive_job(ui, client, ui.toast_archive.group, .Undo_Archive) {ui.toast_until = 0}
+				if start_archive_job(
+					ui,
+					client,
+					ui.toast_archive.group,
+					.Undo_Archive,
+				) {ui.toast_until = 0}
 			} else {
 				undo_cancel(ui, undo_id)
 			}
@@ -1045,15 +1050,7 @@ app_main :: proc() {
 		   os.get_env("WN_TEST_GROUP", context.allocator) != "" {
 			created: ^marmot.Group_Creation_Result
 			account := strings.clone_to_cstring(ui.account_ref, context.temp_allocator)
-			if marmot.create_group(
-				   client,
-				   account,
-				   NOTES_TITLE,
-				   nil,
-				   0,
-				   "test group",
-				   &created,
-			   ) !=
+			if marmot.create_group(client, account, NOTES_TITLE, nil, 0, "test group", &created) !=
 			   .OK {
 				set_status(
 					&ui,
@@ -1375,6 +1372,7 @@ app_main :: proc() {
 			tray_tick(&ui) // unread total in the tray tooltip
 
 			contact_edit_tick(&ui)
+			contact_nickname_check(&ui)
 			photo_check_target(&ui)
 			photo_crop_drain(&ui, client, false)
 
@@ -1441,6 +1439,7 @@ app_main :: proc() {
 			pointer_px := pointer // window pixels, rescaled if a handler changes the zoom
 			pointer = archive_pointer_position(&ui, pointer)
 			nendo.set_pointer(pointer, (rl.IsMouseButtonDown(.LEFT)) ? .Down : .Up)
+			contact_nickname_sample_click(&ui)
 			// Before anything takes the typed text.
 			input_frame := rl.HadUserInput() || forced_press || forced_release
 			timeline_captured := false
@@ -2064,7 +2063,12 @@ app_main :: proc() {
 					} else if stt_hover.action == .Cancel {
 						stt_stop(&ui)
 					} else {
-						stt_start(&ui, stt_hover.message, stt_hover.attachment, source_group = stt_hover.group)
+						stt_start(
+							&ui,
+							stt_hover.message,
+							stt_hover.attachment,
+							source_group = stt_hover.group,
+						)
 					}
 				}
 				handle_video()
@@ -2116,10 +2120,7 @@ app_main :: proc() {
 				nendo.set_dimensions(
 					{f32(rl.GetScreenWidth()) / UI_ZOOM, f32(rl.GetScreenHeight()) / UI_ZOOM},
 				)
-				nendo.set_pointer(
-					pointer_px / UI_ZOOM,
-					rl.IsMouseButtonDown(.LEFT) ? .Down : .Up,
-				)
+				nendo.set_pointer(pointer_px / UI_ZOOM, rl.IsMouseButtonDown(.LEFT) ? .Down : .Up)
 				reset_build_hovers()
 				render_commands = layout_frame(&ui, &pin, 0)
 				if layout_overflow {regrow_layout(&memory, &pin); continue}

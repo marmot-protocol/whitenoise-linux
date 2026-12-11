@@ -39,7 +39,33 @@ set_pointer :: proc(position: Vector2, button: Pointer_Button) {
 		return
 	}
 	ctx.pointer_info.position = position
-	ctx.pointer_over_ids.length = 0
+	pointer_hits_at(ctx, position)
+
+	if button == .Down {
+		if ctx.pointer_info.state == .Pressed_This_Frame {
+			ctx.pointer_info.state = .Pressed
+		} else if ctx.pointer_info.state != .Pressed {
+			ctx.pointer_info.state = .Pressed_This_Frame
+		}
+	} else {
+		if ctx.pointer_info.state == .Released_This_Frame {
+			ctx.pointer_info.state = .Released
+		} else if ctx.pointer_info.state != .Released {
+			ctx.pointer_info.state = .Released_This_Frame
+		}
+	}
+}
+
+// Query an event position without changing the frame's pointer or hover.
+pointer_target_at :: proc(position: Vector2, targets: []Id) -> Id {
+	ctx := active_context
+	if ctx.warnings.max_elements_exceeded || len(targets) == 0 {return {}}
+	return pointer_hits_at(ctx, position, targets)
+}
+
+@(private = "file")
+pointer_hits_at :: proc(ctx: ^Context, position: Vector2, targets: []Id = nil) -> Id {
+	if targets == nil {ctx.pointer_over_ids.length = 0}
 	dfs_buffer := ctx.layout_element_children_buffer
 	for root_index := ctx.layout_element_tree_roots.length - 1; root_index >= 0; root_index -= 1 {
 		dfs_buffer.length = 0
@@ -104,8 +130,12 @@ set_pointer :: proc(position: Vector2, button: Pointer_Button) {
 				if (point_is_inside_rect(position, element_box)) &&
 				   (clip_element_id == 0 ||
 						   (point_is_inside_rect(position, clip_item.bounding_box))) {
-					if !skip_tree {
+					if targets == nil {
 						array_add(&ctx.pointer_over_ids, map_item.element_id)
+					} else {
+						for target in targets {
+							if map_item.element_id.id == target.id {return target}
+						}
 					}
 					found = true
 				}
@@ -134,20 +164,7 @@ set_pointer :: proc(position: Vector2, button: Pointer_Button) {
 			break
 		}
 	}
-
-	if button == .Down {
-		if ctx.pointer_info.state == .Pressed_This_Frame {
-			ctx.pointer_info.state = .Pressed
-		} else if ctx.pointer_info.state != .Pressed {
-			ctx.pointer_info.state = .Pressed_This_Frame
-		}
-	} else {
-		if ctx.pointer_info.state == .Released_This_Frame {
-			ctx.pointer_info.state = .Released
-		} else if ctx.pointer_info.state != .Released {
-			ctx.pointer_info.state = .Released_This_Frame
-		}
-	}
+	return {}
 }
 
 pointer :: proc() -> Pointer {

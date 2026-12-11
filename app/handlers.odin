@@ -183,7 +183,10 @@ handle_login :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		return
 	}
 	if ui.picking_backup {return}
-	if auth_job == nil && ui.backup_job == nil && ui.login_method == .Menu && clicked("LoginBackup") {
+	if auth_job == nil &&
+	   ui.backup_job == nil &&
+	   ui.login_method == .Menu &&
+	   clicked("LoginBackup") {
 		ui.picking_backup = true
 		rl.OpenFileDialog(false)
 		return
@@ -340,6 +343,7 @@ handle_login :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 // the subscriptions phase.
 // The input buffer that currently receives typed characters.
 active_buf :: proc(ui: ^Ui_State) -> ^[dynamic]u8 {
+	if ui.focus == .ContactNick {return &ui.contact_nick_input}
 	if ui.focus == .ContactNote {return &ui.contact_edit.note}
 	if ui.focus == .Device_Name {return &ui.devices.name}
 	if ui.focus == .Device_Own_Name {return &ui.devices.own_name}
@@ -562,8 +566,7 @@ handle_chat :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		}
 		for &p, i in ui.pending {
 			if ui.selected < 0 || ui.selected >= len(ui.chats) {break}
-			if !pending_in_timeline(ui, p) ||
-			   !thread_contains(ui, p.thread, p.group_id) {continue}
+			if !pending_in_timeline(ui, p) || !thread_contains(ui, p.thread, p.group_id) {continue}
 			if nendo.pointer_over(nendo.id("MessageMore", 0xF00000 + u32(i) * 8)) {
 				excerpt_toggle(&p.excerpt, 0xF00000 + u32(i) * 8)
 				return
@@ -1009,7 +1012,14 @@ handle_chat :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				for v in ui.hist_versions {delete(v.at); delete(v.text); blocks_free(v.blocks)}
 				clear(&ui.hist_versions)
 				ui.hist_original = false
-				ui.hist_ticket = spawn_op(ui, client, .History, msg.id, "", source_group = msg.group)
+				ui.hist_ticket = spawn_op(
+					ui,
+					client,
+					.History,
+					msg.id,
+					"",
+					source_group = msg.group,
+				)
 				return
 			}
 			// Wave button on a member_added row: greet the new member
@@ -1040,7 +1050,14 @@ handle_chat :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				seed := message_seed(msg.id, msg.group)
 				for chip in msg.reactions {
 					if nendo.pointer_over(reaction_chip_id(seed, chip.emoji)) {
-						message_op(ui, client, chip.mine ? .Unreact : .React, msg.id, chip.emoji, msg.group)
+						message_op(
+							ui,
+							client,
+							chip.mine ? .Unreact : .React,
+							msg.id,
+							chip.emoji,
+							msg.group,
+						)
 						return
 					}
 				}
@@ -1295,7 +1312,10 @@ stage_bytes :: proc(ui: ^Ui_State, base: string, data: []u8) {
 			return
 		}
 	}
-	append(&ui.staged, Staged_File{name = strings.clone(base), media_type = media_type, data = data, tex = tex})
+	append(
+		&ui.staged,
+		Staged_File{name = strings.clone(base), media_type = media_type, data = data, tex = tex},
+	)
 }
 
 remove_staged :: proc(ui: ^Ui_State, index: int) {
@@ -1758,7 +1778,8 @@ handle_picker_keys :: proc(ui: ^Ui_State) -> bool {
 @(private)
 context_message :: proc(ui: ^Ui_State) -> ^Msg_Ui {
 	for &msg in ui.messages {
-		if msg.id == ui.ctx_message && msg.group == ui.ctx_group &&
+		if msg.id == ui.ctx_message &&
+		   msg.group == ui.ctx_group &&
 		   message_menu_allowed(ui, msg) {return &msg}
 	}
 	return nil
@@ -1870,7 +1891,8 @@ activate_ctx_item :: proc(
 		start_reply(ui, msg)
 		return true
 	}
-	if item == nendo.id("CtxThread") && (msg.id != thread_cur(ui) || msg.group != thread_source(ui)) {
+	if item == nendo.id("CtxThread") &&
+	   (msg.id != thread_cur(ui) || msg.group != thread_source(ui)) {
 		thread_push(ui, msg.id, msg.group)
 		return true
 	}

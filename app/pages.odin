@@ -42,7 +42,8 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 					   keys_reveal_frames > 0)) {
 		keys_forget(ui)
 	}
-	if ui.settings_profile_return && (ui.page != .Profile || (!ui.profile.editing && !ui.profile_edit_wait)) {
+	if ui.settings_profile_return &&
+	   (ui.page != .Profile || (!ui.profile.editing && !ui.profile_edit_wait)) {
 		ui.settings_profile_return = false
 	}
 	if ui.sticker_open {handle_sticker_panel(ui); return}
@@ -89,22 +90,7 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 
 	if ui.page == .Contacts && !ui.new_chat_open {
-		// Save before a touch leaves the nickname editor.
-		if ui.focus == .Nick &&
-		   mouse_released() &&
-		   !nendo.pointer_over(nendo.id("NickBox")) {save_nickname(ui)}
-		if field_mouse(ui, &ui.nick_input, "NickBox") {
-			ui.focus = .Nick
-		}
-		if ui.focus == .Nick {
-			edit_text(ui, &ui.nick_input)
-			if rl.IsKeyPressed(.ENTER) {
-				save_nickname(ui)
-			}
-			if rl.IsKeyPressed(.ESCAPE) {
-				ui.focus = .Compose
-			}
-		}
+		if handle_contact_nickname(ui) {return}
 		if handle_contact_edit(ui) {return}
 	}
 
@@ -194,6 +180,7 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 
 	for page in Page {
 		if nendo.pointer_over(nendo.id("Nav", u32(page))) {
+			if ui.page == .Contacts && page != .Contacts {contact_nickname_close(ui)}
 			if page == .Settings && ui.page != .Settings {
 				settings_enter(ui, client)
 				ui.settings_scroll_pending = false // restore the workspace's saved scroll
@@ -217,6 +204,7 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 					} else if page == .Contacts {
 						reset_profile_view(ui)
 						ui.selected_contact = -1
+						contact_nickname_check(ui)
 					}
 				} else if page == .Chats && rail_narrow(ui) {
 					toggle_rail(ui)
@@ -318,8 +306,7 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				ui.selected_contact = i
 				probe_key_package(ui, client, contact.id_hex)
 				load_contact_relays(ui, client, contact.id_hex)
-				// Seed the nickname editor with the stored value.
-				ed_set(ui, &ui.nick_input, ui.nicknames[contact.id_hex])
+				contact_nickname_close(ui)
 				ui.focus = .Compose
 				return
 			}
@@ -377,6 +364,7 @@ shown_contact :: proc(ui: ^Ui_State) -> (Contact_Ui, bool) {
 @(private)
 view_peer_profile :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	ui.peer_open = false
+	contact_nickname_close(ui)
 	if ui.peer_hex == ui.account_ref && len(ui.account_ref) > 0 {
 		ui.page = .Profile
 		load_profile(client, ui)
@@ -419,7 +407,6 @@ view_peer_profile :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 	probe_key_package(ui, client, ui.peer_hex)
 	load_contact_relays(ui, client, ui.peer_hex)
-	ed_set(ui, &ui.nick_input, ui.nicknames[ui.peer_hex])
 	ui.focus = .Compose
 }
 
@@ -446,22 +433,139 @@ remove_contact :: proc(ui: ^Ui_State, client: ^marmot.Client, hex: string) {
 	job.target = strings.clone(hex); account_job_start(job)
 }
 
+@(private)
+contact_nickname_close :: proc(ui: ^Ui_State) {
+	if ui.focus == .ContactNick {
+		ui.focus = .Compose
+		text_field_live = false
+		touch_field = {}
+	}
+	if ui.contact_nick_peer == "" {return}
+	if text_drag == &ui.contact_nick_input {text_drag = nil}
+	if ui.ed_target == &ui.contact_nick_input {editor_forget(ui)}
+	session_buffer_forget(&ui.contact_nick_input)
+	delete(ui.contact_nick_peer)
+	delete(ui.contact_nick_owner)
+	ui.contact_nick_owner = ""
+	ui.contact_nick_peer = ""
+	ui.contact_nick_press = {}
+	ui.contact_nick_hits = {}
+}
 
-// Persist the nickname editor for the selected contact: empty clears.
-save_nickname :: proc(ui: ^Ui_State) {
+@(private)
+contact_nickname_check :: proc(ui: ^Ui_State) {
+	if ui.contact_nick_peer == "" && ui.focus != .ContactNick {return}
 	contact, found := shown_contact(ui)
-	if !found {return}
-	id := contact.id_hex
-	nick := strings.trim_space(string(ui.nick_input[:]))
-	if nick == ui.nicknames[id] {ui.focus = .Compose; return}
+	if ui.page != .Contacts ||
+	   !found ||
+	   ui.contact_nick_owner != ui.account_ref ||
+	   ui.contact_nick_peer != contact.id_hex {
+		contact_nickname_close(ui)
+	}
+}
+
+// Sample against the visible layout before scrolling or reflow can move either button.
+@(private)
+contact_nickname_sample_click :: proc(ui: ^Ui_State) {
+	hits := &ui.contact_nick_hits
+	hits^ = {}
+	if ui.page != .Contacts || ui.contact_nick_peer == "" {return}
+	down := mouse_pressed()
+	up := rl.IsMouseButtonReleased(.LEFT) || forced_release
+	if !down && !up {
+		hits.over_press =
+			ui.contact_nick_press.action != 0 &&
+			nendo.pointer_over({id = ui.contact_nick_press.action})
+		return
+	}
+	press, release := rl.GetLeftClickPoints()
+	position := nendo.pointer().position
+	actions := [2]nendo.Id{nendo.id("NickSave"), nendo.id("NickCancel")}
+	if down {
+		if up && !forced_press && !forced_release && !test_pointer_on {
+			if _, stationary := rl.GetCoalescedLeftClick(); !stationary {return}
+		}
+		at := forced_press || test_pointer_on ? position : transmute(nendo.Vector2)press / UI_ZOOM
+		hits.down = nendo.pointer_target_at(at, actions[:]).id
+	}
+	if up {
+		at :=
+			forced_release || test_pointer_on ? position : transmute(nendo.Vector2)release / UI_ZOOM
+		hits.up = nendo.pointer_target_at(at, actions[:]).id
+	}
+}
+
+@(private = "file")
+handle_contact_nickname :: proc(ui: ^Ui_State) -> bool {
+	contact, found := shown_contact(ui)
+	if !found {return false}
+	draft := &ui.contact_nick_input
+	if ui.contact_nick_peer == "" &&
+	   nendo.pointer_over(nendo.id("NickBox")) &&
+	   ((rl.TouchActive() ? mouse_released() : mouse_pressed()) ||
+			   rl.IsMouseButtonPressed(.MIDDLE)) {
+		ui.contact_nick_owner = strings.clone(ui.account_ref)
+		ui.contact_nick_peer = strings.clone(contact.id_hex)
+		ed_set(ui, draft, ui.nicknames[contact.id_hex])
+	}
+	if ui.contact_nick_peer != contact.id_hex || ui.contact_nick_owner != ui.account_ref {
+		return false
+	}
+	hits := ui.contact_nick_hits
+	ui.contact_nick_hits = {}
+	pressed := &ui.contact_nick_press
+	left_pressed := mouse_pressed()
+	released := rl.IsMouseButtonReleased(.LEFT) || forced_release
+	if left_pressed {pressed^ = {hits.down, anim_frame}}
+	if anim_frame - pressed.frame > 1 || drag_moved {pressed^ = {}}
+	activated: u32
+	if released {
+		if pressed.action != 0 && hits.up == pressed.action && mouse_released() {
+			activated = hits.up
+		}
+		pressed^ = {}
+	} else if pressed.action != 0 {
+		if left_pressed || hits.over_press {
+			pressed.frame = anim_frame
+		} else {
+			pressed^ = {}
+		}
+	}
+	if hits.down == 0 && activated == 0 && field_mouse(ui, draft, "NickBox", 12) {
+		ui.focus = .ContactNick
+		kb_focus = ""
+	} else if ui.focus == .ContactNick &&
+	   left_pressed &&
+	   (hits.down != 0 || !nendo.pointer_over(nendo.id("NickBox"))) {
+		ui.focus = .Compose
+		touch_field = {}
+		text_field_live = false
+	}
+	if (activated != 0 && activated == nendo.id("NickCancel").id) ||
+	   ((ui.focus == .ContactNick || (ui.focus == .Compose && kb_focus == "")) &&
+			   rl.IsKeyPressed(.ESCAPE)) {
+		contact_nickname_close(ui)
+		return true
+	}
+	if ui.focus == .ContactNick {edit_text(ui, draft)}
+	if activated != 0 || (ui.focus == .ContactNick && rl.IsKeyPressed(.ENTER)) {
+		save_nickname(ui)
+		contact_nickname_close(ui)
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+save_nickname :: proc(ui: ^Ui_State) {
+	id := ui.contact_nick_peer
+	nick := strings.trim_space(string(ui.contact_nick_input[:]))
+	if nick == ui.nicknames[id] {return}
 	old_key, old_value := delete_key(&ui.nicknames, id)
 	delete(old_key); delete(old_value)
-	if len(nick) > 0 {
-		ui.nicknames[strings.clone(id)] = strings.clone(nick)
-	}
+	if nick != "" {ui.nicknames[strings.clone(id)] = strings.clone(nick)}
 	wrap_flush = true
 	save_settings(ui)
-	ui.focus = .Compose
 }
 
 // The runtime applies the timer only if it founds a direct conversation.
@@ -1205,6 +1309,7 @@ finish_account_switch :: proc(ui: ^Ui_State, account_id: string, list: ^Chat_Lis
 
 @(private = "file")
 account_workspace_clear :: proc(ui: ^Ui_State) {
+	contact_nickname_close(ui)
 	contact_edit_close(ui)
 	contact_store_select("")
 	event_data_close(&ui.event_data)
@@ -1781,8 +1886,7 @@ boot_marmot :: proc(home: string, ui: ^Ui_State) -> ^marmot.Client {
 			}
 			hex := string(row.account_id_hex)
 			last := hex == ui.prefs.last_account
-			local :=
-				(row.local_signing && !row.external_signing) || local_signer_find(hex) != nil
+			local := (row.local_signing && !row.external_signing) || local_signer_find(hex) != nil
 			if last && !local {
 				if item := nip46_find(hex); item != nil {
 					item.switch_requested = true
@@ -1980,9 +2084,7 @@ row_to_ui :: proc(
 		native_muted        = row.muted,
 		has_muted_until     = row.has_muted_until_ms,
 		muted_until         = row.muted_until_ms,
-		last_id             = strings.clone(
-			last != nil ? string(last.message_id_hex) : "",
-		),
+		last_id             = strings.clone(last != nil ? string(last.message_id_hex) : ""),
 		last_kind           = last != nil ? last.kind : 0,
 		last_mine           = mine,
 		last_blocked        = blocked,
@@ -2109,13 +2211,18 @@ chat_list_apply :: proc(ui: ^Ui_State, job: ^Chat_List_Work) {
 		group := string(row.row.group_id_hex)
 		if row.row.archived || notes_destination(ui, group) != group {continue}
 		if ui.notes_incomplete &&
-		   (notes_have_group(ui, group) || job.notes_known[group] || string(row.row.group_name) == NOTES_TITLE) {continue}
+		   (notes_have_group(ui, group) ||
+				   job.notes_known[group] ||
+				   string(row.row.group_name) == NOTES_TITLE) {continue}
 		chat := chat_work_row_to_ui(job, &rows.rows[i], previous)
 		if selected_group != "" && chat.group_id == selected_group {selected_index = len(fresh)}
 		append(&fresh, chat)
 	}
 	// A read can see an archive before the account worker delivers its result.
-	if !reselect && selected_group != "" && selected_index < 0 && !search_only {park_conversation(ui)}
+	if !reselect &&
+	   selected_group != "" &&
+	   selected_index < 0 &&
+	   !search_only {park_conversation(ui)}
 	if index := ui.row_menu;
 	   index >= 0 &&
 	   (index >= len(ui.chats) ||

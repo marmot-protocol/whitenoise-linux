@@ -125,7 +125,10 @@ contacts_pane :: proc(ui: ^Ui_State) {
 				gap = 10,
 			},
 			) {
-				nendo.text(tr("Loading your contacts"), {font = FONT_TITLE, size = 24, color = TEXT_DIM})
+				nendo.text(
+					tr("Loading your contacts"),
+					{font = FONT_TITLE, size = 24, color = TEXT_DIM},
+				)
 				busy_bar("ContactsPaneBusy")
 			}
 		} else if note == .Pick {
@@ -257,6 +260,8 @@ contacts_pane :: proc(ui: ^Ui_State) {
 			}
 		}
 		// Give the editor its own row so it cannot squeeze the name or action.
+		nick_editing := ui.contact_nick_peer == contact.id_hex
+		nick_focused := nick_editing && ui.focus == .ContactNick
 		if nendo.box(nendo.id("NickBox"))(
 		{
 			width = nendo.grow(),
@@ -265,18 +270,43 @@ contacts_pane :: proc(ui: ^Ui_State) {
 			align = {y = .Center},
 			color = ROW_BG,
 			radius = rr(8),
-			border = {color = ui.focus == .Nick ? ACCENT : FIELD_BORDER, width = bw()},
+			border = {color = nick_focused ? ACCENT : FIELD_BORDER, width = bw()},
 		},
 		) {
-			field_text(
-				ui,
-				"NickBox",
-				&ui.nick_input,
-				tr("Nickname"),
-				ui.focus == .Nick,
-				12,
-				TEXT_LO,
-			)
+			if hovered() {
+				cursor_raise(.Text)
+				tooltip(tr("Press Enter to save the nickname."), .Above)
+			}
+			if nick_editing {
+				field_text(
+					ui,
+					"NickBox",
+					&ui.contact_nick_input,
+					tr("Nickname"),
+					nick_focused,
+					12,
+					TEXT_LO,
+				)
+			} else if nendo.box(nendo.id("NickBox", 1))(
+			{width = nendo.grow(), clip = {x = true}},
+			) {
+				nick := ui.nicknames[contact.id_hex]
+				nendo.text(
+					nick != "" ? nick : tr("Nickname"),
+					{
+						font = FONT_BODY,
+						size = 12,
+						color = nick != "" ? TEXT : TEXT_LO,
+						wrap = .None,
+					},
+				)
+			}
+		}
+		if nick_editing {
+			if nendo.box(nendo.id("NickActions"))({gap = 8, align = {y = .Center}}) {
+				folder_action("NickSave", tr("Save"), true)
+				micro_button("NickCancel", tr("Cancel"))
+			}
 		}
 
 		contact_private_panel(ui, contact)
@@ -456,7 +486,10 @@ contact_relays_card :: proc(own_loading: bool, font: u16) {
 			return
 		}
 		if own_loading {
-			nendo.text(tr("Loading your relay lists..."), {font = FONT_BODY, size = 11, color = TEXT_LO})
+			nendo.text(
+				tr("Loading your relay lists..."),
+				{font = FONT_BODY, size = 11, color = TEXT_LO},
+			)
 			busy_bar("ContactRelayProgress")
 			return
 		}
