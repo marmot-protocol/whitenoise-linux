@@ -145,6 +145,7 @@ session_stop_worker :: proc(t: ^thread.Thread) {
 @(private)
 session_stop :: proc(ui: ^Ui_State, client: ^marmot.Client, live: ^Live) {
 	// Detach the preview on the frame thread before joining pixel-only jobs.
+	contact_nickname_close(ui)
 	contact_edit_close(ui)
 	contact_store_stop()
 	photo_cancel(ui)
@@ -209,6 +210,7 @@ lock_scrub_ui :: proc(ui: ^Ui_State) {
 	notes_clear(ui)
 	notes_probes_free(&ui.notes_probes)
 	if ui.photo.pending {rl.DiscardFileDialogResult()}
+	contact_nickname_close(ui)
 	contact_edit_close(ui)
 	photo_cancel(ui)
 	login_pair_clear(ui)
