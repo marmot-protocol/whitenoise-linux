@@ -1039,9 +1039,16 @@ devices_chat_activation :: proc(t: ^testing.T) {
 	if !testing.expect_value(t, restore_test_deployment(&deployment), .OK) {return}
 	defer marmot.deployment_free(deployment)
 	client: ^marmot.Client
-	if !testing.expect_value(t, marmot.client_new(
-		strings.clone_to_cstring(dir, context.temp_allocator), nil, 0, deployment, &client,
-	), .OK) {return}
+	store := vault_secret_store()
+	client_status := marmot.client_new_with_secret_store(
+		strings.clone_to_cstring(dir, context.temp_allocator),
+		nil,
+		0,
+		&store,
+		deployment,
+		&client,
+	)
+	if !testing.expect_value(t, client_status, .OK) {return}
 	defer marmot.client_free(client)
 	defer {
 		for worker in send_threads {thread.join(worker); thread.destroy(worker)}
@@ -1299,9 +1306,12 @@ devices_chat_sync :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(text, "off-route"))
 	testing.expect_value(t, strings.count(text, "Messages above were"), 1)
 	testing.expect(t, strings.contains(text, "Messages above were imported from Old name"))
-	marker := nendo.id("HistoryImportDivider", nendo.id("live").id)
+	marker := nendo.id("HistoryImportDivider", nendo.id("test-group:live").id)
 	testing.expect(t, nendo.element(marker).found)
-	baseline := nendo.element(nendo.id("MsgRow", 3)).rect.y
+	live_row := nendo.id("MsgRow", 3)
+	row := nendo.element(live_row)
+	if !testing.expect(t, row.found) {return}
+	baseline := row.rect.y
 	roster := marmot.Linked_Device {
 		slot_id_hex = "source",
 		label       = "Renamed device",
@@ -1314,7 +1324,8 @@ devices_chat_sync :: proc(t: ^testing.T) {
 	profile.view.roster_labels = device_roster_labels(&listed)
 	text = device_test_frame(&ui)
 	testing.expect(t, strings.contains(text, "Messages above were imported from Renamed device"))
-	testing.expect_value(t, nendo.element(nendo.id("MsgRow", 3)).rect.y, baseline)
+	row = nendo.element(live_row)
+	if testing.expect(t, row.found) {testing.expect_value(t, row.rect.y, baseline)}
 	clear(&profile.view.roster_labels)
 	text = device_test_frame(&ui)
 	testing.expect(t, strings.contains(text, "Messages above were imported from another device"))
