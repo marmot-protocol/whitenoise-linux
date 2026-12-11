@@ -72,6 +72,7 @@ oota_player :: proc(t: ^testing.T) {
 		selected = 0,
 	}
 	ui.prefs.event_client = DEFAULT_EVENT_CLIENT
+	ui.prefs.link_previews = true
 	g_ui, g_prefs, gh_cards_on = &ui, &ui.prefs, true
 	defer {g_ui, g_prefs, gh_cards_on = nil, nil, false}
 

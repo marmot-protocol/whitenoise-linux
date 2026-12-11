@@ -1849,7 +1849,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 			}
 			replaced := giphy || translated
 			if !replaced && !msg.deleted && len(msg.secrets) == 0 {
-				if hex := bare_mention_hex(msg.body); len(hex) > 0 {
+				if hex := bare_mention_hex(msg.body); link_cards_enabled() && len(hex) > 0 {
 					profile_card(index * 4096, hex, att_w(360), .Message)
 					replaced = true
 				} else {

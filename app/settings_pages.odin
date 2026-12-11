@@ -2222,10 +2222,10 @@ settings_flip :: proc(ui: ^Ui_State, client: ^marmot.Client, id: string) {
 			ui.settings_dirty = true
 		}
 	case "TgLinkPreviews":
-		flip(ui, &ui.prefs.disable_link_previews)
+		flip(ui, &ui.prefs.link_previews)
 		// Reaction emoji skipped while previews were off may link a
 		// public image; let the next timeline load fetch them.
-		if !ui.prefs.disable_link_previews {
+		if ui.prefs.link_previews {
 			for code in remote_emoji_missed {delete(code)}
 			clear(&remote_emoji_missed)
 		}

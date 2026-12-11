@@ -95,7 +95,7 @@ Prefs :: struct {
 	// Advanced (telemetry/audit toggles live in marmot's shared
 	// sqlite, not here)
 	trusted_sites:         [dynamic]string,
-	disable_link_previews: bool, // zero keeps automatic previews on for older settings
+	link_previews:         bool, // opt in; the old default-on setting did not record consent
 	gif_consent:           bool, // accepted that GIF searches go to GifSnap
 	map_consent:           bool, // accepted that shared-location maps load from OpenStreetMap
 	map_browser:           Map_Browser, // where "Open in" sends a shared location (geo.odin)

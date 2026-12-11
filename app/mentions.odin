@@ -55,6 +55,7 @@ mention_at :: proc(text: string, i: int) -> (end: int, hx: string, ok: bool) {
 // deterministic alias. profile_label memoizes names and aliases.
 mention_label :: proc(hx: string) -> string {
 	if g_ui != nil {
+		if !g_ui.prefs.link_previews {return sender_label(hx)}
 		if nick, has := g_ui.nicknames[hx]; has && len(nick) > 0 {
 			return nick
 		}

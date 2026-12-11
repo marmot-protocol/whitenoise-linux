@@ -35,7 +35,7 @@ settings_link_prefs :: proc(ui: ^Ui_State) {
 		if nendo.box(nendo.id("RowLinkPreviews"))({width = nendo.grow()}) {
 			settings_check(
 				"TgLinkPreviews",
-				!ui.prefs.disable_link_previews,
+				ui.prefs.link_previews,
 				tr("Link previews"),
 				tr(
 					"Automatically load previews of images and supported websites. Their hosts can see your IP address. Turning this off stops automatic link previews, not attachment downloads.",

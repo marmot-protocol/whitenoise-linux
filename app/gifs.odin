@@ -167,7 +167,7 @@ giphy_message_url :: proc(body: string) -> string {
 
 @(private)
 giphy_message :: proc(index: u32, body: string) -> bool {
-	if g_ui != nil && g_ui.prefs.disable_link_previews {
+	if g_ui == nil || !g_ui.prefs.link_previews {
 		return false
 	}
 	url := giphy_message_url(body)

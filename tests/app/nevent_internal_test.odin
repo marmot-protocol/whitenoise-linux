@@ -17,6 +17,7 @@ trailing_image_grid :: proc(t: ^testing.T) {
 	init_layout(&memory, 32768, {760, 900})
 	defer delete(memory)
 	ui: Ui_State
+	ui.prefs.link_previews = true
 	g_ui, g_prefs = &ui, &ui.prefs
 	defer {g_ui, g_prefs = nil, nil; wrap_clear()}
 	gh_cards_on = true
@@ -119,7 +120,7 @@ trailing_image_grid :: proc(t: ^testing.T) {
 		layout(blocks[:], 700)
 		testing.expect_value(t, link_hover, urls[1])
 	}
-	ui.prefs.disable_link_previews = true
+	ui.prefs.link_previews = false
 	commands := layout(blocks[:], 700)
 	shown := strings.builder_make(context.temp_allocator)
 	for cmd in commands {
@@ -375,6 +376,7 @@ highlight_card_layout :: proc(t: ^testing.T) {
 	defer delete(memory)
 	ui: Ui_State
 	ui.prefs.event_client = DEFAULT_EVENT_CLIENT
+	ui.prefs.link_previews = true
 	ui.prefs.reduce_motion = true
 	ui.prefs.message_lines = DEFAULT_MESSAGE_LINES
 	ui.nicknames["highlighter"] = "Highlighter with an extraordinarily long display name that must stay inside its card"
@@ -713,6 +715,7 @@ git_card_layout :: proc(t: ^testing.T) {
 	defer delete(memory)
 	ui: Ui_State
 	ui.prefs.event_client = DEFAULT_EVENT_CLIENT
+	ui.prefs.link_previews = true
 	ui.prefs.reduce_motion = true
 	ui.nicknames["author"] = "Contributor"
 	g_ui, g_prefs, g_client = &ui, &ui.prefs, client
@@ -888,6 +891,7 @@ patch_card_layout :: proc(t: ^testing.T) {
 	defer delete(memory)
 	ui: Ui_State
 	ui.prefs.event_client = DEFAULT_EVENT_CLIENT
+	ui.prefs.link_previews = true
 	ui.prefs.reduce_motion = true
 	ui.prefs.message_lines = DEFAULT_MESSAGE_LINES
 	ui.nicknames["author"] = "yukidama"

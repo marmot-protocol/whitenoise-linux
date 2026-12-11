@@ -255,7 +255,7 @@ inline_segs :: proc(
 
 @(private)
 link_cards_enabled :: proc() -> bool {
-	return gh_cards_on && (g_ui == nil || !g_ui.prefs.disable_link_previews)
+	return gh_cards_on && (g_ui == nil || g_ui.prefs.link_previews)
 }
 
 @(private = "file")
@@ -468,17 +468,22 @@ render_segs :: proc(
 				if over {
 					mention_hover = seg.hex
 				}
+				label := mention_label(seg.hex)
+				photo: ^rl.Texture2D
+				if g_ui != nil && g_ui.prefs.link_previews {
+					photo = person_picture(seg.hex, profile_info(g_client, seg.hex).pic_url)
+				}
 				peephole_avatar(
 					"MentionAvatar",
 					id * 128 + u32(k),
 					seg.hex,
-					mention_label(seg.hex),
+					label,
 					f32(font_size),
-					person_picture(seg.hex, profile_info(g_client, seg.hex).pic_url),
+					photo,
 					over ? .Open : .Closed,
 				)
 				nendo.text(
-					fmt.tprintf("@%s", mention_label(seg.hex)),
+					fmt.tprintf("@%s", label),
 					{
 						font = FONT_TITLE,
 						size = font_size,

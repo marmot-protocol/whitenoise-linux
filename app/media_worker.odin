@@ -353,7 +353,7 @@ reaction_emoji_enqueue :: proc(client: ^marmot.Client, account, group: cstring, 
 		key        = strings.clone(code),
 		kind       = .Emoji,
 		reaction   = true,
-		public_url = g_ui == nil || !g_ui.prefs.disable_link_previews,
+		public_url = g_ui != nil && g_ui.prefs.link_previews,
 	}
 	media_inflight[Media_Key{job.key, .Emoji}] = true
 	append(&media_jobs, job)

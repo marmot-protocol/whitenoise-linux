@@ -94,6 +94,32 @@ inbox_filter_boundaries :: proc(t: ^testing.T) {
 }
 
 @(test)
+link_previews_require_opt_in :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	sync.lock(&test_home_lock)
+	defer sync.unlock(&test_home_lock)
+	home, err := os.make_directory_temp("", "wn-preview-settings", context.temp_allocator)
+	if !testing.expect_value(t, err, nil) {return}
+	defer os.remove_all(home)
+	old_home := settings_test_dir
+	settings_test_dir = home
+	defer settings_test_dir = old_home
+	ui: Ui_State
+	load_settings(&ui, .Preferences)
+	testing.expect(t, !ui.prefs.link_previews, "Fresh settings must not allow previews")
+	os.make_directory(strings.trim_suffix(settings_path(), "/settings.json"))
+	legacy := `{"prefs":{"zoom_pct":100,"disable_link_previews":false}}`
+	if !testing.expect_value(t, os.write_entire_file(settings_path(), transmute([]u8)legacy), nil) {return}
+	load_settings(&ui, .Preferences)
+	testing.expect(t, !ui.prefs.link_previews, "The old stored default is not an opt-in")
+	ui.prefs.link_previews = true
+	save_settings(&ui)
+	reopened: Ui_State
+	load_settings(&reopened, .Preferences)
+	testing.expect(t, reopened.prefs.link_previews, "An opt-in survives reopening")
+}
+
+@(test)
 folder_presets_and_overlap :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	sync.lock(&test_home_lock)

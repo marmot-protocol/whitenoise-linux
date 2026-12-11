@@ -177,7 +177,7 @@ markdown_links :: proc(t: ^testing.T) {
 		content = note,
 	}
 	for disabled in ([?]bool{false, true}) {
-		ui.prefs.disable_link_previews = disabled
+		ui.prefs.link_previews = !disabled
 		clear(&sel_lines)
 		nendo.begin()
 		if nendo.box(nendo.id("NostrLinksSmoke"))(

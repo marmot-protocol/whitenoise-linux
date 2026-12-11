@@ -411,7 +411,7 @@ nev_image_decode :: proc(bytes: []u8) -> rl.Image {
 
 // The texture for an image link, requesting it on first sight.
 nev_img :: proc(url: string) -> ^rl.Texture2D {
-	if g_ui != nil && g_ui.prefs.disable_link_previews {return nil}
+	if g_ui != nil && !g_ui.prefs.link_previews {return nil}
 	if end, _, ok := url_at(url, 0); !ok || end != len(url) {return nil}
 	if tex, seen := nev_images[url]; seen {
 		return tex
