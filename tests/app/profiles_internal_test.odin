@@ -4,6 +4,28 @@ import profile_runtime "base:runtime"
 import profile_mem "core:mem"
 import profile_testing "core:testing"
 
+@(test)
+pending_invite_holds_public_avatar :: proc(t: ^profile_testing.T) {
+	sync.lock(&nendo_test_mutex)
+	defer sync.unlock(&nendo_test_mutex)
+	context.allocator = context.temp_allocator
+	old_queue, old_requested := pic_queue, pic_requested
+	pic_queue, pic_requested = {}, {}
+	defer {pic_queue, pic_requested = old_queue, old_requested}
+	chat := Chat_Row_Ui{group_id = "invite", pending = true, avatar_url = "https://example.invalid/avatar.png"}
+	_ = chat_pic(chat)
+	profile_testing.expect_value(t, len(pic_queue), 0)
+	chat.pending = false
+	chat.departed = true
+	_ = chat_pic(chat)
+	profile_testing.expect_value(t, len(pic_queue), 0)
+	chat.departed = false
+	_ = chat_pic(chat)
+	if profile_testing.expect_value(t, len(pic_queue), 1) {
+		profile_testing.expect_value(t, pic_queue[0], chat.avatar_url)
+	}
+}
+
 // SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=compose_profile_ownership
 @(test)
 compose_profile_ownership :: proc(t: ^profile_testing.T) {

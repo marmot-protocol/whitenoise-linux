@@ -10,6 +10,72 @@ import "core:testing"
 import "nendo"
 import rl "sdlrl"
 
+@(test)
+pending_invite_renders_without_remote_previews :: proc(t: ^testing.T) {
+	if !test_isolated("pending_invite_renders_without_remote_previews") {return}
+	context.allocator = runtime.default_context().allocator
+	rl.InitWindow(1000, 700, "Invite preview")
+	defer rl.CloseWindow()
+	UI_ZOOM, UI_SCALE = 1, 1
+	init_fonts()
+	load_themes()
+	apply_theme(0, 0)
+	set_locale("en")
+	memory: []u8
+	init_layout(&memory, 32768, {1000, 700})
+	defer delete(memory)
+
+	ui := Ui_State{page = .Chats, account_ref = "self", row_menu = -1}
+	ui.prefs.link_previews = true
+	g_ui, g_prefs = &ui, &ui.prefs
+	defer {g_ui, g_prefs = nil, nil; delete(ui.chats); delete(ui.messages); delete(ui.thread_stack); wrap_clear()}
+	chat := Chat_Row_Ui {
+		group_id = "invite", title = "Invitation",
+		pending = true, avatar_url = "https://example.invalid/avatar.png",
+	}
+	append(&ui.chats, chat)
+	line :: "See https://example.invalid/photo.png"
+	append(&ui.messages, Msg_Ui{id = "hello", group = "invite", sender = "Inviter", body = line})
+	for pinned in ([]bool{false, true}) {
+		if pinned {append(&ui.thread_stack, Thread_Root{id = "hello", group = chat.group_id})}
+		commands := build_layout(&ui, 0)
+		shown := false
+		for cmd in commands {
+			if cmd.kind == .Text && cmd.text.text == line {shown = true}
+		}
+		testing.expect(t, shown, "The invite still shows message text")
+		testing.expect(t, nendo.element(nendo.id("InviteAccept")).found)
+		testing.expect(t, !nendo.element(nendo.id("FilesBtn")).found)
+		testing.expect(t, !nendo.element(nendo.id("ImageLink", 0)).found)
+	}
+}
+
+@(test)
+bare_profile_reference_respects_link_preview_opt_in :: proc(t: ^testing.T) {
+	if !test_isolated("bare_profile_reference_respects_link_preview_opt_in") {return}
+	context.allocator = runtime.default_context().allocator
+	rl.InitWindow(1000, 700, "Profile reference")
+	defer rl.CloseWindow()
+	UI_ZOOM, UI_SCALE = 1, 1
+	init_fonts()
+	load_themes()
+	apply_theme(0, 0)
+	memory: []u8
+	init_layout(&memory, 32768, {1000, 700})
+	defer delete(memory)
+
+	ui := Ui_State{page = .Chats, account_ref = "self", row_menu = -1}
+	g_ui, g_prefs = &ui, &ui.prefs
+	defer {g_ui, g_prefs = nil, nil; delete(ui.chats); delete(ui.messages); wrap_clear()}
+	append(&ui.chats, Chat_Row_Ui{group_id = "accepted", accepted = true})
+	npub := hex_npub(strings.repeat("aa", 32, context.temp_allocator))
+	defer delete(npub)
+	append(&ui.messages, Msg_Ui{id = "hello", group = "accepted", sender = "Contact", body = npub})
+	build_layout(&ui, 0)
+	testing.expect(t, !nendo.element(nendo.id("ProfileCard", 0)).found)
+	testing.expect(t, nendo.element(nendo.id("SegMention", 0)).found, "Keep profile navigation available")
+}
+
 // Run alone because nendo and SDL state are global.
 @(test)
 group_settings_permissions :: proc(t: ^testing.T) {

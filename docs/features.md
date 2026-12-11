@@ -335,7 +335,8 @@ GLB attachments open as static 3D scenes with orbit, zoom, and the model inspect
 - **YouTube links play in White Noise.** On Linux with WebKitGTK and GStreamer media codecs, choose Play YouTube video. Watch URLs, `youtu.be` links, Shorts, and livestream links work. Choose Open in browser if the video does not allow embedding.
 - **Map links become an OpenStreetMap card.** Android location shares and pasted map links get a card you can pan and zoom.
 - **Call links become a call card.** Signal call links and Jitsi Meet room links show a join button and a line saying the call runs outside White Noise.
-- **Link previews are on by default.** Turn them off in **Settings > Connection > Link previews** to stop new automatic preview requests, including supported-site cards. This does not affect attachment downloads.
+- **Link previews are off by default.** Turn them on in **Settings > Connection > Link previews** to load previews in accepted chats. If you used an older version, turn previews on again to keep using them.
+- Pending invitations show text without loading photos, attachments, or link previews. The preview setting does not control attachment downloads in accepted chats.
 
 Some cards contact third parties. This is who learns what:
 
