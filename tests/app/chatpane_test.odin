@@ -114,7 +114,7 @@ thread_reply_count_layout :: proc(t: ^testing.T) {
 		if nendo.box(nendo.id("ThreadCountTest"))(
 		{direction = .Column, width = nendo.fixed(600)},
 		) {
-			if root != "" {thread_root_plate(&ui)}
+			if root != "" {thread_root_plate(&ui, false)}
 			for msg, i in ui.messages {
 				if msg.id != root {message_row(u32(i), msg)}
 			}

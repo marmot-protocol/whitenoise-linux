@@ -200,14 +200,14 @@ thread_bar :: proc(ui: ^Ui_State) {
 
 // The root message pinned at the top of a thread view, above the
 // replies, so the sub-conversation keeps its subject in sight.
-thread_root_plate :: proc(ui: ^Ui_State) {
+thread_root_plate :: proc(ui: ^Ui_State, hold_media: bool) {
 	cur := thread_cur(ui)
 	for msg, i in ui.messages {
 		if msg.id != cur || msg.group != thread_source(ui) {
 			continue
 		}
 		ui.timeline_root = i
-		message_row(u32(i), msg)
+		timeline_draw_body(u32(i), msg, .Full, hold_media)
 		if nendo.box(nendo.id("ThreadRootRule"))(
 		{
 			width = nendo.grow(),

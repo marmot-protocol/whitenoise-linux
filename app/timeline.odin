@@ -930,7 +930,8 @@ message_more_id :: proc(message: string, group := "") -> nendo.Id {
 
 @(private)
 message_menu_allowed :: proc(ui: ^Ui_State, msg: Msg_Ui) -> bool {
-	return msg.id != "" && !msg.system && (!msg.deleted || ui.prefs.dev_mode)
+	return !(ui.selected >= 0 && ui.selected < len(ui.chats) && chat_holds_media(ui.chats[ui.selected])) &&
+	       msg.id != "" && !msg.system && (!msg.deleted || ui.prefs.dev_mode)
 }
 
 @(private = "file")

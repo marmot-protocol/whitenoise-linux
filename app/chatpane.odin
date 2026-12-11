@@ -62,6 +62,7 @@ chat_head_menu :: proc(ui: ^Ui_State, chat: Chat_Row_Ui) {
 
 chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 	active := ui.page == .Chats
+	hold_media := chat_holds_media(chat)
 	// A phone header is one row: Back, the title, Search and an overflow
 	// menu for the remaining chips.
 	phone := single_pane()
@@ -120,7 +121,7 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 				padding = {left = 4, right = 8, top = 2, bottom = 2},
 				gap = 6,
 				align = {y = .Center},
-				color = hovered() ? HOVER : {},
+				color = !hold_media && hovered() ? HOVER : {},
 				radius = rr(8),
 			},
 			) {
@@ -153,7 +154,7 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 						)
 					}
 				}
-				if hovered() {
+				if !hold_media && hovered() {
 					tooltip(chat_is_dm(chat) ? tr("Chat details") : tr("Group settings"))
 					cursor_raise(.Pointer)
 				}
@@ -184,24 +185,26 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 			}
 			if phone {
 				header_icon("SearchBtn", ICON_SEARCH, tr("Search"))
-				header_icon("ChatHeadMore", "\u00b7\u00b7\u00b7", tr("Chat options"))
+				if !hold_media {header_icon("ChatHeadMore", "\u00b7\u00b7\u00b7", tr("Chat options"))}
 			} else if nendo.box(nendo.id("ChatHeadActions"))({gap = 6, align = {y = .Center}}) {
-				header_chip("FilesBtn", ICON_FOLDER, ui.group_files_open, tr("Files"))
+				if !hold_media {header_chip("FilesBtn", ICON_FOLDER, ui.group_files_open, tr("Files"))}
 				header_chip("SearchBtn", ICON_SEARCH, ui.search_open, tr("Search"))
-				bell_chip(ui)
-				header_chip(
-					"GroupSettingsBtn",
-					ICON_SETTINGS,
-					ui.show_members && ui.info_tab == .Settings,
-					tr("Settings"),
-				)
-				if !chat_is_dm(chat) {
+				if !hold_media {
+					bell_chip(ui)
 					header_chip(
-						"MembersBtn",
-						ICON_PEOPLE,
-						ui.show_members && ui.info_tab == .Members,
-						tr("Members"),
+						"GroupSettingsBtn",
+						ICON_SETTINGS,
+						ui.show_members && ui.info_tab == .Settings,
+						tr("Settings"),
 					)
+					if !chat_is_dm(chat) {
+						header_chip(
+							"MembersBtn",
+							ICON_PEOPLE,
+							ui.show_members && ui.info_tab == .Members,
+							tr("Members"),
+						)
+					}
 				}
 			}
 			// The chrome floats over the timeline; only the bottom-most
@@ -210,7 +213,7 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 				cast_shade(nendo.id("ChatHeader"), .Down, 14, 0.35)
 			}
 		}
-		if phone && ui.chat_head_menu {chat_head_menu(ui, chat)}
+		if phone && !hold_media && ui.chat_head_menu {chat_head_menu(ui, chat)}
 		// A nested if: nendo.box's deferred close runs for its enclosing scope,
 		// so it must not sit behind a short-circuited condition.
 		if ui.search_open {if nendo.box(nendo.id("SearchBar"))({width = nendo.grow(), direction = .Column, padding = {left = 8, right = 8, top = 6, bottom = 6}, gap = 4}) {
@@ -274,10 +277,16 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 				color = CARD,
 			},
 			) {
-				nendo.text(
-					chat_is_dm(chat) ? tr("You were invited to this chat.") : tr("You were invited to this group."),
-					{font = FONT_BODY, size = 14, color = TEXT},
-				)
+				if nendo.box()({width = nendo.grow(), direction = .Column, gap = 4}) {
+					nendo.text(
+						chat_is_dm(chat) ? tr("You were invited to this chat.") : tr("You were invited to this group."),
+						{font = FONT_BODY, size = 14, color = TEXT},
+					)
+					nendo.text(
+						tr("Photos, attachments, and link previews stay hidden until you accept."),
+						{font = FONT_BODY, size = 12, color = TEXT_DIM},
+					)
+				}
 				if nendo.box(nendo.id("InviteActions"))(
 				{
 					width = single_pane() ? nendo.grow() : nendo.fit(),
@@ -296,9 +305,9 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 		) {
 			// Group info takes the whole conversation area, like the
 			// thread route; page_view_key plays the swap transition.
-			if ui.group_files_open {
+			if !hold_media && ui.group_files_open {
 				group_files_panel(ui)
-			} else if ui.show_members {
+			} else if !hold_media && ui.show_members {
 				members_panel(ui)
 			} else if nendo.box(nendo.id("ChatColumn"))(
 			{
@@ -397,7 +406,7 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 					// view shows unthreaded rows, a thread view shows its
 					// pinned root and the rows tagged to it.
 					if len(cur) > 0 {
-						thread_root_plate(ui)
+						thread_root_plate(ui, hold_media)
 					}
 					timeline_rows(ui, messages, profile)
 					// Keep pending sends at the tail until the timeline catches up.
@@ -411,7 +420,7 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 				scrollbar(nendo.id("Timeline"))
 				jump_latest_button()
 
-				if !chat.pending || !single_pane() {chat_composer(ui)}
+				if !hold_media {chat_composer(ui)}
 			}
 		}
 		chat_drop_overlay(ui)
@@ -530,7 +539,7 @@ timeline_draw_entry :: proc(
 	msg := &messages[row.index]
 	index := u32(row.index)
 	if !timeline_has_markers(row.shape) {
-		timeline_draw_body(index, msg^, row.shape.head)
+		timeline_draw_body(index, msg^, row.shape.head, chat_holds_media(ui.chats[ui.selected]))
 		return
 	}
 	if nendo.box(nendo.id("TimelineEntry", index))(
@@ -573,13 +582,30 @@ timeline_draw_entry :: proc(
 		if .Import in row.shape.parts {
 			history_import_divider(message_scope_key(msg.group, msg.id), messages[row.import_from].origin, profile)
 		}
-		if .Body in row.shape.parts {timeline_draw_body(index, msg^, row.shape.head)}
+		if .Body in row.shape.parts {
+			timeline_draw_body(index, msg^, row.shape.head, chat_holds_media(ui.chats[ui.selected]))
+		}
 	}
 }
 
-@(private = "file")
-timeline_draw_body :: proc(index: u32, msg: Msg_Ui, head: Msg_Head) {
-	if msg.system {system_row(index, msg)} else {message_row(index, msg, head)}
+@(private)
+timeline_draw_body :: proc(index: u32, msg: Msg_Ui, head: Msg_Head, hold_media: bool) {
+	if hold_media {
+		if nendo.box(nendo.id(msg.system ? "SysRow" : "MsgRow", index))(
+		{width = nendo.grow(), padding = {left = 16, right = 16, top = 6, bottom = 6}, direction = .Column, gap = 4, clip = {x = true}},
+		) {
+			if msg.sender != "" {
+				nendo.text(msg.sender, {font = FONT_TITLE, size = 14, color = TEXT})
+			}
+			cover, _ := hidden_message(msg.body)
+			text := msg.deleted ? tr("This message was deleted") : msg.theme_name != "" ? msg.theme_name : cover
+			nendo.text(text, {font = FONT_BODY, size = 14, color = TEXT})
+		}
+	} else if msg.system {
+		system_row(index, msg)
+	} else {
+		message_row(index, msg, head)
+	}
 }
 
 @(private = "file")
