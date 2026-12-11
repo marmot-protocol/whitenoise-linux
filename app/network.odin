@@ -153,7 +153,10 @@ settings_network :: proc(ui: ^Ui_State) {
 	if nendo.box(nendo.id("NetworkOutboxGroup"))(settings_box()) {
 		nendo.text(tr("Where you publish."), {font = FONT_BODY, size = 11, color = TEXT_DIM})
 		if ui.profile_pending {
-			nendo.text(tr("Loading your outbox relays..."), {font = FONT_BODY, size = 13, color = TEXT})
+			nendo.text(
+				tr("Loading your outbox relays..."),
+				{font = FONT_BODY, size = 13, color = TEXT},
+			)
 			busy_bar("OutboxLoadProgress")
 		} else if len(ui.profile.nip65) == 0 {
 			nendo.text(
@@ -162,7 +165,7 @@ settings_network :: proc(ui: ^Ui_State) {
 			)
 		}
 		for relay, i in ui.profile.nip65 {
-			relay_row("RelayRow", remove_outbox, u32(i), relay)
+			relay_row("RelayRow", "RelayCopy", remove_outbox, u32(i), relay)
 		}
 		if nendo.box(nendo.id("AddRelayRow"))(
 		{
@@ -188,13 +191,16 @@ settings_network :: proc(ui: ^Ui_State) {
 	if nendo.box(nendo.id("NetworkInboxGroup"))(settings_box()) {
 		nendo.text(tr("Where peers reach you."), {font = FONT_BODY, size = 11, color = TEXT_DIM})
 		if ui.profile_pending {
-			nendo.text(tr("Loading your inbox relays..."), {font = FONT_BODY, size = 13, color = TEXT})
+			nendo.text(
+				tr("Loading your inbox relays..."),
+				{font = FONT_BODY, size = 13, color = TEXT},
+			)
 			busy_bar("InboxLoadProgress")
 		} else if len(ui.profile.inbox) == 0 {
 			nendo.text(tr("No inbox relays."), {font = FONT_BODY, size = 13, color = TEXT_DIM})
 		}
 		for relay, i in ui.profile.inbox {
-			relay_row("InboxRow", remove_inbox, u32(i), relay)
+			relay_row("InboxRow", "InboxCopy", remove_inbox, u32(i), relay)
 		}
 		if nendo.box(nendo.id("AddInboxRow"))(
 		{
@@ -244,7 +250,7 @@ settings_network :: proc(ui: ^Ui_State) {
 			{font = FONT_BODY, size = 11, color = TEXT_DIM},
 		)
 		for relay, i in ui.prefs.fetch_relays {
-			relay_row("FetchRow", "FetchRemove", u32(i), relay)
+			relay_row("FetchRow", "FetchCopy", "FetchRemove", u32(i), relay)
 		}
 		if nendo.box(nendo.id("AddFetchRow"))(
 		{
@@ -695,7 +701,8 @@ settings_input :: proc(
 	}
 }
 
-relay_row :: proc(row_id: string, remove_id: string, index: u32, relay: string) {
+@(private)
+relay_row :: proc(row_id, copy_id, remove_id: string, index: u32, relay: string) {
 	row := settings_row()
 	row.direction = .Row
 	row.gap = 8
@@ -718,26 +725,23 @@ relay_row :: proc(row_id: string, remove_id: string, index: u32, relay: string) 
 			}
 		}
 		scrollbar(nendo.id_local("RelayAddress"))
-		if remove_id == "" {return}
-		if nendo.box(nendo.id(remove_id, index))(
-		{
-			width = nendo.fixed(settings_tap_size(30)),
-			height = nendo.fixed(settings_tap_size(30)),
-			align = {x = .Center, y = .Center},
-			color = hovered() ? HOVER : {},
-			radius = rr(6),
-		},
-		) {
-			if hovered() {
-				tooltip(tr("Remove"))
-				cursor_raise(.Pointer)
-			}
-			nendo.text(
-				ICON_TRASH,
-				{font = FONT_ICON, size = 13, color = hovered() ? DANGER : TEXT_DIM},
+		if copy_id != "" {
+			settings_row_icon(
+				relay_copy_id(copy_id, relay, index),
+				ICON_COPY,
+				tr("Copy relay URL"),
 			)
 		}
+		if remove_id != "" {
+			settings_row_icon(nendo.id(remove_id, index), ICON_TRASH, tr("Remove"), DANGER)
+		}
 	}
+}
+
+@(private)
+relay_copy_id :: proc(group, url: string, index: u32) -> nendo.Id {
+	// Fetch relays are local prefs and can contain duplicate URLs.
+	return nendo.id(group, nendo.id(url, group == "FetchCopy" ? index : 0).id)
 }
 
 // "5 of 6 connected", or the pre-poll placeholder.
@@ -917,7 +921,19 @@ network_sync_event_client :: proc(ui: ^Ui_State) {
 // ── Clicks ──────────────────────────────────────────────────────────
 
 handle_network :: proc(ui: ^Ui_State, client: ^marmot.Client) {
-	if !ui.profile_pending && clicked("AddRelayBtn") &&
+	for list in ([3]struct {
+			id:   string,
+			urls: []string,
+		}{{"RelayCopy", ui.profile.nip65[:]}, {"InboxCopy", ui.profile.inbox[:]}, {"FetchCopy", ui.prefs.fetch_relays[:]}}) {
+		for relay, i in list.urls {
+			if nendo.pointer_over(relay_copy_id(list.id, relay, u32(i))) {
+				copy_text(ui, relay, tr("Relay URL copied"))
+				return
+			}
+		}
+	}
+	if !ui.profile_pending &&
+	   clicked("AddRelayBtn") &&
 	   strings.trim_space(string(ui.relay_input[:])) != "" &&
 	   !relay_add_valid(ui.relay_input[:], .Relay) {return}
 	if clicked("SaveSocks5") {

@@ -295,6 +295,26 @@ settings_button :: proc(
 }
 
 @(private)
+settings_row_icon :: proc(id: nendo.Id, icon, label: string, hover_ink: nendo.Color = TEXT_DIM) {
+	size := settings_tap_size(30)
+	if nendo.box(id)(
+	{
+		width = nendo.fixed(size),
+		height = nendo.fixed(size),
+		align = {x = .Center, y = .Center},
+		color = hovered() ? HOVER : {},
+		radius = rr(6),
+	},
+	) {
+		if hovered() {
+			tooltip(label)
+			cursor_raise(.Pointer)
+		}
+		nendo.text(icon, {font = FONT_ICON, size = 13, color = hovered() ? hover_ink : TEXT_DIM})
+	}
+}
+
+@(private)
 settings_nav_button :: proc(id, label: string, state: Settings_Control_State = .Enabled) {
 	if state == .Enabled {settings_register(id)}
 	settings_button(id, label, state = state)
