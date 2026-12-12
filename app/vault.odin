@@ -503,6 +503,11 @@ vault_relock :: proc() {
 //   gifs/                  library.bin and saved GIF blobs
 //   media-cache/           attachments, profile-*.bin avatars, *.stt transcripts,
 //                          tile-*.bin map tiles (geo.odin)
+//   accounts/              Marmot's per-account chats, encrypted under keys
+//                          the vault holds (a signer account's database key
+//                          too), so a new vault can never open them and a
+//                          later sign-in fails with "account secret not found"
+//   key-packages/          Marmot's per-account key package markers
 //
 // The unlock gate joins blob writers, then calls this. session_stop
 // has already joined them on the lock path; vault_stores_quiesce runs
@@ -519,6 +524,8 @@ vault_delete :: proc() {
 	os.remove_all(media_cache_dir())
 	os.remove_all(fmt.tprintf("%s/stickers", data_home))
 	os.remove_all(fmt.tprintf("%s/gifs", data_home))
+	os.remove_all(fmt.tprintf("%s/accounts", data_home))
+	os.remove_all(fmt.tprintf("%s/key-packages", data_home))
 }
 
 // Join blob writers. Safe when none are running.
