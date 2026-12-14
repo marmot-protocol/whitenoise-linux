@@ -6,20 +6,22 @@ import "core:strings"
 import rl "sdlrl"
 
 @(private)
-TTS_VOICES := [?]string{"F1", "F2", "F3", "F4", "F5", "M1", "M2", "M3", "M4", "M5"}
+TTS_AVAILABLE :: ODIN_OS != .OpenBSD && ODIN_PLATFORM_SUBTARGET != .Android
 
 @(private)
-TTS_DESCRIPTIONS := [?]string {
-	N_("Female voice. Supports all reading languages."),
-	N_("Female voice. Supports all reading languages."),
-	N_("Female voice. Supports all reading languages."),
-	N_("Female voice. Supports all reading languages."),
-	N_("Female voice. Supports all reading languages."),
-	N_("Male voice. Supports all reading languages."),
-	N_("Male voice. Supports all reading languages."),
-	N_("Male voice. Supports all reading languages."),
-	N_("Male voice. Supports all reading languages."),
-	N_("Male voice. Supports all reading languages."),
+TTS_VOICES := [?]struct {
+	id, name: string,
+} {
+	{"F1", N_("Calm and steady")},
+	{"F2", N_("Bright and cheerful")},
+	{"F3", N_("Clear announcer")},
+	{"F4", N_("Crisp and confident")},
+	{"F5", N_("Gentle and soothing")},
+	{"M1", N_("Lively and upbeat")},
+	{"M2", N_("Deep and composed")},
+	{"M3", N_("Polished and authoritative")},
+	{"M4", N_("Soft and friendly")},
+	{"M5", N_("Warm storyteller")},
 }
 
 @(private)
@@ -68,7 +70,7 @@ tts_stop :: proc(ui: ^Ui_State) {
 
 @(private)
 tts_read :: proc(ui: ^Ui_State, text: string) {
-	if !ui.prefs.tts_enabled || strings.trim_space(text) == "" {
+	if !TTS_AVAILABLE || !ui.prefs.tts_enabled || strings.trim_space(text) == "" {
 		return
 	}
 	tts_stop(ui)
@@ -96,7 +98,7 @@ tts_read :: proc(ui: ^Ui_State, text: string) {
 			command = {
 				helper_path("wn-tts"),
 				fmt.tprintf("%s/tts/%s", data_home, TTS_MODEL_REV),
-				TTS_VOICES[clamp(ui.prefs.tts_voice, 0, len(TTS_VOICES) - 1)],
+				TTS_VOICES[clamp(ui.prefs.tts_voice, 0, len(TTS_VOICES) - 1)].id,
 				fmt.tprintf("%d", os.get_pid()),
 				TTS_LANGUAGES[tts_language(ui, text)].code,
 				string(wn_ipc_name(file)),

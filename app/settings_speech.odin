@@ -26,14 +26,18 @@ settings_speech :: proc(ui: ^Ui_State) {
 		}
 		settings_divider()
 		if nendo.box(nendo.id("RowTts"))({width = nendo.grow()}) {
-			settings_check(
-				"TgTts",
-				ui.prefs.tts_enabled,
-				tr("Read aloud"),
-				tr(
-					"Read messages on your device in 31 languages. Downloads about 145 MB on first use.",
-				),
-			)
+			when TTS_AVAILABLE {
+				settings_check(
+					"TgTts",
+					ui.prefs.tts_enabled,
+					tr("Read aloud"),
+					tr(
+						"Read messages on your device in 31 languages. Downloads about 145 MB on first use.",
+					),
+				)
+			} else {
+				row_labels(tr("Read aloud"), tr("Read aloud is unavailable in this build."))
+			}
 		}
 	}
 	if ui.prefs.stt_enabled {
@@ -106,7 +110,7 @@ settings_speech :: proc(ui: ^Ui_State) {
 			}
 		}
 	}
-	if ui.prefs.tts_enabled {
+	if TTS_AVAILABLE && ui.prefs.tts_enabled {
 		settings_group(tr("Speech model"))
 		if nendo.box(nendo.id("TtsModel"))(settings_box()) {
 			nendo.text(
@@ -115,9 +119,17 @@ settings_speech :: proc(ui: ^Ui_State) {
 			)
 			settings_tts_download(ui, 0)
 		}
-		if nendo.box(nendo.id("TtsVoices"))({width = nendo.grow(), direction = .Column, gap = 6}) {
+		settings_group(tr("Voices"))
+		if nendo.box(nendo.id("TtsVoices"))(settings_box()) {
+			selected_voice := clamp(ui.prefs.tts_voice, 0, len(TTS_VOICES) - 1)
 			for voice, i in TTS_VOICES {
-				selected := clamp(ui.prefs.tts_voice, 0, len(TTS_VOICES) - 1) == i
+				switch voice.id {
+				case "F1":
+					settings_group(tr("Female voices"))
+				case "M1":
+					settings_group(tr("Male voices"))
+				}
+				selected := selected_voice == i
 				if nendo.box(nendo.id("TtsVoice", u32(i)))(
 				{
 					width = nendo.grow(),
@@ -132,15 +144,7 @@ settings_speech :: proc(ui: ^Ui_State) {
 				) {
 					_ = hovered()
 					settings_radio_mark(selected)
-					if nendo.box(nendo.id_local("VoiceTitle"))(
-					{width = nendo.grow(), direction = .Column, gap = 3},
-					) {
-						nendo.text(voice, {font = FONT_TITLE, size = 13, color = TEXT})
-						nendo.text(
-							tr(TTS_DESCRIPTIONS[i]),
-							{font = FONT_BODY, size = 11, color = TEXT_DIM},
-						)
-					}
+					row_labels(tr(voice.name), "")
 					settings_button(fmt.tprintf("TtsPreview%d", i), tr("Preview"))
 				}
 			}
