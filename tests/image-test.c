@@ -34,6 +34,24 @@ static void put32(unsigned char *p, uint32_t value) {
     }
 }
 
+static void base64(const unsigned char *data, size_t size, char *out) {
+    static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    for (size_t i = 0; i < size; i += 3) {
+        uint32_t n = (uint32_t)data[i] << 16;
+        if (i + 1 < size) {
+            n |= (uint32_t)data[i + 1] << 8;
+        }
+        if (i + 2 < size) {
+            n |= data[i + 2];
+        }
+        *out++ = digits[n >> 18];
+        *out++ = digits[(n >> 12) & 63];
+        *out++ = i + 1 < size ? digits[(n >> 6) & 63] : '=';
+        *out++ = i + 2 < size ? digits[n & 63] : '=';
+    }
+    *out = 0;
+}
+
 static void expect_failure(const char *helper, const unsigned char *data, int size, int dimension,
                            unsigned int bytes);
 
@@ -115,6 +133,52 @@ static void svg_cases(const char *helper) {
     pixels = svg_decode(helper, word, 40, 40 * 20 * 4, 40, &w, &h);
     assert(pixels && w == 40 && h == 20 && any_ink(pixels, w, h));
     free(pixels);
+
+    // An embedded data: image draws; the same image named by a file path is
+    // never read from disk.
+    const unsigned char opaque[] = {255, 0, 0, 255};
+    encoded_size = 0;
+    assert(stbi_write_png_to_func(collect, NULL, 1, 1, 4, opaque, 4));
+    static char data[8192];
+    static char svg[8192];
+    base64(encoded, encoded_size, data);
+    const char *frame = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\">"
+                        "<image href=\"%s%s\" width=\"4\" height=\"4\"/></svg>";
+    snprintf(svg, sizeof(svg), frame, "data:image/png;base64,", data);
+    pixels = svg_decode(helper, svg, 4, 64, 4, &w, &h);
+    assert(pixels && w == 4 && h == 4 && memcmp(pixels, red, 4) == 0);
+    free(pixels);
+#ifdef _WIN32
+    char path[MAX_PATH];
+    assert(GetTempFileNameA(".", "wni", 0, path));
+    FILE *file = fopen(path, "wb");
+#else
+    char directory[] = "/tmp/wn-image-test.XXXXXX";
+    assert(mkdtemp(directory));
+    char path[sizeof(directory) + sizeof("/href.png")];
+    snprintf(path, sizeof(path), "%s/href.png", directory);
+    FILE *file = fopen(path, "wbx");
+#endif
+    int written = 0;
+    pixels = NULL;
+    if (file) {
+        written = fwrite(encoded, 1, encoded_size, file) == encoded_size;
+        if (fclose(file) != 0) {
+            written = 0;
+        }
+        if (written) {
+            snprintf(svg, sizeof(svg), frame, "", path);
+            pixels = svg_decode(helper, svg, 4, 64, 4, &w, &h);
+        }
+    }
+    int removed = remove(path) == 0;
+#ifndef _WIN32
+    removed = rmdir(directory) == 0 && removed;
+#endif
+    int transparent = pixels && w == 4 && h == 4 && !any_ink(pixels, w, h);
+    free(pixels);
+    assert(written && removed);
+    assert(transparent);
 }
 
 // A hostile peer exercises the parent's parser, not the image library's checks.
