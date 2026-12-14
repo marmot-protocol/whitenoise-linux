@@ -3,15 +3,17 @@ package main
 import marmot "../marmot"
 import "core:strings"
 import "core:thread"
+import "core:time"
 import rl "sdlrl"
 
 @(private)
 Profile_Load :: struct {
-	worker: ^thread.Thread,
-	client: ^marmot.Client,
-	account: cstring,
+	worker:   ^thread.Thread,
+	client:   ^marmot.Client,
+	account:  cstring,
 	revision: u64,
-	result: Profile_Ui,
+	result:   Profile_Ui,
+	name_at:  time.Tick,
 }
 
 load_profile :: proc(client: ^marmot.Client, ui: ^Ui_State) {
@@ -30,6 +32,7 @@ profile_load_worker :: proc(t: ^thread.Thread) {
 	defer frame_wake()
 	defer free_all(context.temp_allocator)
 	job := (^Profile_Load)(t.data)
+	job.name_at = time.tick_now()
 	read_own_profile(job.client, job.account, &job.result)
 }
 
@@ -43,8 +46,14 @@ profile_load_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		// Give an own refresh posted since drain_refresh priority over this snapshot.
 		if profile_refresh_completed(ui.account_ref) {return}
 		thread.join(job.worker)
-		if ui.profile_pending && job.revision == ui.profile_revision && string(job.account) == ui.account_ref {
+		if ui.profile_pending &&
+		   job.revision == ui.profile_revision &&
+		   string(job.account) == ui.account_ref {
+			if job.result.name != "" {
+				profile_adopt_name(ui, ui.account_ref, strings.clone(job.result.name), job.name_at)
+			}
 			profile_load_apply(ui, &job.result)
+			gs_recheck_sender(ui, client)
 			ui.profile_pending = false
 			if ui.profile_edit_wait {
 				ui.profile_edit_wait = false

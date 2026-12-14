@@ -179,6 +179,7 @@ contacts_import_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			} else if added.blocked {ui.blocked[strings.clone(id)] = true}
 		}
 		if len(job.imported) > 0 {
+			gs_contacts_published(ui, client)
 			// The batch carries keys and local labels, not shared groups or
 			// photos; the rows show as imported until the read fills them in.
 			contacts_load(ui, client)

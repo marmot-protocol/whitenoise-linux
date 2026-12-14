@@ -408,7 +408,10 @@ drain_refresh :: proc(client: ^marmot.Client, ui: ^Ui_State) {
 		delete(batch.ids); delete(batch.infos); delete(batch.ok); free(batch)
 		profile_batch = nil
 	}
-	if changed {load_timeline(client, ui, string(ui.search_input[:]))}
+	if changed {
+		gs_recheck_sender(ui, client)
+		load_timeline(client, ui, string(ui.search_input[:]))
+	}
 	now := rl.GetTime()
 	if profile_checked < 0 || now - profile_checked >= PROFILE_CHECK_SECS {
 		profile_checked = now

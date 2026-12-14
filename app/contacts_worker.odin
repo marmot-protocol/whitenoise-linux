@@ -78,14 +78,10 @@ contacts_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 @(private = "file")
 contacts_apply :: proc(ui: ^Ui_State, client: ^marmot.Client, job: ^Contacts_Work) {
 	if !job.ok {
-		set_status(
-			ui,
-			strings.clone(tr("Couldn't load your contacts. Please try again.")),
-			.Error,
-		)
+		set_status(ui, strings.clone(tr("Couldn't load your contacts. Please try again.")), .Error)
 		return
 	}
-	contacts_replace(ui, &job.contacts)
+	contacts_replace(ui, &job.contacts, client)
 	for contact, i in ui.contacts {
 		// Queues a kind-0 refresh for a contact this session hasn't seen.
 		_ = profile_info(client, contact.id_hex)
@@ -103,7 +99,11 @@ contacts_apply :: proc(ui: ^Ui_State, client: ^marmot.Client, job: ^Contacts_Wor
 // Swaps in a freshly read contact list, keeping the selected contact
 // selected by id, since its index can move.
 @(private)
-contacts_replace :: proc(ui: ^Ui_State, fresh: ^[dynamic]Contact_Ui) {
+contacts_replace :: proc(
+	ui: ^Ui_State,
+	fresh: ^[dynamic]Contact_Ui,
+	client: ^marmot.Client = nil,
+) {
 	selected := ""
 	if ui.selected_contact >= 0 && ui.selected_contact < len(ui.contacts) {
 		selected = ui.contacts[ui.selected_contact].id_hex
@@ -117,6 +117,14 @@ contacts_replace :: proc(ui: ^Ui_State, fresh: ^[dynamic]Contact_Ui) {
 		}
 	}
 	nc_contacts_free(&old)
+	gs_contacts_published(ui, client)
+}
+
+@(private)
+gs_contacts_published :: proc(ui: ^Ui_State, client: ^marmot.Client) {
+	if !ui.gs_open {return}
+	for contact in ui.contacts {gs_add_sender(ui, contact.id_hex)}
+	gs_recheck_sender(ui, client)
 }
 
 // Joins a running read. Runs at session stop, before the client is freed.
