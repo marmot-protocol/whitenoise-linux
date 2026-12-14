@@ -34,6 +34,89 @@ static void put32(unsigned char *p, uint32_t value) {
     }
 }
 
+static void expect_failure(const char *helper, const unsigned char *data, int size, int dimension,
+                           unsigned int bytes);
+
+static unsigned char *svg_decode(const char *helper, const char *svg, int dimension,
+                                 unsigned int bytes, unsigned int edge, int *w, int *h) {
+    return wn_image_decode(helper, (const unsigned char *)svg, (int)strlen(svg), dimension, bytes,
+                           edge, w, h);
+}
+
+static void expect_no_svg(const char *helper, const char *svg, unsigned int edge) {
+    int w = 99, h = 99;
+    unsigned char *pixels = svg_decode(helper, svg, 8, 256, edge, &w, &h);
+    assert(pixels == NULL && w == 0 && h == 0);
+}
+
+static int any_ink(const unsigned char *pixels, int w, int h) {
+    for (int i = 0; i < w * h; ++i) {
+        if (pixels[i * 4 + 3]) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void svg_cases(const char *helper) {
+    // Drawn at the requested edge as straight RGBA: a red square beside a
+    // half-transparent blue one, after a byte order mark and an XML prolog.
+    const char *squares =
+        "\xef\xbb\xbf<?xml version=\"1.0\"?>\n"
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"2\" height=\"1\">"
+        "<rect width=\"1\" height=\"1\" fill=\"#f00\"/>"
+        "<rect x=\"1\" width=\"1\" height=\"1\" fill=\"#00f\" fill-opacity=\"0.5\"/>"
+        "</svg>";
+    int w = 0, h = 0;
+    unsigned char *pixels = svg_decode(helper, squares, 8, 32, 4, &w, &h);
+    assert(pixels && w == 4 && h == 2);
+    const unsigned char red[] = {255, 0, 0, 255};
+    assert(memcmp(pixels, red, 4) == 0);
+    const unsigned char *blue = pixels + (1 * 4 + 3) * 4;
+    assert(blue[0] == 0 && blue[1] == 0 && blue[2] == 255 && abs(blue[3] - 128) <= 1);
+    free(pixels);
+
+    // The byte cap shrinks the drawing instead of refusing it.
+    pixels = svg_decode(helper, squares, 4, 8, 4, &w, &h);
+    assert(pixels && w == 2 && h == 1);
+    free(pixels);
+
+    // The raster dimension bounds the edge too; whitespace may precede the
+    // root element.
+    const char *dot = " \r\n\t<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/>";
+    pixels = svg_decode(helper, dot, 3, 256, 8, &w, &h);
+    assert(pixels && w == 3 && h == 3);
+    free(pixels);
+
+    // Only callers naming an edge get SVG, up to the vector limit. Other XML
+    // and broken markup are not images.
+    expect_no_svg(helper, dot, 0);
+    expect_no_svg(helper, dot, WN_IMAGE_VECTOR_MAX + 1);
+    expect_no_svg(helper, "<html xmlns=\"http://www.w3.org/1999/xhtml\"/>", 8);
+    expect_no_svg(helper, "<svg", 8);
+
+    // A TGA whose 60-byte ID length reads as '<' is not SVG and still decodes.
+    unsigned char tga[18 + 60 + 4] = {'<', 0, 2};
+    tga[12] = 1;
+    tga[14] = 1;
+    tga[16] = 32;
+    tga[17] = 0x28;
+    const unsigned char bgra[] = {0, 0, 255, 255};
+    memcpy(tga + 18 + 60, bgra, sizeof(bgra));
+    pixels = wn_image_decode(helper, tga, sizeof(tga), 8, 256, 8, &w, &h);
+    assert(pixels && w == 1 && h == 1 && memcmp(pixels, red, 4) == 0);
+    free(pixels);
+
+    // Text draws with the embedded faces, even naming a family no host has.
+    const char *word =
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\">"
+        "<text x=\"0\" y=\"16\" font-family=\"No Such Face\" font-size=\"16\">W</text>"
+        "</svg>";
+    pixels = svg_decode(helper, word, 40, 40 * 20 * 4, 40, &w, &h);
+    assert(pixels && w == 40 && h == 20 && any_ink(pixels, w, h));
+    free(pixels);
+}
+
 // A hostile peer exercises the parent's parser, not the image library's checks.
 static int hostile_peer(void) {
 #ifdef _WIN32
@@ -166,6 +249,7 @@ int main(int argc, char **argv) {
         assert(pixels[i * 4 + 3] == 255);
     }
     free(pixels);
+    svg_cases(helper);
 
     const unsigned char failures[] = {'d', 'l', 'm', 'z', 's', 'x', 'f'};
     for (size_t i = 0; i < sizeof(failures); ++i) {
