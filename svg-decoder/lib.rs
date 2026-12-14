@@ -76,3 +76,57 @@ pub unsafe extern "C" fn wn_svg_parse(
     Box::into_raw(Box::new(WnSvg(tree)))
 }
 
+/// Draws the whole document scaled to `width` x `height` into `rgba`, which
+/// holds `width * height * 4` bytes, as straight (not premultiplied) RGBA.
+/// Returns 0 when the size is unusable.
+///
+/// # Safety
+/// `svg` came from `wn_svg_parse`; `rgba` is writable for the whole image.
+#[no_mangle]
+pub unsafe extern "C" fn wn_svg_render(
+    svg: *const WnSvg,
+    width: u32,
+    height: u32,
+    rgba: *mut u8,
+) -> c_int {
+    let Some(len) = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+    else {
+        return 0;
+    };
+    if svg.is_null() || rgba.is_null() {
+        return 0;
+    }
+    let tree = &(*svg).0;
+    let pixels = slice::from_raw_parts_mut(rgba, len);
+    pixels.fill(0);
+    {
+        let Some(mut pixmap) = PixmapMut::from_bytes(pixels, width, height) else {
+            return 0;
+        };
+        let size = tree.size();
+        let scale =
+            Transform::from_scale(width as f32 / size.width(), height as f32 / size.height());
+        resvg::render(tree, scale, &mut pixmap);
+    }
+    // tiny-skia draws premultiplied color; the app uploads straight alpha.
+    for pixel in pixels.chunks_exact_mut(4) {
+        let alpha = pixel[3] as u32;
+        if alpha != 0 && alpha != 255 {
+            for channel in &mut pixel[..3] {
+                *channel = ((*channel as u32 * 255 + alpha / 2) / alpha).min(255) as u8;
+            }
+        }
+    }
+    1
+}
+
+/// # Safety
+/// `svg` came from `wn_svg_parse` and is not used afterwards.
+#[no_mangle]
+pub unsafe extern "C" fn wn_svg_free(svg: *mut WnSvg) {
+    if !svg.is_null() {
+        drop(Box::from_raw(svg));
+    }
+}
