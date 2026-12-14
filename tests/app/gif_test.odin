@@ -173,6 +173,73 @@ giphy_load_controls :: proc(t: ^testing.T) {
 		testing.expect_value(t, has_image(commands, &preview_tex), previews)
 		testing.expect(t, has_image(commands, &owned.tex), "the GIF setting must not hide attachments")
 	}
+
+	finger :: proc(ui: ^Ui_State, phase: rl.Finger_Phase, at: nendo.Vector2) {
+		rl.InjectFinger(phase, at.x, at.y)
+		rl.WindowShouldClose()
+		nendo.set_pointer(at, phase == .Up ? .Up : .Down)
+		captured := timeline_pointer(ui, nil)
+		update_drag_scroll(ui, captured)
+	}
+	button := nendo.element(id).rect
+	testing.expect(t, button.height >= tap_min())
+	at := nendo.Vector2{button.x + button.width / 2, button.y + button.height / 2}
+	finger(&ui, .Down, at)
+	testing.expect(t, len(media_jobs) == 0, "a press alone does not load a GIF")
+	lift := at - nendo.Vector2{0, 15}
+	finger(&ui, .Move, lift)
+	scroll := nendo.scroll(nendo.id("Timeline"))
+	testing.expect(t, scroll.position.y < 0, "a swipe starting on Load GIF must scroll")
+	layout(&ui)
+	testing.expect(t, nendo.pointer_over(id), "the swipe ends inside Load GIF")
+	finger(&ui, .Up, lift)
+	if !testing.expect(t, len(media_jobs) == 0, "a swipe ending on the button must not load a GIF") {return}
+	rl.WindowShouldClose()
+	update_drag_scroll(&ui, false)
+	scroll.position.y = 0
+	layout(&ui)
+	finger(&ui, .Down, at)
+	rl.InjectFinger(.Move, lift.x, lift.y)
+	finger(&ui, .Up, at) // SDL delivers both the move and the lift in this poll.
+	if !testing.expect(t, len(media_jobs) == 0, "a coalesced swipe back to the press is not a tap") {return}
+	rl.WindowShouldClose()
+	update_drag_scroll(&ui, false)
+	finger(&ui, .Down, at)
+	rl.InjectFinger(.Move, lift.x, lift.y)
+	rl.InjectFinger(.Move, at.x, at.y)
+	rl.InjectFinger(.Up, at.x, at.y)
+	finger(&ui, .Down, at) // A new press arrives in the same poll as the swipe's release.
+	if !testing.expect(t, len(media_jobs) == 0, "a swipe's release cannot activate a new press") {return}
+	finger(&ui, .Up, at)
+	if !testing.expect_value(t, len(media_jobs), 1) {return}
+	testing.expect_value(t, media_jobs[0].key, url)
+	testing.expect_value(t, media_jobs[0].external_gif, External_Gif.Manual)
+	loading := false
+	for command in layout(&ui) {
+		if command.kind == .Text && command.text.text == "Loading GIF from GIPHY…" {loading = true}
+	}
+	testing.expect(t, loading, "the GIF shows loading feedback before the worker starts")
+	testing.expect(t, !ui.prefs.auto_load_gifs && !ui.prefs.link_previews)
+
+	// Simulate a completed download with no image. The same button can retry via keyboard.
+	media_job_free(media_jobs[0]); clear(&media_jobs)
+	video_views[Media_Key{strings.clone(url), .Loop}] = nil
+	layout(&ui)
+	for _ in 0 ..< 2 {
+		rl.PushKey(.TAB, true); timeline_keys(&ui, nil); rl.PushKey(.TAB, false)
+	}
+	testing.expect_value(t, ui.timeline_focus.id, id)
+	rl.PushKey(.SPACE, true); timeline_keys(&ui, nil); rl.PushKey(.SPACE, false)
+	if !testing.expect_value(t, len(media_jobs), 1) {return}
+	testing.expect_value(t, media_jobs[0].external_gif, External_Gif.Manual)
+
+	media_job_free(media_jobs[0]); clear(&media_jobs)
+	ui.prefs.auto_load_gifs = true
+	commands := layout(&ui)
+	if !testing.expect_value(t, len(media_jobs), 1) {return}
+	testing.expect_value(t, media_jobs[0].key, url)
+	testing.expect_value(t, media_jobs[0].external_gif, External_Gif.Automatic)
+	testing.expect(t, !has_image(commands, &preview_tex) && has_image(commands, &owned.tex))
 }
 @(test)
 gif_data :: proc(t: ^testing.T) {
