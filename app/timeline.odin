@@ -51,10 +51,13 @@ pending_row :: proc(index: u32, ui: ^Ui_State, p: Pending_Send) {
 	if p.dismissed {
 		return
 	}
-	body_color := p.failed ? DANGER : TEXT_DIM
+	read_only := (p.failed || p.queued) && pending_send_read_only(ui, p)
+	body_color := p.failed || read_only ? DANGER : TEXT_DIM
 	can_delete := pending_can_delete(p, time.tick_now())
 	status: string
 	switch {
+	case read_only:
+		status = tr("Chat is read-only")
 	case p.thread_unavailable:
 		status = tr("Original message unavailable")
 	case p.failed:
@@ -87,11 +90,8 @@ pending_row :: proc(index: u32, ui: ^Ui_State, p: Pending_Send) {
 				align = {y = .Center},
 			},
 			) {
-				nendo.text(
-					status,
-					{font = FONT_BODY, size = 11, color = p.failed ? DANGER : TEXT_DIM},
-				)
-				if p.failed && pending_send_allowed(ui, p) {
+				nendo.text(status, {font = FONT_BODY, size = 11, color = body_color})
+				if p.failed && !read_only && pending_send_allowed(ui, p) {
 					id := pending_retry_id(p.ticket)
 					if nendo.box(id)(
 					{

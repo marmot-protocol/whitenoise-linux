@@ -370,6 +370,7 @@ forward_start :: proc(p: ^Pending_Send) {
 // on a partial download failure; retry still owns the original source refs.
 @(private)
 drain_forwards :: proc(ui: ^Ui_State, client: ^marmot.Client) {
+	offline_changed := false
 	for i := len(ui.pending) - 1; i >= 0; i -= 1 {
 		p := &ui.pending[i]
 		job := p.forward
@@ -377,15 +378,16 @@ drain_forwards :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		sync.lock(&job.mutex); done := job.done; sync.unlock(&job.mutex)
 		if !done {continue}
 		if !p.dismissed && !p.purged && account_send_paused(ui, p.account_ref) {continue}
-		if !pending_send_allowed(ui, p^) {
+		if !pending_send_owner_available(ui, p^) {
 			forward_settled(ui, p, .Cancelled)
 			free_pending(p)
 			ordered_remove(&ui.pending, i)
 			continue
 		}
+		p.group_read_only = pending_send_read_only(ui, p^)
 		if !job.ok {
 			p.failed = true
-			if p.account_ref == ui.account_ref {
+			if !p.group_read_only && p.account_ref == ui.account_ref {
 				send_failure_notice(ui, strings.clone(tr("Couldn't forward. Please try again.")))
 			}
 			continue
@@ -401,6 +403,11 @@ drain_forwards :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			att.tex^ = is_sticker ? sticker_texture_load(image) : rl.LoadTextureFromImage(image)
 		}
 		forward_free(job); p.forward = nil
+		if p.group_read_only {
+			p.failed = true
+			offline_changed = true
+			continue
+		}
 		// Text and album remain separate sends, with the effect on the album.
 		// Emoji images go with the text whose :code: they draw (NIP-30 tags
 		// on the same kind-9); an all-emoji forward stays one send.
@@ -435,6 +442,7 @@ drain_forwards :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			append(&ui.pending, text)
 		}
 	}
+	if offline_changed {save_offline(ui)}
 }
 
 do_forward :: proc(ui: ^Ui_State, client: ^marmot.Client, dest: int) {
@@ -506,13 +514,24 @@ forward_progress :: proc(ui: ^Ui_State) {
 	if nendo.box(nendo.id("ForwardProgress"))(
 	{width = nendo.grow(), padding = nendo.pad(8), gap = 8, align = {y = .Center}, color = CARD},
 	) {
-		label :=
-			p.failed ? tr("Couldn't forward to %s. Open the chat to retry.") : p.forward != nil ? tr("Preparing attachments for %s…") : tr("Forwarding to %s…")
+		read_only := (p.failed || p.queued) && pending_send_read_only(ui, p)
+		failed := p.failed || read_only
+		label: string
+		switch {
+		case read_only:
+			label = tr("Couldn't forward to %s. This chat is read-only.")
+		case p.failed:
+			label = tr("Couldn't forward to %s. Open the chat to retry.")
+		case p.forward != nil:
+			label = tr("Preparing attachments for %s…")
+		case:
+			label = tr("Forwarding to %s…")
+		}
 		nendo.text(
 			fmt.tprintf(label, p.forward_title),
-			{font = FONT_BODY, size = 12, color = p.failed ? DANGER : TEXT_DIM},
+			{font = FONT_BODY, size = 12, color = failed ? DANGER : TEXT_DIM},
 		)
-		if !p.failed {
+		if !failed {
 			anim_moving += 1
 			if nendo.box(nendo.id("ForwardTrack"))(
 			{width = nendo.fixed(100), height = nendo.fixed(3), color = FIELD_BORDER},
