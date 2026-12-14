@@ -168,6 +168,37 @@ composer_has_text :: proc(ui: ^Ui_State) -> bool {
 }
 
 @(private)
+Composer_Enter_Owner :: struct {
+	account, chat, thread, edit, source_group: string,
+}
+
+@(private)
+composer_enter_owner :: proc(ui: ^Ui_State) -> Composer_Enter_Owner {
+	if ui.selected < 0 || ui.selected >= len(ui.chats) {return {}}
+	thread := thread_cur(ui)
+	source_group := ui.replying_group
+	if ui.editing != "" {
+		source_group = ui.editing_group
+	} else if thread != "" {
+		source_group = thread_source(ui)
+	}
+	return {ui.account_ref, ui.chats[ui.selected].group_id, thread, ui.editing, source_group}
+}
+
+@(private)
+capture_composer_enter :: proc(ui: ^Ui_State) -> Maybe(Composer_Enter_Owner) {
+	if !rl.IsEnterPressed() && !rl.IsEnterPressed(.Shift) && !rl.IsEnterPressed(.Shortcut) {
+		return nil
+	}
+	// A drain can finish the edit, free its IDs, and restore the borrowed draft.
+	owner := composer_enter_owner(ui)
+	for field in ([]^string{&owner.account, &owner.chat, &owner.thread, &owner.edit, &owner.source_group}) {
+		field^ = strings.clone(field^, context.temp_allocator)
+	}
+	return owner
+}
+
+@(private)
 composer_plan :: proc(
 	ui: ^Ui_State,
 	config: ^Composer_Config,
