@@ -142,3 +142,100 @@ start :: proc() {
 EOF
 expect_fail "multiline worker with wrong allocator" "worker proc 'bg'"
 
+# Test fixture rules
+make_base
+cat >"$fixture/repo/tests/app/bad_test.odin" <<'EOF'
+package main
+@(test)
+bad :: proc(t: ^testing.T) {
+	sync.lock(&nendo_test_mutex)
+	testing.fail_now(t, "boom")
+}
+EOF
+expect_fail "fail_now under lock" "testing.fail_now"
+
+make_base
+cat >"$fixture/repo/tests/app/order_test.odin" <<'EOF'
+package main
+@(test)
+bad_order :: proc(t: ^testing.T) {
+	sync.lock(&test_home_lock)
+	sync.lock(&nendo_test_mutex)
+}
+EOF
+expect_fail "wrong mutex order" "test_home_lock before nendo_test_mutex"
+
+make_base
+mkdir -p "$fixture/repo/.ngit"
+printf '# Repo — notes\n' >"$fixture/repo/.ngit/README.md"
+expect_fail "em dash in .ngit/README.md" "em dash"
+
+make_base
+cat >"$fixture/repo/tests/app/home_race_test.odin" <<'EOF'
+package main
+@(test)
+bad_home :: proc(t: ^testing.T) {
+	data_home = "/tmp/x"
+}
+EOF
+expect_fail "unguarded data_home mutation" "mutates data_home"
+
+make_base
+cat >"$fixture/repo/tests/app/vault_leak_test.odin" <<'EOF'
+package main
+@(test)
+bad_vault :: proc(t: ^testing.T) {
+	sync.lock(&test_home_lock)
+	defer sync.unlock(&test_home_lock)
+	vault_create("pw")
+}
+EOF
+expect_fail "vault not locked before home unlock" "without releasing it"
+
+make_base
+cat >"$fixture/repo/tests/app/vault_reopen_test.odin" <<'EOF'
+package main
+@(test)
+bad_reopen :: proc(t: ^testing.T) {
+	sync.lock(&test_home_lock)
+	defer sync.unlock(&test_home_lock)
+	vault_open("first")
+	vault_lock()
+	vault_open("second")
+}
+EOF
+expect_fail "vault reopened without final cleanup" "without releasing it"
+reopen="$fixture/repo/tests/app/vault_reopen_test.odin"
+sed '/defer sync.unlock/a\
+	defer {vault_lock()}
+' "$reopen" >"$reopen.new"
+mv "$reopen.new" "$reopen"
+python3 "$HERE/scripts/lint-repo.py" "$fixture/repo"
+
+make_base
+cat >"$fixture/repo/tests/app/vault_reopen_test.odin" <<'EOF'
+package main
+@(test)
+bad_nested_cleanup :: proc(t: ^testing.T) {
+	sync.lock(&test_home_lock)
+	defer sync.unlock(&test_home_lock)
+	{
+		vault_open("first")
+		defer vault_lock()
+	}
+	vault_open("second")
+}
+EOF
+expect_fail "vault reopened after an inner cleanup ran" "without releasing it"
+
+make_base
+cat >"$fixture/repo/tests/app/chmod_test.odin" <<'EOF'
+package main
+@(test)
+bad_chmod :: proc(t: ^testing.T) {
+	_ = os.chmod("/tmp/x", os.perm(0o500))
+}
+EOF
+expect_fail "root-unsafe os.chmod in test" "os.chmod"
+
+echo "Repository invariant lint tests passed."
