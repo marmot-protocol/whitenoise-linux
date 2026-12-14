@@ -1351,6 +1351,10 @@ IsEnterPressed :: proc(key: Enter_Key = .Plain) -> bool {
 	return !state.enter_ime && key == state.enter_pressed
 }
 
+DiscardComposerEnter :: proc() {
+	state.enter_pressed = .None
+}
+
 IsKeyDown :: proc(key: KeyboardKey) -> bool {
 	return state.down[key]
 }
