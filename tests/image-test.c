@@ -40,7 +40,7 @@ static int hostile_peer(void) {
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
 #endif
-    unsigned char request[16];
+    unsigned char request[WN_IMAGE_REQUEST_HEADER];
     if (fread(request, 1, sizeof(request), stdin) != sizeof(request)) {
         return 1;
     }
@@ -99,7 +99,7 @@ static int hostile_peer(void) {
 static void expect_failure(const char *helper, const unsigned char *data, int size, int dimension,
                            unsigned int bytes) {
     int w = 99, h = 99;
-    unsigned char *pixels = wn_image_decode(helper, data, size, dimension, bytes, &w, &h);
+    unsigned char *pixels = wn_image_decode(helper, data, size, dimension, bytes, 0, &w, &h);
     assert(pixels == NULL && w == 0 && h == 0);
 }
 
@@ -112,7 +112,7 @@ int main(int argc, char **argv) {
     const unsigned char rgba[] = {255, 0, 0, 255, 0, 0, 255, 128};
     assert(stbi_write_png_to_func(collect, NULL, 2, 1, 4, rgba, 8));
     int w = 0, h = 0;
-    unsigned char *pixels = wn_image_decode(helper, encoded, (int)encoded_size, 2, 8, &w, &h);
+    unsigned char *pixels = wn_image_decode(helper, encoded, (int)encoded_size, 2, 8, 0, &w, &h);
     assert(pixels && w == 2 && h == 1 && memcmp(pixels, rgba, sizeof(rgba)) == 0);
     free(pixels);
     expect_failure(helper, encoded, (int)encoded_size, 1, 8);
@@ -126,7 +126,7 @@ int main(int argc, char **argv) {
     unsigned char *webp = NULL;
     size_t webp_size = WebPEncodeLosslessRGBA(rgba, 2, 1, 8, &webp);
     assert(webp_size > 0);
-    pixels = wn_image_decode(helper, webp, (int)webp_size, 2, 8, &w, &h);
+    pixels = wn_image_decode(helper, webp, (int)webp_size, 2, 8, 0, &w, &h);
     assert(pixels && w == 2 && h == 1 && memcmp(pixels, rgba, sizeof(rgba)) == 0);
     free(pixels);
     WebPFree(webp);
@@ -134,7 +134,7 @@ int main(int argc, char **argv) {
     const unsigned char gif[] = {'G', 'I', 'F', '8', '9', 'a', 1,   0,    1, 0, 0x80, 0,
                                  0,   0,   0,   0,   255, 255, 255, 0x2c, 0, 0, 0,    0,
                                  1,   0,   1,   0,   0,   2,   2,   0x44, 1, 0, 0x3b};
-    pixels = wn_image_decode(helper, gif, sizeof(gif), 1, 4, &w, &h);
+    pixels = wn_image_decode(helper, gif, sizeof(gif), 1, 4, 0, &w, &h);
     const unsigned char black[] = {0, 0, 0, 255};
     assert(pixels && w == 1 && h == 1 && memcmp(pixels, black, 4) == 0);
     free(pixels);
@@ -144,7 +144,7 @@ int main(int argc, char **argv) {
                                   0,   0,   0,   255, 255, 255,  0x2c, 0,    0,    0, 0,    1, 0,
                                   1,   0,   0,   2,   2,   0x44, 1,    0,    0x2c, 0, 0,    0, 0,
                                   1,   0,   1,   0,   0,   2,    2,    0x4c, 1,    0, 0x3b};
-    pixels = wn_image_decode(helper, fade, sizeof(fade), 1, 4, &w, &h);
+    pixels = wn_image_decode(helper, fade, sizeof(fade), 1, 4, 0, &w, &h);
     const unsigned char white[] = {255, 255, 255, 255};
     assert(pixels && w == 1 && h == 1 && memcmp(pixels, white, 4) == 0);
     free(pixels);
@@ -157,7 +157,7 @@ int main(int argc, char **argv) {
     }
     encoded_size = 0;
     assert(stbi_write_jpg_to_func(collect, NULL, 8, 8, 3, rgb, 95));
-    pixels = wn_image_decode(helper, encoded, (int)encoded_size, 8, 256, &w, &h);
+    pixels = wn_image_decode(helper, encoded, (int)encoded_size, 8, 256, 0, &w, &h);
     assert(pixels && w == 8 && h == 8);
     for (int i = 0; i < w * h; ++i) {
         assert(abs(pixels[i * 4] - 240) <= 3);
@@ -180,7 +180,7 @@ int main(int argc, char **argv) {
     close(fd);
 #endif
     const unsigned char environment = 'e';
-    pixels = wn_image_decode(argv[0], &environment, 1, 2, 8, &w, &h);
+    pixels = wn_image_decode(argv[0], &environment, 1, 2, 8, 0, &w, &h);
     const unsigned char expected[] = {9, 8, 7, 255};
     assert(pixels && w == 1 && h == 1 && memcmp(pixels, expected, 4) == 0);
     free(pixels);
