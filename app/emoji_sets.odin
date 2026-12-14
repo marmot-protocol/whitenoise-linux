@@ -720,7 +720,8 @@ emoji_sets_drain :: proc(ui: ^Ui_State) {
 	case .Add:
 		emoji_set_add_finish(ui, job)
 	case .Browse:
-		if ui.account_ref == job.account && job.error == "" {contacts_replace(ui, &job.contacts)}
+		if ui.account_ref == job.account &&
+		   job.error == "" {contacts_replace(ui, &job.contacts, job.client)}
 		for set in ui.emoji_sets {emoji_set_free(set)}
 		delete(ui.emoji_sets)
 		ui.emoji_sets, job.sets = job.sets, nil

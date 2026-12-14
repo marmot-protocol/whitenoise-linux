@@ -387,7 +387,7 @@ run_command :: proc(ui: ^Ui_State, client: ^marmot.Client, cmd: Cmd) {
 	case .Notes_To_Self:
 		open_notes(ui, client)
 	case .Search_All:
-		gs_open_modal(ui)
+		gs_open_modal(ui, client)
 	case .Toggle_Unread:
 		if unread := ui.prefs.folder_defaults[.Unread]; unread != "" {
 			ui.page = .Chats

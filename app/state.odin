@@ -862,6 +862,7 @@ Ui_State :: struct {
 	gs_open:                               bool, // global cross-chat search modal
 	gs_input:                              [dynamic]u8, // its query box
 	gs_hits:                               [dynamic]Gs_Hit, // its result cards
+	gs_result:                             int, // keyboard row + 1; zero leaves Enter on the first row
 	gs_layout:                             Gs_Layout,
 	gs_chats:                              [dynamic]Chat_Row_Ui, // all local chats, including archives
 	gs_senders:                            [dynamic]string, // public keys seen across local chats
@@ -870,7 +871,10 @@ Ui_State :: struct {
 	gs_flash_group:                        string,
 	gs_flash_until:                        f64,
 	gs_account:                            string, // request and catalog owner
+	gs_catalog_revision:                   Maybe(u64), // nil until the catalog for gs_account has loaded
 	gs_group, gs_sender:                   string, // stable group id and validated sender hex
+	gs_sender_explicit:                    bool, // chosen from the picker or entered as a public key
+	gs_sender_match:                       Gs_Sender_Match,
 	gs_sender_input, gs_since, gs_until:   [dynamic]u8,
 	gs_attachment:                         u32, // 0 any, 1 image, 2 video, 3 audio, 4 file, 5 attachment
 	gs_more, gs_loading, gs_append:        bool,
