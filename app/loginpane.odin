@@ -6,10 +6,10 @@ import "core:strings"
 import "nendo"
 import rl "sdlrl"
 
-login_button :: proc(id_str: string, label: string, primary: bool = false) {
+login_button :: proc(id_str: string, label: string, primary: bool = false, stretch: bool = false) {
 	if nendo.box(nendo.id(id_str))(
 	{
-		width = single_pane() ? nendo.grow() : nendo.fit(),
+		width = single_pane() || stretch ? nendo.grow() : nendo.fit(),
 		height = nendo.fit(min = tap_size() ? tap_min() : 0),
 		padding = {left = 18, right = 18, top = 10, bottom = 10},
 		align = {x = .Center, y = .Center},
@@ -20,7 +20,12 @@ login_button :: proc(id_str: string, label: string, primary: bool = false) {
 	) {
 		nendo.text(
 			label,
-			{font = FONT_BODY, size = 16, color = primary ? ON_ACCENT : hovered() ? BG : TEXT},
+			{
+				font = FONT_BODY,
+				size = 16,
+				color = primary ? ON_ACCENT : hovered() ? BG : TEXT,
+				align = .Center,
+			},
 		)
 	}
 }
@@ -50,8 +55,8 @@ login_big_button :: proc(
 	if nendo.box(id)(
 	{
 		width = nendo.grow(max = 560),
-		height = nendo.fixed(52),
-		padding = {top = 2 + down, bottom = 2 - down},
+		height = nendo.fit(min = tap_size() ? max(52, tap_min()) : 52),
+		padding = {left = 10, right = 10, top = 8 + down, bottom = 8 - down},
 		align = {x = .Center, y = .Center},
 		color = fill,
 		radius = rr(10),
@@ -67,6 +72,7 @@ login_big_button :: proc(
 			{
 				font = FONT_TITLE,
 				size = 16,
+				align = .Center,
 				color = state == .Disabled ? TEXT_LO : primary ? ON_ACCENT : TEXT,
 			},
 		)
@@ -102,7 +108,9 @@ busy_bar :: proc(id_str: string, max_width: f32 = 180, index: u32 = 0) {
 	if nendo.box(nendo.id(id_str, index * 3))(
 	{width = nendo.fixed(track), height = nendo.fixed(4), color = ROW_BG, radius = rr(2)},
 	) {
-		if nendo.box(nendo.id(id_str, index * 3 + 1))({width = nendo.fixed(sweep * (track - segment))}) {}
+		if nendo.box(nendo.id(id_str, index * 3 + 1))(
+		{width = nendo.fixed(sweep * (track - segment))},
+		) {}
 		if nendo.box(nendo.id(id_str, index * 3 + 2))(
 		{width = nendo.fixed(segment), height = nendo.fixed(4), color = ACCENT, radius = rr(2)},
 		) {}
@@ -120,7 +128,11 @@ login_progress :: proc(job: ^Auth_Job, stage: Auth_Stage, detail: string) {
 		return
 	}
 	steps := [?]string{N_("Allow permissions"), N_("Connect signer"), N_("Sign in")}
-	loading_stages("LoginSignerSteps", stage == .Approve_Remote ? 0 : stage == .Sign_In ? 2 : 1, steps[:])
+	loading_stages(
+		"LoginSignerSteps",
+		stage == .Approve_Remote ? 0 : stage == .Sign_In ? 2 : 1,
+		steps[:],
+	)
 	nendo.text(
 		tr("Keep your signer open. Approve the connection and requested signatures there."),
 		{font = FONT_BODY, size = 12, color = TEXT_DIM},
@@ -156,12 +168,15 @@ login_starter :: proc(ui: ^Ui_State, job: ^Auth_Job) {
 	case .Create:
 		step := auth_stage(job)
 		nendo.text(
-			step == .Upload_Photo ? tr("Uploading your profile photo") :
-			step == .Publish_Profile ? tr("Publishing your profile") : tr("Creating your account"),
+			step == .Upload_Photo ? tr("Uploading your profile photo") : step == .Publish_Profile ? tr("Publishing your profile") : tr("Creating your account"),
 			heading,
 		)
 		steps := [?]string{N_("Create account"), N_("Upload photo"), N_("Publish profile")}
-		loading_stages("LoginCreateSteps", step == .Upload_Photo ? 1 : step == .Publish_Profile ? 2 : 0, steps[:])
+		loading_stages(
+			"LoginCreateSteps",
+			step == .Upload_Photo ? 1 : step == .Publish_Profile ? 2 : 0,
+			steps[:],
+		)
 	case .Review:
 		nendo.text(tr("Review your public profile"), heading)
 		if nendo.box(nendo.id("LoginStarterProfile"))(
@@ -262,6 +277,35 @@ login_caption :: proc(label: string) {
 login_error_line :: proc(ui: ^Ui_State) {
 	nendo.text(nip46_detail(ui.login_error), {font = FONT_BODY, size = 14, color = DANGER})
 	if !login_input_error {micro_button("LoginErrorCopy", tr("Copy error"))}
+}
+
+@(private)
+login_first_run :: proc(ui: ^Ui_State) -> bool {
+	return(
+		!ui.add_account_open &&
+		len(ui.accounts) == 0 &&
+		len(ui.signed_out_accounts) == 0 &&
+		!accounts_have_tombstones(ui) \
+	)
+}
+
+@(private)
+login_menu_return: string
+
+@(private = "file")
+LOGIN_CHOICES := #partial [Login_Method]struct {
+	id, label: string,
+} {
+	.Create = {"LoginCreate", N_("Create an account")},
+	.Import = {"LoginImportBtn", N_("Import a secret key (nsec)")},
+	.Bunker = {"LoginBunkerBtn", N_("Connect with a bunker link")},
+	.Pair   = {"LoginPairBtn", N_("Pair with a remote signer")},
+}
+
+@(private = "file")
+login_choice :: proc(method: Login_Method) {
+	choice := LOGIN_CHOICES[method]
+	login_big_button(choice.id, tr(choice.label), false)
 }
 
 login_pane :: proc(ui: ^Ui_State) {
@@ -388,9 +432,12 @@ login_pane :: proc(ui: ^Ui_State) {
 			state, detail := auth_job.signer_state.state, auth_job.signer_state.detail
 			heading := tr("Signing you in")
 			#partial switch stage {
-			case .Check_Accounts: heading = tr("Checking accounts on this device")
-			case .Approve_Remote: heading = tr("Saving your signer permissions")
-			case .Prepare_Code: heading = tr("Preparing your pairing code")
+			case .Check_Accounts:
+				heading = tr("Checking accounts on this device")
+			case .Approve_Remote:
+				heading = tr("Saving your signer permissions")
+			case .Prepare_Code:
+				heading = tr("Preparing your pairing code")
 			case .Connect_Signer:
 				if state == "" || state == "ready" || state == "unavailable" {state = "connecting"}
 				heading = nip46_label(state)
@@ -513,7 +560,8 @@ login_pane :: proc(ui: ^Ui_State) {
 						"Backups include your settings, drafts, custom emoji, and themes. Your account keys and message history are not included.",
 					),
 				)
-				if ui.backup_job == nil {micro_button("LoginBackup", tr("Import a local settings backup"))}
+				if ui.backup_job ==
+				   nil {micro_button("LoginBackup", tr("Import a local settings backup"))}
 				micro_button("LoginProxy", tr("Connection settings (SOCKS5 proxy)"))
 			}
 		} else if ui.login_method == .Existing {
@@ -539,10 +587,10 @@ login_pane :: proc(ui: ^Ui_State) {
 				if busy {loading_stages("LoginResumeSteps", stage, RESUME_STAGES[:])}
 			}
 			login_caption(tr("Importing a secret key stores it in the vault on this device."))
-			login_big_button("LoginImportBtn", tr("Import a secret key (nsec)"), false)
+			login_choice(.Import)
 			login_caption(tr("With a remote signer, your secret key stays in your signer."))
-			login_big_button("LoginBunkerBtn", tr("Connect with a bunker link"), false)
-			login_big_button("LoginPairBtn", tr("Pair with a remote signer"), false)
+			login_choice(.Bunker)
+			login_choice(.Pair)
 			login_button("LoginBack", tr("Back"))
 		} else {
 			nendo.text(
