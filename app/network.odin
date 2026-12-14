@@ -831,16 +831,16 @@ relay_list_contains :: proc(relays: []string, input: []u8) -> bool {
 	return false
 }
 
-// Fetch endpoints bypass the SDK's relay-list validation. Keep local ws://
-// relays, ports and paths, but reject malformed authorities before saving.
+// Check syntax without resolving hosts. MDK separately enforces dial policy.
 @(private)
-fetch_relay_valid :: proc(url: string) -> bool {
+relay_url_valid :: proc(url: string, strict_config := false) -> bool {
 	rest: string
 	if len(url) >= 6 &&
 	   strings.equal_fold(
 		   url[:6],
 		   "wss://",
 	   ) {rest = url[6:]} else if len(url) >= 5 && strings.equal_fold(url[:5], "ws://") {rest = url[5:]} else {return false}
+	if strict_config && strings.contains(rest, "://") {return false}
 	for ch, i in url {
 		if unicode.is_space(ch) ||
 		   unicode.is_control(ch) ||
@@ -860,7 +860,7 @@ fetch_relay_valid :: proc(url: string) -> bool {
 	}
 	authority := rest[:end]
 	if at := strings.index_byte(authority, '@'); at >= 0 {
-		if strings.count(authority, "@") != 1 {return false}
+		if strict_config || strings.count(authority, "@") != 1 {return false}
 		authority = authority[at + 1:]
 	}
 	if len(authority) == 0 {return false}
@@ -883,19 +883,24 @@ fetch_relay_valid :: proc(url: string) -> bool {
 			if len(port) == 0 {return false}
 		}
 		if len(host) == 0 {return false}
-		for i := 0; i < len(host); i += 1 {
-			ch := host[i]
-			if ch == '%' {
-				ch = 0
-				for digit in host[i + 1:i + 3] {
-					value := digit >= '0' && digit <= '9' ? digit - '0' : (digit | 32) - 'a' + 10
-					ch = ch * 16 + u8(value)
+		if strict_config {
+			if !boot_relay_host_valid(host) {return false}
+		} else {
+			for i := 0; i < len(host); i += 1 {
+				ch := host[i]
+				if ch == '%' {
+					ch = 0
+					for digit in host[i + 1:i + 3] {
+						value :=
+							digit >= '0' && digit <= '9' ? digit - '0' : (digit | 32) - 'a' + 10
+						ch = ch * 16 + u8(value)
+					}
+					i += 2
 				}
-				i += 2
+				if ch <= ' ' ||
+				   ch == 127 ||
+				   strings.index_byte(":[]/\\?#@<>\"{}|^`", ch) >= 0 {return false}
 			}
-			if ch <= ' ' ||
-			   ch == 127 ||
-			   strings.index_byte(":[]/\\?#@<>\"{}|^`", ch) >= 0 {return false}
 		}
 	}
 	if len(port) > 0 {
@@ -904,6 +909,41 @@ fetch_relay_valid :: proc(url: string) -> bool {
 			if ch < '0' || ch > '9' {return false}
 			n = n * 10 + int(ch - '0')
 			if n > 65535 {return false}
+		}
+	}
+	return true
+}
+
+// Boot accepts plain ASCII DNS labels, without IDNA conversion or IPv4
+// shorthand. Bracketed IPv6 is checked by relay_url_valid.
+@(private = "file")
+boot_relay_host_valid :: proc(host: string) -> bool {
+	if len(host) > 253 || strings.has_suffix(host, ".") {return false}
+	last := host[strings.last_index_byte(host, '.') + 1:]
+	decimal := strings.trim_left(last, "0123456789") == ""
+	hex :=
+		len(last) >= 2 &&
+		strings.equal_fold(last[:2], "0x") &&
+		strings.trim_left(last[2:], "0123456789abcdefABCDEF") == ""
+	if decimal || hex {
+		if strings.count(host, ".") != 3 {return false}
+		_, ok := net.parse_ip4_address(host)
+		return ok
+	}
+
+	labels := host
+	for label in strings.split_iterator(&labels, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label) - 1] == '-' {
+			return false
+		}
+		if len(label) >= 4 && strings.equal_fold(label[:4], "xn--") {return false}
+		for ch in label {
+			if !(ch >= 'a' && ch <= 'z' ||
+				   ch >= 'A' && ch <= 'Z' ||
+				   ch >= '0' && ch <= '9' ||
+				   ch == '-') {
+				return false
+			}
 		}
 	}
 	return true
@@ -989,7 +1029,7 @@ handle_network :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			set_status(ui, tr("Enter a relay URL before adding it."), .Error)
 			return
 		}
-		if !fetch_relay_valid(relay) {
+		if !relay_url_valid(relay) {
 			relay_error_focus = .Fetch
 			relay_error_hash = hash.fnv64a(ui.fetch_input[:])
 			ui.focus = .Fetch
