@@ -96,6 +96,13 @@ KeyboardKey :: enum {
 	F10,
 }
 
+Enter_Key :: enum {
+	None,
+	Plain,
+	Shift,
+	Shortcut,
+}
+
 MouseButton :: enum {
 	LEFT,
 	RIGHT,
@@ -133,6 +140,8 @@ State :: struct {
 	dragged:         bool, // the pointer moved with a button held
 	chars:           [dynamic]rune,
 	preedit:         string,
+	enter_pressed:   Enter_Key,
+	enter_ime:       bool,
 	drop_active:     bool,
 	drop_position:   Vector2, // SDL drop coordinates, independent of mouse motion
 	drop_paths:      [dynamic]string, // incomplete batch, never exposed to callers
@@ -940,6 +949,7 @@ ClearFrameInput :: proc() {
 	state.wheel = {}
 	state.dragged = false
 	clear(&state.chars)
+	state.enter_pressed, state.enter_ime = .None, len(state.preedit) > 0
 	clear_dropped_files()
 	if state.touch_lifting {
 		state.touch_lifting, state.touch_lifted = false, true
@@ -951,7 +961,9 @@ ClearFrameInput :: proc() {
 // held only moves hover, which the layout already shows. Test hooks set
 // the same state, so injected input counts too.
 HadUserInput :: proc() -> bool {
-	if state.dragged || state.wheel != {} || len(state.chars) > 0 {return true}
+	if state.dragged || state.wheel != {} || len(state.chars) > 0 || state.enter_pressed != .None {
+		return true
+	}
 	for key in KeyboardKey {
 		if state.pressed[key] || state.repeated[key] {return true}
 	}
@@ -962,7 +974,7 @@ HadUserInput :: proc() -> bool {
 }
 
 // Pumps events and refreshes per-frame input state.
-WindowShouldClose :: proc(changed: ^bool = nil) -> bool {
+WindowShouldClose :: proc(changed: ^bool = nil, composer_enter := false) -> bool {
 	if changed != nil {changed^ = false}
 	ClearFrameInput()
 
@@ -996,14 +1008,11 @@ WindowShouldClose :: proc(changed: ^bool = nil) -> bool {
 		case .QUIT:
 			state.quit = true
 		case .KEY_DOWN:
-			modifiers :=
-				sdl.KMOD_CTRL |
-				sdl.KMOD_SHIFT |
-				sdl.KMOD_GUI |
-				sdl.KMOD_ALT |
-				sdl.KMOD_MODE |
-				sdl.KMOD_LEVEL5
-			plain := event.key.mod & modifiers == {}
+			mods := event.key.mod & KEY_MODIFIERS
+			plain := mods == {}
+			if composer_enter && !event.key.repeat && enter_scancode(event.key.scancode) {
+				state.enter_pressed = enter_key(mods)
+			}
 			for key in KeyboardKey {
 				if SCANCODES[key] != event.key.scancode {
 					continue
@@ -1093,8 +1102,9 @@ WindowShouldClose :: proc(changed: ^bool = nil) -> bool {
 			state.wheel.x += event.wheel.x
 			state.wheel.y += event.wheel.y
 		case .TEXT_INPUT:
-			// IME commit or plain typing; either way, runes for the app.
+			// Some compose engines emit text after Enter without preedit.
 			for r in string(event.text.text) {
+				if r >= ' ' && state.enter_pressed != .None {state.enter_ime = true}
 				append(&state.chars, r)
 			}
 			set_preedit("")
@@ -1127,6 +1137,7 @@ WindowShouldClose :: proc(changed: ^bool = nil) -> bool {
 				clear(&state.drop_paths)
 			}
 		}
+		if composer_enter && composer_batch_end() {break}
 		// Apply chat navigation before polling input for its destination.
 		if event.type == .KEY_DOWN &&
 		   event.key.mod & sdl.KMOD_CTRL != {} &&
@@ -1143,6 +1154,7 @@ WindowShouldClose :: proc(changed: ^bool = nil) -> bool {
 set_preedit :: proc(text: string) {
 	delete(state.preedit)
 	state.preedit = strings.clone(text)
+	if text != "" {state.enter_ime = true}
 }
 
 // In-progress IME composition, shown at the caret until committed.
@@ -1293,6 +1305,52 @@ IsPlainKeyPressed :: proc(key: KeyboardKey, repeat := false) -> bool {
 	return key in state.plain_pressed || (repeat && key in state.plain_repeated)
 }
 
+@(private = "file")
+KEY_MODIFIERS ::
+	sdl.KMOD_CTRL | sdl.KMOD_SHIFT | sdl.KMOD_GUI | sdl.KMOD_ALT | sdl.KMOD_MODE | sdl.KMOD_LEVEL5
+
+@(private = "file")
+enter_scancode :: proc(code: sdl.Scancode) -> bool {
+	return code == .RETURN || code == .KP_ENTER
+}
+
+// Dispatch Enter with its IME events, apart from actions that can change
+// the conversation, focus, or edit target.
+@(private = "file")
+composer_batch_end :: proc() -> bool {
+	after_enter := state.enter_pressed != .None
+	if !after_enter && !state.m_released[.LEFT] && !state.pressed[.ESCAPE] {return false}
+	next: sdl.Event
+	if sdl.PeepEvents(&next, 1, .PEEKEVENT, .FIRST, .LAST) != 1 {return false}
+	if !after_enter {
+		return next.type == .KEY_DOWN && enter_scancode(next.key.scancode)
+	}
+	#partial switch next.type {
+	case .TEXT_INPUT, .TEXT_EDITING, .TEXT_EDITING_CANDIDATES, .KEY_UP, .USER:
+		return false
+	}
+	return true
+}
+
+@(private = "file")
+enter_key :: proc(mods: sdl.Keymod) -> Enter_Key {
+	shortcut :: sdl.KMOD_GUI when ODIN_OS == .Darwin else sdl.KMOD_CTRL
+	switch {
+	case mods == {}:
+		return .Plain
+	case mods & ~sdl.KMOD_SHIFT == {}:
+		return .Shift
+	case mods & ~shortcut == {}:
+		return .Shortcut
+	}
+	return .None
+}
+
+// Read modifiers from key-down and leave IME-owned Enter out of composer input.
+IsEnterPressed :: proc(key: Enter_Key = .Plain) -> bool {
+	return !state.enter_ime && key == state.enter_pressed
+}
+
 IsKeyDown :: proc(key: KeyboardKey) -> bool {
 	return state.down[key]
 }
@@ -1326,13 +1384,12 @@ PushChar :: proc(r: rune) {
 PushKey :: proc(key: KeyboardKey, down: bool) {
 	state.pressed[key] = down
 	state.down[key] = down
-	if down &&
-	   !state.down[.LEFT_CONTROL] &&
-	   !state.down[.RIGHT_CONTROL] &&
-	   !state.down[.LEFT_SHIFT] &&
-	   !state.down[.RIGHT_SHIFT] &&
-	   !state.down[.LEFT_SUPER] &&
-	   !state.down[.RIGHT_SUPER] {
+	mods: sdl.Keymod
+	if state.down[.LEFT_CONTROL] || state.down[.RIGHT_CONTROL] {mods |= sdl.KMOD_LCTRL}
+	if state.down[.LEFT_SHIFT] || state.down[.RIGHT_SHIFT] {mods |= sdl.KMOD_LSHIFT}
+	if state.down[.LEFT_SUPER] || state.down[.RIGHT_SUPER] {mods |= sdl.KMOD_LGUI}
+	if key == .ENTER {state.enter_pressed = down ? enter_key(mods) : .None}
+	if down && mods == {} {
 		state.plain_pressed += {key}
 	} else {
 		state.plain_pressed -= {key}
