@@ -143,7 +143,7 @@ login_back :: proc(ui: ^Ui_State) {
 	case .Existing, .Create, .Local:
 		ui.login_method = .Menu
 	case .Import, .Bunker, .Pair:
-		ui.login_method = .Existing
+		ui.login_method = login_first_run(ui) ? .Menu : .Existing
 	}
 	login_clear_form(ui)
 	login_pair_clear(ui)
@@ -262,15 +262,20 @@ handle_login :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		if clicked("LoginLocal") && local_signer_found {
 			login_input_error = false
 			start_auth(ui, client, "", .Local)
-		} else if clicked("LoginCreate") {
+			return
+		}
+		if clicked("LoginCreate") {
 			login_input_error = false
 			start_auth(ui, client, "", .Create)
-		} else if clicked("LoginExisting") {
+			return
+		}
+		if clicked("LoginExisting") {
 			ui.login_method = .Existing
 			delete(ui.login_error)
 			ui.login_error = ""
+			return
 		}
-		return
+		if !login_first_run(ui) {return}
 	}
 	if ui.login_method == .Existing {
 		if account_signing_in() == nil {
@@ -281,6 +286,9 @@ handle_login :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				return
 			}
 		}
+	}
+	first_menu := ui.login_method == .Menu && login_first_run(ui)
+	if ui.login_method == .Existing || first_menu {
 		if clicked("LoginImportBtn") {
 			ui.login_method = .Import
 		} else if clicked("LoginBunkerBtn") {
@@ -288,6 +296,11 @@ handle_login :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		} else if clicked("LoginPairBtn") {
 			ui.login_method = .Pair
 			append(&ui.login_input, ..transmute([]u8)string(DEFAULT_RELAYS[0]))
+		}
+		if first_menu && ui.login_method != .Menu {
+			delete(ui.login_error)
+			ui.login_error = ""
+			login_input_error = false
 		}
 		return
 	}
