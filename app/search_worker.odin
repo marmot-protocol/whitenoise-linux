@@ -540,7 +540,14 @@ search_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				job.account == ui.account_ref &&
 				job.revision == search_revision &&
 				!sync.atomic_load(&job.cancel)
-			if catalog_current && job.catalog.only {ui.gs_loading = false}
+			if catalog_current && job.catalog.only {
+				ui.gs_loading = false
+				if job.err != "" && ui.gs_error == "" {
+					ui.gs_error = strings.clone(
+						tr("Couldn't load chats and senders. Please try again."),
+					)
+				}
+			}
 			if catalog_current && job.catalog.ready {
 				job.catalog.ready = false
 				for id, info in job.catalog.profiles {

@@ -1044,6 +1044,30 @@ gs_fresh_roster_name_blocks_ambiguous_sender :: proc(t: ^testing.T) {
 	testing.expect_value(t, profile_cached("peer").pic_url, "new picture")
 }
 
+@(test)
+gs_catalog_failure :: proc(t: ^testing.T) {
+	if !test_isolated("gs_catalog_failure") {return}
+	for error in ([]string{"", "The sender name is ambiguous."}) {
+		ui := Ui_State {
+			account_ref = "account",
+			gs_open     = true,
+			gs_loading  = true,
+		}
+		ui.gs_error = strings.clone(error)
+		job := new(Search_Job)
+		job.account, job.err = strings.clone(ui.account_ref), strings.clone("Store read failed")
+		job.kind, job.revision, job.ready, job.catalog.only = .Global, search_revision, true, true
+		search_active[.Global] = job
+		search_drain(&ui, nil)
+		testing.expect(t, !ui.gs_loading && len(ui.gs_hits) == 0)
+		expected := error == "" ? tr("Couldn't load chats and senders. Please try again.") : error
+		testing.expect_value(t, ui.gs_error, expected)
+		testing.expect(t, search_pending[.Global] == nil, "A failure must wait for retry")
+		search_stop()
+		delete(ui.gs_error)
+	}
+}
+
 @(private)
 gs_test_frame :: proc(ui: ^Ui_State, wheel: nendo.Vector2 = {}) -> []nendo.Render_Command {
 	anim_tick(1.0 / 60)
