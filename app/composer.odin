@@ -1,5 +1,6 @@
 package main
 
+import "core:fmt"
 import "core:strings"
 
 import marmot "../marmot"
@@ -298,6 +299,11 @@ composer_button :: proc(
 }
 
 @(private)
+composer_submit_chord :: proc() -> string {
+	return N_("Cmd+Enter") when ODIN_OS == .Darwin else N_("Ctrl+Enter")
+}
+
+@(private)
 composer_primary :: proc(ui: ^Ui_State, plan: Composer_Plan, surface: Composer_Surface = .Chat) {
 	size := plan.size
 	if surface == .Chat && (ui.search_open || ui.stt.file != nil && ui.stt.message == "") {
@@ -327,10 +333,16 @@ composer_primary :: proc(ui: ^Ui_State, plan: Composer_Plan, surface: Composer_S
 		if ui.composer_editor.drag.source == .None && hovered() {
 			if poll {
 				tooltip(tr("Create poll"))
-			} else if editing {
-				tooltip(tap_size() ? tr("Save") : tr("Enter to save. Shift+Enter for a new line."))
+			} else if ui.prefs.enter_newline {
+				msg :=
+					editing ? N_("%s to save. Enter for a new line.") : N_("%s to send. Enter for a new line.")
+				tooltip(fmt.tprintf(tr(msg), tr(composer_submit_chord())))
+			} else if rl.HasTouch() {
+				tooltip(editing ? tr("Save") : tr("Send"))
 			} else {
-				tooltip(tap_size() ? tr("Send") : tr("Enter to send. Shift+Enter for a new line."))
+				tooltip(
+					editing ? tr("Enter to save. Shift+Enter for a new line.") : tr("Enter to send. Shift+Enter for a new line."),
+				)
 			}
 		}
 		color := ready ? ON_ACCENT : TEXT_LO

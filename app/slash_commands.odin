@@ -144,10 +144,14 @@ handle_slash_menu :: proc(ui: ^Ui_State, typed_len: int) -> bool {
 			scroll_into_view(nendo.id("SlashMenu"), nendo.id("SlashRow", row))
 			return true
 		}
-		if rl.IsKeyPressed(.ENTER) || rl.IsKeyPressed(.TAB) {
+		if rl.IsKeyPressed(.TAB) {
 			slash_pick(ui, menu.rows[menu.selected])
 			return true
 		}
+	}
+	if rl.IsEnterPressed() {
+		slash_pick(ui, menu.rows[menu.selected])
+		return true
 	}
 	if mouse_released() {
 		for row in menu.rows[:menu.count] {

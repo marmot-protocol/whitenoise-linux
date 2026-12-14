@@ -1110,22 +1110,20 @@ handle_chat :: proc(ui: ^Ui_State, client: ^marmot.Client, overview_captured := 
 		}
 	}
 
-	// A phone keyboard's Enter is a line break; sending has its own button.
-	if ui.focus == .Compose &&
-	   blocked_dm == "" &&
-	   rl.IsKeyPressed(.ENTER) &&
-	   (rl.HasTouch() || shift_down()) {
-		ed_begin(ui, &ui.compose)
-		emoticon_swap(&ui.ed)
-		edit.input_text(&ui.ed, "\n")
-		ed_end(ui, &ui.compose)
+	submit_key := false
+	if ui.focus == .Compose && !read_only && blocked_dm == "" && !web_modal.open {
+		plain := rl.IsEnterPressed()
+		newline := ui.prefs.enter_newline || rl.HasTouch()
+		submit_key = ui.prefs.enter_newline ? rl.IsEnterPressed(.Shortcut) : plain && !newline
+		if rl.IsEnterPressed(.Shift) || (plain && newline) {
+			ed_begin(ui, &ui.compose)
+			emoticon_swap(&ui.ed)
+			edit.input_text(&ui.ed, "\n")
+			ed_end(ui, &ui.compose)
+		}
 	}
 
-	send :=
-		blocked_dm == "" &&
-		((rl.IsKeyPressed(.ENTER) && !rl.HasTouch() && !shift_down()) ||
-				composer_clicked("SendBtn") ||
-				test_send_now)
+	send := blocked_dm == "" && (submit_key || composer_clicked("SendBtn") || test_send_now)
 	test_send_now = false
 	if send {send_composer(ui, client, read_only)}
 }
