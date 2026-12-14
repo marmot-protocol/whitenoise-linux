@@ -1907,7 +1907,7 @@ activate_ctx_item :: proc(
 		open_link(ui, message_url(msg))
 		return true
 	}
-	if ui.prefs.tts_enabled && item == nendo.id("CtxRead") {
+	if TTS_AVAILABLE && ui.prefs.tts_enabled && item == nendo.id("CtxRead") {
 		tts_read(ui, msg.body)
 		return false
 	}

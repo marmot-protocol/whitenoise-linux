@@ -1090,7 +1090,7 @@ preview_modal :: proc(ui: ^Ui_State) {
 			},
 			) {
 				if nendo.box(nendo.id("PvHeadPad"))({width = nendo.grow()}) {}
-				if preview.kind == .Message && ui.prefs.tts_enabled {
+				if TTS_AVAILABLE && preview.kind == .Message && ui.prefs.tts_enabled {
 					micro_button("PvRead", tr("Read aloud"))
 				}
 				if preview.kind == .Code && preview.attachment.msg_id == "" {

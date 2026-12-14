@@ -227,6 +227,9 @@ settings_available :: proc(ui: ^Ui_State, section: Settings_Section) -> bool {
 
 @(private)
 settings_task_available :: proc(ui: ^Ui_State, task: Settings_Task) -> bool {
+	when !TTS_AVAILABLE {
+		if task.anchor == "RowTts" {return false}
+	}
 	when !TRANSLATION_AVAILABLE {
 		if strings.has_prefix(task.anchor, "RowTranslation") {return false}
 	}
