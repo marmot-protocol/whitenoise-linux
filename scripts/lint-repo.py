@@ -370,3 +370,80 @@ def check_worker_allocators(errors: list[str]) -> None:
                     )
 
 
+def brace_scope(src: str, position: int) -> int | None:
+    scopes = []
+    for token in GROUP_TOKENS.finditer(src, 0, position):
+        if token.group() == "{":
+            scopes.append(token.start())
+        elif token.group() == "}":
+            scopes.pop()
+    return scopes[-1] if scopes else None
+
+
+def vault_released_under_home_lock(src: str) -> bool:
+    unlocks = list(re.finditer(r"(?:(defer)\s+)?\w+\.unlock\s*\(\s*&test_home_lock\s*\)", src))
+    deferred_unlock = next((m for m in unlocks if m[1]), None)
+    if direct_unlock := next((m for m in unlocks if not m[1]), None):
+        src = src[:direct_unlock.start()]
+        deferred_unlock = None  # Deferred cleanup runs after an explicit unlock.
+
+    cleanup = r"\bvault_(?:lock|delete)\s*\("
+    unlock_scope = brace_scope(src, deferred_unlock.start()) if deferred_unlock else None
+    deferred = []
+    for m in re.finditer(r"\bdefer\s+(?=\{|vault_(?:lock|delete)\s*\()", src):
+        start = m.end()
+        end = group_end(src, start) if src[start] == "{" else src.find(")", start)
+        if re.search(cleanup, src[start:end]):
+            if (
+                deferred_unlock
+                and m.start() > deferred_unlock.start()
+                and brace_scope(src, m.start()) == unlock_scope
+            ):
+                return True  # Same scope, so LIFO closes the vault before releasing the home lock.
+            deferred.append((m.start(), end))
+
+    opened = False
+    for m in re.finditer(r"\bvault_(open|create|unlock|lock|delete)\s*\(", src):
+        if not any(start <= m.start() < end for start, end in deferred):
+            opened = m[1] in ("open", "create", "unlock")
+    return not opened
+
+
+def check_test_fixtures(errors: list[str]) -> None:
+    tests_dir = ROOT / "tests/app"
+    if not tests_dir.is_dir():
+        return
+    for path in sorted(tests_dir.glob("*.odin")):
+        rpath = rel(path)
+        src = mask_odin_literals(path.read_text(encoding="utf-8", errors="replace"))
+        if ("nendo_test_mutex" in src or "test_home_lock" in src) and "testing.fail_now" in src:
+            errors.append(
+                f"{rpath}: testing.fail_now skips deferred unlocks and stalls the test suite; use testing.expect instead."
+            )
+        if path.name != "vault_test.odin" and "os.chmod(" in src:
+            errors.append(
+                f"{rpath}: os.chmod() is bypassed when CI runs as root; trigger failures without chmod (e.g. an obstructing file)."
+            )
+        chunks = re.split(r"(?m)^@(?:test|\(test\))", src)
+        for chunk in chunks[1:]:
+            proc_m = re.search(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*::\s*proc", chunk)
+            pname = proc_m.group(1) if proc_m else "<test>"
+            n_idx = chunk.find("nendo_test_mutex")
+            h_idx = chunk.find("test_home_lock")
+            if n_idx != -1 and h_idx != -1 and h_idx < n_idx:
+                errors.append(
+                    f"{rpath}: test '{pname}' locks test_home_lock before nendo_test_mutex; always take nendo_test_mutex first."
+                )
+            if re.search(r"\bdata_home\s*=", chunk) and not any(
+                guard in chunk
+                for guard in ("test_home_lock", "test_isolated(", "#config(ODIN_TEST_NAMES", "#config(WN_PERF")
+            ):
+                errors.append(
+                    f"{rpath}: test '{pname}' mutates data_home without holding test_home_lock or isolating the process."
+                )
+            if h_idx != -1 and not vault_released_under_home_lock(chunk):
+                errors.append(
+                    f"{rpath}: test '{pname}' opens g_vault under test_home_lock without releasing it (vault_lock/vault_delete) before unlocking."
+                )
+
+
