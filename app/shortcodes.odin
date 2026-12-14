@@ -131,6 +131,7 @@ quick_react_eligible :: proc(ui: ^Ui_State, msg: ^Msg_Ui) -> bool {
 		!msg.deleted &&
 		!msg.system &&
 		!msg.unsupported &&
+		!message_group_reinitialized(ui, msg.group) &&
 		msg.delivery != .PENDING &&
 		msg.delivery != .FAILED &&
 		!message_hidden(ui.hidden, msg.group, msg.id) &&

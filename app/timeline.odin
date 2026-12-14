@@ -504,6 +504,7 @@ system_row :: proc(index: u32, msg: Msg_Ui) {
 				nendo.text(msg.body, {font = FONT_BODY, size = 11, color = TEXT_LO})
 			}
 			if len(msg.sys_added_hex) > 0 &&
+			   (g_ui == nil || !composer_reinitialized(g_ui)) &&
 			   (g_ui == nil || msg.sys_added_hex != g_ui.account_ref) {
 				action_chip("SysWave", index, tr("Wave hi"))
 			}
@@ -924,7 +925,8 @@ msg_run_step_cached :: proc(run: ^Msg_Run, msg: ^Msg_Ui, wrap_w: f32) -> Msg_Hea
 // row's top-right for a continued one.
 @(private = "file")
 msg_actions :: proc(index: u32, msg: Msg_Ui) {
-	if g_ui != nil && g_ui.selected >= 0 && g_ui.chats[g_ui.selected].archived {return}
+	if message_group_reinitialized(g_ui, msg.group) ||
+	   (g_ui != nil && g_ui.selected >= 0 && g_ui.chats[g_ui.selected].archived) {return}
 	// A reply can't carry a thread tag, so thread rows
 	// offer Thread (nesting) instead of Reply.
 	if len(msg.thread_of) == 0 {

@@ -14,6 +14,30 @@ chat_holds_media :: proc(chat: Chat_Row_Ui) -> bool {
 }
 
 @(private)
+message_group_reinitialized :: proc(ui: ^Ui_State, source := "") -> bool {
+	if ui == nil || ui.selected < 0 || ui.selected >= len(ui.chats) {return false}
+	chat := &ui.chats[ui.selected]
+	if source == "" || source == chat.group_id {return chat.reinitialized}
+	if chat.group_id != ui.notes_primary {return false}
+	for group in ui.notes_reinitialized {
+		if group == source {return true}
+	}
+	return false
+}
+
+@(private)
+composer_reinitialized :: proc(ui: ^Ui_State) -> bool {
+	if ui.editing != "" {return message_group_reinitialized(ui, ui.editing_group)}
+	group := composer_message_group(ui)
+	return group != "" && message_group_reinitialized(ui, group)
+}
+
+@(private)
+REINITIALIZED_SEND_TEXT := N_(
+	"You can read this chat's history, but you can't send messages here anymore.",
+)
+
+@(private)
 selected_chat_is_dm :: proc(ui: ^Ui_State) -> bool {
 	return(
 		ui != nil &&
