@@ -11,6 +11,7 @@ import "core:sync"
 import "core:testing"
 import "nendo"
 import rl "sdlrl"
+import sdl "vendor:sdl3"
 
 @(test)
 gs_fold_latin1 :: proc(t: ^testing.T) {
@@ -828,8 +829,65 @@ gs_keyboard_results :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, highlighted, "The selected result needs a visible highlight")
 
+	ui.gs_picker = 2
+	press(&ui, .UP); press(&ui, .ENTER)
+	testing.expect(t, ui.gs_open && ui.gs_result == 12, "The sender picker owns its keys")
+	ui.gs_picker, ui.focus = 0, .GSearch_Sender
+	press(&ui, .UP); press(&ui, .ENTER)
+	testing.expect(t, ui.gs_open && ui.focus == .GSearch_Since && ui.gs_result == 12)
+	ui.focus = .GSearch
+	event: sdl.Event
+	event.type, event.edit.text = .TEXT_EDITING, "検索"
+	if !testing.expect(t, sdl.PushEvent(&event)) {return}
+	rl.WindowShouldClose()
+	press(&ui, .UP); press(&ui, .ENTER)
+	testing.expect(
+		t,
+		ui.gs_open && ui.gs_result == 12,
+		"An IME owns navigation keys while composing",
+	)
+	key_event: sdl.Event
+	key_event.type = .KEY_DOWN
+	for key in ([]sdl.Scancode{.ESCAPE, .UP, .RETURN}) {
+		key_event.key.scancode = key
+		if !testing.expect(t, sdl.PushEvent(&key_event)) {return}
+	}
+	event.edit.text = ""
+	if !testing.expect(t, sdl.PushEvent(&event)) {return}
+	rl.WindowShouldClose()
+	handle_gsearch(&ui, nil)
+	testing.expect(
+		t,
+		ui.gs_open && ui.gs_result == 12,
+		"Keys from composition survive a same-poll clear",
+	)
+	rl.ClearFrameInput()
+
+	view := nendo.scroll(nendo.id("GsList"))
+	view.position.y = 0
+	gs_test_frame(&ui)
+	testing.expect(t, !nendo.element(last_id).found)
 	press(&ui, .ENTER)
-	testing.expect_value(t, ui.jump_id, "11")
+	testing.expect(t, ui.gs_open, "Enter reveals a hidden selection instead of opening it")
+	gs_test_frame(&ui)
+	testing.expect(t, gs_result_visible(11))
+
+	press(&ui, .UP)
+	testing.expect_value(t, ui.gs_result, 11)
+	gs_test_frame(&ui)
+	key_event.key.scancode, key_event.key.repeat = .DOWN, true
+	if !testing.expect(t, sdl.PushEvent(&key_event)) {return}
+	rl.WindowShouldClose()
+	press(&ui, .ENTER)
+	testing.expect_value(t, ui.jump_id, "10")
+	rl.ClearFrameInput()
+
+	ui.gs_open, ui.focus = true, .GSearch
+	gs_refresh(&ui, nil)
+	append(&ui.gs_hits, Gs_Hit{group = strings.clone("group"), msg_id = strings.clone("new top")})
+	gs_test_frame(&ui)
+	press(&ui, .ENTER)
+	testing.expect_value(t, ui.jump_id, "new top")
 }
 
 @(private)
