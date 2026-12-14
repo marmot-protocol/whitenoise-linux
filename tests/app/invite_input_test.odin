@@ -1,6 +1,8 @@
 package main
 
+import marmot "../marmot"
 import "base:runtime"
+import "core:os"
 import "core:strings"
 import "core:testing"
 import "core:text/edit"
@@ -157,5 +159,54 @@ invite_input_dispatch :: proc(t: ^testing.T) {
 		handle_members(&ui, nil)
 		rl.PushKey(.ENTER, false)
 		testing.expect_value(t, ui.client_status, "")
+	}
+
+	dir, err := os.make_directory_temp("", "wn-invite-input-*", context.temp_allocator)
+	if !testing.expect_value(t, err, nil) {return}
+	defer os.remove_all(dir)
+	deployment: ^marmot.Deployment
+	if !testing.expect_value(
+		t,
+		marmot.deployment_white_noise(&deployment),
+		marmot.Status.OK,
+	) {return}
+	defer marmot.deployment_free(deployment)
+	client: ^marmot.Client
+	store := vault_secret_store()
+	if !testing.expect_value(
+		t,
+		marmot.client_new_with_secret_store(
+			strings.clone_to_cstring(dir, context.temp_allocator),
+			nil,
+			0,
+			&store,
+			deployment,
+			&client,
+		),
+		marmot.Status.OK,
+	) {return}
+	defer marmot.client_free(client)
+
+	for focus in ([]Focus{.Invite, .Rename}) {
+		ui.info_tab = focus == .Invite ? .Members : .Settings
+		ui.focus = focus
+		buf := active_buf(&ui)
+		ed_set(&ui, buf, "Saved draft")
+		ui.group_relays_status = .Loading
+		frame(&ui)
+		text_field_live = false
+		rl.PushChar('!')
+		handle_chat(&ui, client)
+		testing.expect_value(t, string(buf[:]), "Saved draft")
+		testing.expect(t, !text_field_live)
+		// The next SDL frame discards input that no field consumed.
+		for rl.GetCharPressed() != 0 {}
+
+		ui.group_relays_status = .Ready
+		frame(&ui)
+		rl.PushChar('?')
+		handle_chat(&ui, client)
+		testing.expect_value(t, string(buf[:]), "Saved draft?")
+		testing.expect(t, text_field_live)
 	}
 }
