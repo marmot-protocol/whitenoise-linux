@@ -454,7 +454,7 @@ profile_adopt_name :: proc(ui: ^Ui_State, hex, name: string, at: time.Tick) {
 	delete(old_name)
 }
 
-// Takes ownership of info. Keep unchanged strings and UI editor indices stable.
+// Takes ownership of a full snapshot stamped before the profile read.
 @(private)
 update_profile :: proc(ui: ^Ui_State, hex: string, snapshot: Profile_Info) -> bool {
 	old := profile_cache[hex]

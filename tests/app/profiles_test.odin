@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "core:time"
 
 @(test)
 profiles_loading_alias :: proc(t: ^testing.T) {
@@ -41,6 +42,8 @@ profiles_update_live_views :: proc(t: ^testing.T) {
 	defer profile_session_clear()
 	hex := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	register_starter_pic(hex, "Before", "", {})
+	starter_at := profile_cached(hex).name_at
+	published_at := time.tick_add(starter_at, time.Millisecond)
 	ui := Ui_State {
 		account_ref = hex,
 		peer_hex    = hex,
@@ -68,6 +71,7 @@ profiles_update_live_views :: proc(t: ^testing.T) {
 
 	info := Profile_Info {
 		name    = strings.clone("After"),
+		name_at = published_at,
 		pic_url = strings.clone("https://example.org/new.png"),
 		nip05   = strings.clone("after@example.org"),
 	}
@@ -97,14 +101,32 @@ profiles_update_live_views :: proc(t: ^testing.T) {
 			hex,
 			{
 				name = strings.clone(info.name),
+				name_at = published_at,
 				pic_url = strings.clone(info.pic_url),
 				nip05 = strings.clone(info.nip05),
 			},
 		),
 	)
 	testing.expect_value(t, raw_data(ui.members[0].pic_url), before)
+	testing.expect(
+		t,
+		!update_profile(
+			&ui,
+			hex,
+			{
+				name = strings.clone("Before"),
+				name_at = starter_at,
+				pic_url = strings.clone(info.pic_url),
+				nip05 = strings.clone(info.nip05),
+			},
+		),
+	)
+	testing.expect_value(t, ui.contacts[0].name, "After")
 	delete_key(&ui.nicknames, hex)
-	testing.expect(t, update_profile(&ui, hex, {}))
+	testing.expect(
+		t,
+		update_profile(&ui, hex, {name_at = time.tick_add(published_at, time.Millisecond)}),
+	)
 	testing.expect_value(t, ui.members[0].name, profile_label(nil, hex))
 	testing.expect_value(t, ui.contacts[0].name, profile_label(nil, hex))
 	testing.expect_value(t, ui.peer_name, profile_label(nil, hex))
