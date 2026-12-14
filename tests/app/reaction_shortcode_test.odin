@@ -80,7 +80,12 @@ quick_reaction_from_history :: proc(t: ^testing.T) {
 	memory: []u8
 	init_layout(&memory, 32768, {1024, 700})
 	defer {nendo.set_context(nil); delete(memory)}
-	ui := Ui_State{page = .Chats, row_menu = -1, member_menu = -1, account_ref = "test"}
+	ui := Ui_State {
+		page        = .Chats,
+		row_menu    = -1,
+		member_menu = -1,
+		account_ref = "test",
+	}
 	ui.prefs = default_prefs(); ui.prefs.reduce_motion = true
 	g_ui, g_prefs = &ui, &ui.prefs
 	append(&ui.accounts, Account_Row_Ui{id_hex = ui.account_ref, name = "Test account"})
@@ -106,13 +111,16 @@ quick_reaction_from_history :: proc(t: ^testing.T) {
 		g_ui, g_prefs = nil, nil
 	}
 	for i in 0 ..< 40 {
-		append(&ui.messages, Msg_Ui{
-			id = fmt.aprintf("history-%d", i),
-			sender = fmt.aprintf("Sender %d", i),
-			body = fmt.aprintf("History message %d", i),
-			at = strings.clone("12:00"),
-			sort_at = u64(i + 1) * 600,
-		})
+		append(
+			&ui.messages,
+			Msg_Ui {
+				id = fmt.aprintf("history-%d", i),
+				sender = fmt.aprintf("Sender %d", i),
+				body = fmt.aprintf("History message %d", i),
+				at = strings.clone("12:00"),
+				sort_at = u64(i + 1) * 600,
+			},
+		)
 	}
 	ui.tl_has_after = true
 	anim_tick(1.0 / 60)
@@ -121,7 +129,9 @@ quick_reaction_from_history :: proc(t: ^testing.T) {
 	old := ""
 	for msg, i in ui.messages {
 		row := nendo.element(nendo.id("MsgRow", u32(i)))
-		if row.found && row.rect.y < view.y + view.height && row.rect.y + row.rect.height > view.y {
+		if row.found &&
+		   row.rect.y < view.y + view.height &&
+		   row.rect.y + row.rect.height > view.y {
 			old = msg.id
 		}
 	}
@@ -131,10 +141,15 @@ quick_reaction_from_history :: proc(t: ^testing.T) {
 	edit_text(&ui, &ui.compose, true)
 
 	// A later arrival and scroll both change the visible candidate, not the draft.
-	append(&ui.messages, Msg_Ui{
-		id = strings.clone("arrival"), sender = strings.clone("New sender"),
-		body = strings.clone("New arrival"), sort_at = 100_000,
-	})
+	append(
+		&ui.messages,
+		Msg_Ui {
+			id = strings.clone("arrival"),
+			sender = strings.clone("New sender"),
+			body = strings.clone("New arrival"),
+			sort_at = 100_000,
+		},
+	)
 	scroll := nendo.scroll(nendo.id("Timeline"))
 	scroll.position.y = -max(0, scroll.content.height - scroll.viewport.height)
 	for _ in 0 ..< 3 {build_layout(&ui, 0)}
