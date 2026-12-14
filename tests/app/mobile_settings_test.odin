@@ -147,7 +147,12 @@ mobile_settings_viewport :: proc(t: ^testing.T) {
 		ui.profile.editing = false
 		for _ in 0 ..< 3 {mobile_settings_profile_frame(&ui)}
 		mobile_settings_inside(t, nendo.id("ProfileKvValue", 0), viewport, .Width)
-		mobile_settings_inside(t, nendo.id("SignOutBtn"), viewport, .Width)
+		mobile_settings_inside(
+			t,
+			nendo.id(single_pane() ? "ProfileAccounts" : "SignOutBtn"),
+			viewport,
+			.Width,
+		)
 		if single_pane() {
 			value := nendo.scroll(nendo.id("ProfileKvValue", 0))
 			testing.expect(

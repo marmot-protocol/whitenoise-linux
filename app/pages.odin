@@ -1248,6 +1248,10 @@ handle_accounts :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		}
 		return
 	}
+	if single_pane() {
+		if clicked("SignOutBtn") {account_ask_sign_out(ui); return}
+		if clicked("SignOutWipeBtn") {account_ask_sign_out(ui, wipe = true); return}
+	}
 	if clicked("AddAccountBtn") {
 		ui.accounts_open = false
 		open_add_account(ui)

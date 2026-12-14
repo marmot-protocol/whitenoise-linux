@@ -421,6 +421,23 @@ status_bar_viewports :: proc(t: ^testing.T) {
 						)
 					}
 					if page == .Profile {
+						scroll := nendo.scroll(viewport)
+						track := nendo.element(nendo.id("ScrollTrack", viewport.id))
+						thumb := nendo.element(nendo.id("ScrollThumb", viewport.id))
+						overflow := scroll.content.height > scroll.viewport.height
+						testing.expect(t, scroll.found && (size[1] != 480 || overflow))
+						testing.expect_value(t, track.found, overflow)
+						if overflow {
+							testing.expect(
+								t,
+								thumb.found &&
+								thumb.rect.width >= 10 &&
+								thumb.rect.height < track.rect.height &&
+								abs(track.rect.y - box.y) < 0.1 &&
+								abs(track.rect.y + track.rect.height - box.y - box.height) < 0.1,
+								"Profile must show a scrollbar gutter with room to scroll above the status bar",
+							)
+						}
 						avatar := nendo.element(nendo.id("ProfileAvatarPick")).rect
 						y := status.y + status.height - 2
 						if avatar.y <= y && avatar.y + avatar.height > y {
@@ -452,7 +469,10 @@ status_bar_viewports :: proc(t: ^testing.T) {
 							rl.UnloadImage(image)
 						}
 					}
-					target := nendo.id(page == .Profile ? "SignOutBtn" : "ZoomMinus")
+					target := nendo.id("ZoomMinus")
+					if page == .Profile {
+						target = nendo.id(single_pane() ? "ProfileAccounts" : "SignOutBtn")
+					}
 					if page == .Settings && section == .Folders {
 						board := nendo.id("FolderBoard")
 						if data := nendo.scroll(viewport); data.found {
