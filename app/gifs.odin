@@ -143,9 +143,9 @@ gif_valid :: proc(bytes: []u8) -> bool {
 @(private)
 giphy_message_url :: proc(body: string) -> string {
 	text := strings.trim_space(body)
+	if !strings.has_prefix(text, "https://") {return ""}
 	end, url, ok := url_at(text, 0)
 	if !ok ||
-	   !strings.has_prefix(url, "https://") ||
 	   end == len(text) ||
 	   text[end] > ' ' ||
 	   strings.trim_space(text[end:]) != "via GIPHY" {return ""}
@@ -166,26 +166,44 @@ giphy_message_url :: proc(body: string) -> string {
 }
 
 @(private)
-giphy_message :: proc(index: u32, body: string) -> bool {
-	if g_ui == nil || !g_ui.prefs.link_previews {
-		return false
+giphy_load_id :: proc(message, group, url: string) -> nendo.Id {
+	return nendo.id("MsgGiphyLoad", nendo.id(url, message_seed(message, group)).id)
+}
+
+@(private = "file")
+giphy_ready :: proc(view: ^Video_View) -> bool {
+	return view != nil && !view.failed && view.w > 0 && view.h > 0
+}
+
+@(private)
+giphy_load :: proc(url: string, source: External_Gif) {
+	key := Media_Key{url, .Loop}
+	if media_inflight[key] {return}
+	if view, seen := video_views[key]; seen {
+		if source != .Manual || giphy_ready(view) {return}
+		old, _ := delete_key(&video_views, key)
+		delete(old.key)
+		if view != nil {video_view_free(view)}
 	}
+	job := new(Media_Job)
+	job^ = {
+		key          = strings.clone(url),
+		kind         = .Loop,
+		external_gif = source,
+		queued_at    = time.tick_now(),
+	}
+	media_inflight[Media_Key{job.key, .Loop}] = true
+	append(&media_jobs, job)
+}
+
+@(private)
+giphy_message :: proc(index: u32, body: string) -> bool {
+	if g_ui == nil || !g_ui.prefs.link_previews {return false}
 	url := giphy_message_url(body)
 	if url == "" {return false}
-	cached, seen := media_cached(.Loop, url)
-	if !seen && !media_inflight[Media_Key{url, .Loop}] {
-		job := new(Media_Job)
-		job^ = {
-			key          = strings.clone(url),
-			kind         = .Loop,
-			external_gif = true,
-			queued_at    = time.tick_now(),
-		}
-		media_inflight[Media_Key{job.key, .Loop}] = true
-		append(&media_jobs, job)
-	}
-	view := (^Video_View)(cached)
-	if view == nil || view.failed || view.w <= 0 || view.h <= 0 {return false}
+	view, seen := video_views[Media_Key{url, .Loop}]
+	if !seen {giphy_load(url, .Automatic)}
+	if !giphy_ready(view) {return false}
 	ratio := f32(view.w) / f32(view.h)
 	if nendo.box(nendo.id("MsgGiphy", index))(
 	{
