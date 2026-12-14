@@ -26,6 +26,47 @@ just translations      # merge new strings into the catalogs, on a translation b
 
 `just dev [data-dir]` and `just run [data-dir]` accept an optional data directory. The shell implementations live under `scripts/`; CI and packaging call them directly.
 
+## Test against your own relay and signer
+
+The app reads these overrides once per process, or once per library reload
+under `just dev`. Leave both unset for White Noise's default endpoints and
+public-only relay policy.
+
+- `WN_RELAYS` replaces the default and onboarding relay lists and directs
+  discovery to those relays. Supply comma-separated `ws://` or `wss://`
+  URLs with plain ASCII hostnames or IP literals, without credentials or
+  internationalized names. An empty value keeps defaults. A malformed
+  entry stops runtime startup and reports its position in the list. Saved
+  Settings → Network lists and media endpoints do not change.
+- Set `WN_ALLOW_LOOPBACK_RELAYS` to exactly `1` or `true` to allow loopback
+  endpoints such as `ws://localhost:10547` and `ws://127.0.0.1:10547`. This
+  does not allow LAN, other private, link-local, CGNAT, or plaintext public
+  relay connections.
+
+### Run the signer walkthrough on Linux
+
+Use a separate data directory and `XDG_CONFIG_HOME` so the app does not open
+your usual vault or settings. Generate a throwaway signer key with
+`nak key generate` and use the hex key it prints. A successful bunker
+sign-in saves the signer session in the temporary profile.
+
+Run the relay, signer, and app in separate terminals:
+
+```sh
+# Terminal 1: start the local relay.
+nak serve --port 10547
+
+# Terminal 2: start the signer.
+nak bunker --sec <signer-key> ws://localhost:10547
+
+# Terminal 3: start the app with a temporary profile.
+d=$(mktemp -d)
+XDG_CONFIG_HOME="$d/config" WN_ALLOW_LOOPBACK_RELAYS=1 WN_RELAYS=ws://localhost:10547 just run "$d/data"
+```
+
+Paste the `bunker://` URI from terminal 2 into the app. A bunker's
+`switch_relays` response is subject to the same relay policy.
+
 ## What `just dev` keeps across a reload
 
 `just dev` keeps the SDL window and vault unlock across code reloads. It rebuilds the UI and runtime from saved settings and drafts, so transient dialogs and playback reset.
