@@ -199,9 +199,12 @@ login_input_required :: proc(t: ^testing.T) {
 	)
 	if !testing.expect(t, policy_err == nil) {return}
 	defer os.remove_all(policy_home)
+	policy_previous_home := data_home
+	data_home = policy_home
+	defer if data_home == policy_home {vault_lock(); data_home = policy_previous_home}
+	if !testing.expect_value(t, vault_create("disposable-test-password"), Vault_Err.None) {return}
 	policy_client := offline_relay_test_client(t, policy_home)
 	if policy_client == nil {return}
-	defer marmot.client_free(policy_client)
 	bunker :: "bunker://79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
 	for attempt in ([]struct {
 			url, feedback: string,
@@ -245,6 +248,9 @@ login_input_required :: proc(t: ^testing.T) {
 		),
 		"",
 	)
+	marmot.client_free(policy_client)
+	vault_lock()
+	data_home = policy_previous_home
 	for expected in ([]Login_Method{.Existing, .Menu}) {
 		for _ in 0 ..< 3 {frame(&ui)}
 		click(t, &ui, &client, "LoginBack")
