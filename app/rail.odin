@@ -51,7 +51,6 @@ rail_content :: proc(ui: ^Ui_State, page: Page) {
 		if page == .Profile {
 			profile_rail(ui)
 		} else {
-			// Section header: CHATS/CONTACTS count + new-chat button.
 			if nendo.box(nendo.id("RailHead"))(
 			{
 				width = nendo.grow(),
@@ -118,19 +117,10 @@ rail_content :: proc(ui: ^Ui_State, page: Page) {
 					) {
 						nendo.text(ICON_SEARCH, {font = FONT_ICON, size = 12, color = TEXT_DIM})
 					}
-					if nendo.box(nendo.id("NewChatBtn"))(
-					{
-						width = nendo.fit(min = tap_size() ? tap_min() : 0),
-						height = nendo.fit(min = tap_size() ? tap_min() : 0),
-						padding = {left = 8, right = 8, top = 3, bottom = 3},
-						align = {x = .Center, y = .Center},
-						color = hovered() ? HOVER : {},
-						radius = rr(7),
-					},
-					) {
-						nendo.text("+", {font = FONT_TITLE, size = 18, color = ACCENT})
-					}
 				}
+			}
+			if page == .Chats {
+				login_button("NewChatBtn", tr("New chat"), primary = true)
 			}
 			// Chat filter.
 			if nendo.box(nendo.id("FilterBox"))(
@@ -231,7 +221,10 @@ rail_content :: proc(ui: ^Ui_State, page: Page) {
 			empty := contacts_empty(len(ui.contacts), len(contact_rows), len(ui.sidebar_filter))
 			loading := empty == .No_Contacts && contacts_job != nil
 			if loading {
-				nendo.text(tr("Loading your contacts"), {font = FONT_BODY, size = 13, color = TEXT_DIM})
+				nendo.text(
+					tr("Loading your contacts"),
+					{font = FONT_BODY, size = 13, color = TEXT_DIM},
+				)
 				busy_bar("ContactsRailBusy")
 			} else if empty != .None {
 				nendo.text(
