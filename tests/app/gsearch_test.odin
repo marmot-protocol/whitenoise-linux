@@ -6,9 +6,11 @@ import marmot "../marmot"
 import "base:runtime"
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "core:time"
 import "nendo"
 import rl "sdlrl"
 import sdl "vendor:sdl3"
@@ -888,6 +890,102 @@ gs_keyboard_results :: proc(t: ^testing.T) {
 	gs_test_frame(&ui)
 	press(&ui, .ENTER)
 	testing.expect_value(t, ui.jump_id, "new top")
+}
+
+@(test)
+gs_reopens_sender_filter :: proc(t: ^testing.T) {
+	if !test_isolated("gs_reopens_sender_filter") {return}
+	context.allocator = runtime.default_context().allocator
+	memory: []u8
+	previous := nendo.current_context()
+	init_layout(&memory, 512, {390, 470})
+	defer {nendo.set_context(previous); delete(memory)}
+	ui := Ui_State {
+		account_ref = "own",
+		gs_account = strings.clone("own"),
+		profile = {name = "Alice"},
+		gs_sender = strings.clone("own"),
+		gs_cursor_id = strings.clone("old page"),
+		gs_more = true,
+		gs_append = true,
+	}
+	append(&ui.gs_chats, Chat_Row_Ui{group_id = "group"})
+	append(&ui.gs_sender_input, "Alice")
+	append(&ui.gs_hits, Gs_Hit{msg_id = strings.clone("an old result")})
+	append(&ui.contacts, Contact_Ui{id_hex = "other", name = "Alice"})
+	defer {
+		delete(ui.gs_account); delete(ui.gs_chats); delete(ui.contacts); delete(ui.gs_sender)
+		delete(ui.gs_sender_input); delete(ui.gs_error); delete(ui.gs_cursor_id)
+		for id in ui.gs_senders {delete(id)}
+		delete(ui.gs_senders)
+		gs_clear_hits(&ui); delete(ui.gs_hits)
+	}
+	gs_open_modal(&ui)
+	handle_gsearch(&ui, nil)
+	testing.expect(t, ui.gs_error != "" && len(ui.gs_hits) == 0 && ui.gs_sender == "")
+	testing.expect(t, ui.gs_cursor_id == "" && !ui.gs_append && !ui.gs_more && !ui.gs_loading)
+
+	gs_close(&ui)
+	clear(&ui.contacts)
+	gs_open_modal(&ui)
+	handle_gsearch(&ui, nil)
+	testing.expect_value(t, ui.gs_error, "")
+	testing.expect_value(t, ui.gs_sender, "own")
+
+	defer profile_session_clear()
+	profile_adopt_name(&ui, "own", strings.clone("New Alice"), time.tick_now())
+	testing.expect(t, gs_recheck_sender(&ui, nil))
+	testing.expect_value(t, ui.gs_sender_match, Gs_Sender_Match.Unmatched)
+	gs_close(&ui)
+	clear(&ui.gs_sender_input); append(&ui.gs_sender_input, "New Alice")
+	gs_open_modal(&ui)
+	handle_gsearch(&ui, nil)
+	testing.expect_value(t, ui.gs_sender, "own")
+
+	contacts: [dynamic]Contact_Ui
+	append(
+		&contacts,
+		Contact_Ui{id_hex = strings.clone("new contact"), name = strings.clone("New Alice")},
+	)
+	contacts_replace(&ui, &contacts)
+	defer nc_contacts_free(&ui.contacts)
+	testing.expect_value(t, ui.gs_sender_match, Gs_Sender_Match.Ambiguous)
+	testing.expect(t, ui.gs_error != "" && ui.gs_sender == "")
+	testing.expect(t, slice.contains(ui.gs_senders[:], "new contact"))
+}
+
+@(test)
+gs_fresh_roster_name_blocks_ambiguous_sender :: proc(t: ^testing.T) {
+	if !test_isolated("gs_fresh_roster_name_blocks_ambiguous_sender") {return}
+	context.allocator = runtime.default_context().allocator
+	defer profile_session_clear()
+	ui := Ui_State {
+		account_ref = "own",
+		profile = {name = "Alice"},
+	}
+	defer {delete(ui.gs_sender_input); delete(ui.gs_senders)}
+	append(&ui.gs_sender_input, "Alice")
+	append(&ui.gs_senders, "peer")
+	old := time.tick_now()
+	profile_info(nil, "peer")
+	update_profile(
+		&ui,
+		"peer",
+		{name = strings.clone("Original"), name_at = old, pic_url = strings.clone("picture")},
+	)
+	profile_adopt_name(&ui, "peer", strings.clone("Alice"), time.tick_add(old, time.Millisecond))
+	_, match := gs_sender_key(&ui)
+	testing.expect_value(t, match, Gs_Sender_Match.Ambiguous)
+	testing.expect_value(t, profile_cached("peer").pic_url, "picture")
+
+	update_profile(
+		&ui,
+		"peer",
+		{name = strings.clone("Original"), name_at = old, pic_url = strings.clone("new picture")},
+	)
+	_, match = gs_sender_key(&ui)
+	testing.expect_value(t, match, Gs_Sender_Match.Ambiguous)
+	testing.expect_value(t, profile_cached("peer").pic_url, "new picture")
 }
 
 @(private)
