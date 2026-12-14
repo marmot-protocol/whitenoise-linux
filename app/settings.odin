@@ -49,6 +49,7 @@ Prefs :: struct {
 	gm_text:               string, // GM button message; "" sends GM_DEFAULT
 	gm_sent:               map[string]i64, // group id → local day of its last GM, today's only
 	composer:              Composer_Config,
+	enter_inserts_newline: bool,
 	// Notifications
 	notify_desktop:        bool,
 	notify_sound:          bool,

@@ -1,5 +1,5 @@
 // Classic ASCII emoticons become emoji in the composer once the token
-// is finished: a typed space, a Shift+Enter newline, or the send.
+// is finished: a space, a newline, or a send.
 //
 //   "hi :)"  --space-->  "hi 🙂 "
 //   "ok :D"  --Enter-->  sends "ok 😃"
