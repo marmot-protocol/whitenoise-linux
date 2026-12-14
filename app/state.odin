@@ -780,6 +780,7 @@ Ui_State :: struct {
 	replying_group:                        string,
 	reply_revision:                        u64, // changes even when the same message is selected again
 	reply_hint:                            string, // preview text for the reply banner
+	composer_cancelled_frame:              Maybe(u32),
 	show_members:                          bool, // group info page open
 	info_tab:                              Info_Tab, // which half of it
 	group_files_open:                      bool,

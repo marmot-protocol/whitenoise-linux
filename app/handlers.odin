@@ -2040,9 +2040,14 @@ close_reinitialized_composer :: proc(ui: ^Ui_State) {
 		}
 		if picker_read_only {close_picker(ui)}
 	}
-	if ui.replying != "" && message_group_reinitialized(ui, ui.replying_group) {
+	reply_closed := ui.replying != "" && message_group_reinitialized(ui, ui.replying_group)
+	if reply_closed {
 		clear_reply(ui)
 		quick_react_new_route(ui)
+	}
+	if read_only || reply_closed {
+		composer_cancel_press(ui)
+		if ui.confirm.kind == .Say_GM {confirm_close(ui)}
 	}
 	if !read_only {return}
 	poll_close(ui)
