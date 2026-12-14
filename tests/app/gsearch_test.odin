@@ -765,6 +765,73 @@ gs_virtual_results :: proc(t: ^testing.T) {
 	testing.expect(t, found_tail)
 }
 
+@(test)
+gs_keyboard_results :: proc(t: ^testing.T) {
+	if !test_isolated("gs_keyboard_results") {return}
+	context.allocator = runtime.default_context().allocator
+	rl.InitWindow(390, 470, "Keyboard search")
+	defer rl.CloseWindow()
+	UI_ZOOM, UI_SCALE = 1, 1
+	init_fonts(); load_themes(); apply_theme(0, 0)
+	previous := nendo.current_context()
+	memory: []u8
+	init_layout(&memory, 32768, {390, 470})
+	defer {nendo.set_context(previous); delete(memory)}
+	ui := Ui_State {
+		focus            = .GSearch,
+		gs_open          = true,
+		gs_filters_open  = true,
+		gs_group         = "group",
+		selected         = -1,
+		timeline_loading = true,
+	}
+	ui.prefs.reduce_motion = true
+	append(&ui.chats, Chat_Row_Ui{group_id = "group"})
+	for i in 0 ..< 12 {
+		append(
+			&ui.gs_hits,
+			Gs_Hit {
+				group = strings.clone("group"),
+				msg_id = fmt.aprintf("%d", i),
+				title = strings.clone("History"),
+			},
+		)
+	}
+	g_ui, g_prefs = &ui, &ui.prefs
+	defer {
+		g_ui, g_prefs = nil, nil
+		gs_clear_hits(&ui); delete(ui.gs_hits); gs_layout_free(&ui.gs_layout)
+		delete(ui.chats); delete(ui.jump_id); delete(ui.prefs.last_chat); delete(ui.unread_mark_id)
+	}
+	press :: proc(ui: ^Ui_State, key: rl.KeyboardKey) {
+		rl.PushKey(key, true)
+		handle_gsearch(ui, nil)
+		rl.PushKey(key, false)
+	}
+	gs_test_frame(&ui)
+	last_id := nendo.id("GsHit", 11)
+	testing.expect(t, !nendo.element(last_id).found)
+	press(&ui, .UP)
+	commands := gs_test_frame(&ui)
+	last := nendo.element(last_id)
+	body := nendo.element(nendo.id("GsBody")).rect
+	testing.expect(
+		t,
+		last.found &&
+		last.rect.y >= body.y &&
+		last.rect.y + last.rect.height <= body.y + body.height + 0.01,
+	)
+	highlighted := false
+	for cmd in commands {
+		highlighted ||=
+			cmd.id == last_id.id && cmd.kind == .Rectangle && cmd.rectangle.color == SELECTED
+	}
+	testing.expect(t, highlighted, "The selected result needs a visible highlight")
+
+	press(&ui, .ENTER)
+	testing.expect_value(t, ui.jump_id, "11")
+}
+
 @(private)
 gs_test_frame :: proc(ui: ^Ui_State, wheel: nendo.Vector2 = {}) -> []nendo.Render_Command {
 	anim_tick(1.0 / 60)
