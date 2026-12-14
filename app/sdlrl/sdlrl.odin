@@ -121,6 +121,7 @@ State :: struct {
 	repeated:        [KeyboardKey]bool,
 	plain_pressed:   bit_set[KeyboardKey],
 	plain_repeated:  bit_set[KeyboardKey],
+	ime_keys:        bit_set[KeyboardKey],
 	down:            [KeyboardKey]bool,
 	m_pressed:       [MouseButton]bool,
 	m_released:      [MouseButton]bool,
@@ -931,7 +932,7 @@ ClearFrameInput :: proc() {
 		state.pressed[key] = false
 		state.repeated[key] = false
 	}
-	state.plain_pressed, state.plain_repeated = {}, {}
+	state.plain_pressed, state.plain_repeated, state.ime_keys = {}, {}, {}
 	for button in MouseButton {
 		state.m_pressed[button] = false
 		state.m_released[button] = false
@@ -1009,6 +1010,7 @@ WindowShouldClose :: proc(changed: ^bool = nil) -> bool {
 					continue
 				}
 				state.down[key] = true
+				if state.preedit != "" {state.ime_keys += {key}}
 				if event.key.repeat {
 					state.repeated[key] = true
 					if plain {state.plain_repeated += {key}}
@@ -1148,6 +1150,12 @@ set_preedit :: proc(text: string) {
 // In-progress IME composition, shown at the caret until committed.
 Preedit :: proc() -> string {
 	return state.preedit
+}
+
+// A key pressed during composition stays owned by the IME even if a
+// later text event in the same poll clears the preedit.
+ImeKeyOwned :: proc(key: KeyboardKey) -> bool {
+	return state.preedit != "" || key in state.ime_keys
 }
 
 BeginDrawing :: proc(clear_bg := true) {
