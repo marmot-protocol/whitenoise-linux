@@ -150,7 +150,7 @@ notify_mode_sync :: proc(t: ^testing.T) {
 	relays := []cstring{"wss://127.0.0.1:9"}
 	options := marmot.Client_Options {
 		store        = &store,
-		relay_policy = 1,
+		relay_policy = .ALLOW_LOOPBACK,
 	}
 	root := strings.clone_to_cstring(dir, context.temp_allocator)
 	client: ^marmot.Client

@@ -253,9 +253,16 @@ Secret_Store :: struct {
 	destroy:                   proc "c" (user_data: rawptr),
 }
 
+// C ABI: MarmotRelayPolicy. ALLOW_LOOPBACK still uses MDK's dial safety policy.
+Relay_Policy :: enum u32 {
+	PUBLIC_ONLY,
+	ALLOW_LOOPBACK,
+	ALLOW_LOOPBACK_RELAYS_AND_BLOBS,
+}
+
 // Borrowed during construction; zero fields preserve MDK's native defaults.
 Client_Options :: struct {
-	relay_policy:                      u32,
+	relay_policy:                      Relay_Policy,
 	cursor_persistence:                u32,
 	client_name:                       cstring,
 	store:                             ^Secret_Store,
@@ -2079,6 +2086,7 @@ Audit_Otlp_Config_V5 :: struct {
 foreign lib {
 	deployment_white_noise :: proc(out: ^^Deployment) -> Status ---
 	deployment_free :: proc(deployment: ^Deployment) ---
+	deployment_set_discovery_indexer_relays :: proc(deployment: ^Deployment, relays: [^]cstring, relays_len: uint) -> Status ---
 	client_new_with_configuration :: proc(root_path: cstring, relay_urls: [^]cstring, relay_urls_len: uint, options: ^Client_Options, deployment: ^Deployment, out_client: ^^Client) -> Status ---
 	client_new :: proc(root_path: cstring, relay_urls: [^]cstring, relay_urls_len: uint, deployment: ^Deployment, out_client: ^^Client) -> Status ---
 	client_new_with_secret_store :: proc(root_path: cstring, relay_urls: [^]cstring, relay_urls_len: uint, store: ^Secret_Store, deployment: ^Deployment, out_client: ^^Client) -> Status ---

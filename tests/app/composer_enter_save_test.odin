@@ -31,7 +31,7 @@ composer_enter_saves_nonempty_edit :: proc(t: ^testing.T) {
 	store := vault_secret_store()
 	options := marmot.Client_Options {
 		store        = &store,
-		relay_policy = 1,
+		relay_policy = .ALLOW_LOOPBACK,
 	}
 	relays := []cstring{"wss://127.0.0.1:9"}
 	if !testing.expect_value(

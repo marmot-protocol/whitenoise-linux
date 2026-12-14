@@ -391,7 +391,7 @@ login_input_required :: proc(t: ^testing.T) {
 		strings.clone_to_cstring(home, context.temp_allocator),
 		raw_data(local_relays),
 		uint(len(local_relays)),
-		&marmot.Client_Options{store = &store, relay_policy = 1},
+		&marmot.Client_Options{store = &store, relay_policy = .ALLOW_LOOPBACK},
 		deployment,
 		&runtime_client,
 	)
