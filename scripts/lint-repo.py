@@ -286,3 +286,87 @@ def check_architecture_boundaries(errors: list[str]) -> None:
             errors.append(f"scripts/build.sh: MDK_PATCHES references missing file patches/{p}.")
 
 
+def mask_odin_literals(src: str) -> str:
+    return re.sub(
+        r"""//[^\n]*|/\*.*?\*/|`[^`]*`|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'""",
+        lambda m: re.sub(r"[^\n]", " ", m.group()),
+        src,
+        flags=re.S,
+    )
+
+
+GROUP_TOKENS = re.compile(r"[\[\]{}()]")
+GROUP_PAIRS = {"(": ")", "[": "]", "{": "}"}
+
+
+def group_end(src: str, opening: int) -> int:
+    stack = [GROUP_PAIRS[src[opening]]]
+    for token in GROUP_TOKENS.finditer(src, opening + 1):
+        symbol = token.group()
+        if symbol in GROUP_PAIRS:
+            stack.append(GROUP_PAIRS[symbol])
+        elif symbol == stack[-1]:
+            stack.pop()
+            if not stack:
+                return token.start()
+    return len(src)
+
+
+def argument_parts(src: str) -> list[str]:
+    parts = []
+    first = i = 0
+    while i < len(src):
+        if src[i] in "([{":
+            i = group_end(src, i)
+        elif src[i] == ",":
+            parts.append(src[first:i].strip())
+            first = i + 1
+        i += 1
+    if tail := src[first:].strip():
+        parts.append(tail)
+    return parts
+
+
+def check_worker_allocators(errors: list[str]) -> None:
+    app_dir = ROOT / "app"
+    if not app_dir.is_dir():
+        return
+
+    proc_bodies: dict[str, tuple[str, str]] = {}
+    file_sources: dict[Path, str] = {}
+    for path in sorted(app_dir.glob("*.odin")):
+        src = mask_odin_literals(path.read_text(encoding="utf-8", errors="replace"))
+        file_sources[path] = src
+        for m in re.finditer(r"(?m)^([A-Za-z_][A-Za-z0-9_]*)\s*::\s*proc\b[^{]*\{", src):
+            opening = m.end() - 1
+            proc_bodies[m.group(1)] = (rel(path), src[m.end():group_end(src, opening)])
+
+    assignment = re.compile(r"\bcontext\.allocator\s*=\s*reload_allocator\s*\(\s*\)")
+    job_assignment = re.compile(r"\bcontext\.allocator\s*=\s*job\.allocator\b")
+    for path, src in file_sources.items():
+        rpath = rel(path)
+        for m in re.finditer(r"\bthread\.create(?:_and_start(?P<poly>_with_poly_data)?)?\s*\(", src):
+            opening = m.end() - 1
+            args = argument_parts(src[m.end():group_end(src, opening)])
+            arg = args[1 if m["poly"] else 0]
+            line = src.count("\n", 0, m.start()) + 1
+            if re.match(r"proc\s*\(", arg):
+                if not assignment.search(arg):
+                    errors.append(
+                        f"{rpath}:{line}: inline worker thread must set context.allocator = reload_allocator()."
+                    )
+                continue
+            for name in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", arg):
+                if name not in proc_bodies:
+                    continue
+                def_path, body = proc_bodies[name]
+                if (rpath, name) in WORKER_ALLOC_ALLOWLIST or (def_path, name) in WORKER_ALLOC_ALLOWLIST:
+                    continue
+                if (def_path, name) in WORKER_JOB_ALLOCATORS and job_assignment.search(body):
+                    continue
+                if not assignment.search(body):
+                    errors.append(
+                        f"{rpath}:{line}: worker proc '{name}' ({def_path}) must set context.allocator = reload_allocator()."
+                    )
+
+
