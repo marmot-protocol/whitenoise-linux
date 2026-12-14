@@ -211,7 +211,8 @@ if [ "${1:-}" = fetch ]; then
     bash "$HERE/scripts/fetch.sh" sparkle >/dev/null
   fi
   # Inside vendor/mdk so rustup, when present, installs the pinned toolchain.
-  (cd "$HERE/vendor/mdk" && cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')")
+  (cd "$HERE/vendor/mdk" && cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')" &&
+    cargo fetch --locked --manifest-path "$HERE/svg-decoder/Cargo.toml" --target "$(rustc -vV | sed -n 's/^host: //p')")
   exit 0
 fi
 # Cross builds share source pins and assets, but never stage host objects.
@@ -501,14 +502,6 @@ if [ "${1:-}" != sources ]; then
     ar rcs "$HERE/build/libwntimestamp.a" "$HERE/build/timestamp.o"
     build_cache_store "$TIMESTAMP_KEY" "$HERE/build/timestamp.stamp" "$HERE/build/libwntimestamp.a"
   fi
-  IMAGE_ODIN="$(env -u ODIN_ROOT odin root)"
-  IMAGE_KEY="$(native_key 'image O2 Wall Wextra webp m' "$HERE/app/image.c" "${IMAGE_ODIN%/}/vendor/stb/src")"
-  if ! build_cache_fresh "$IMAGE_KEY" "$HERE/build/image.stamp" "$HERE/build/wn-image"; then
-    rm -f "$HERE/build/image.stamp" "$HERE/build/wn-image"
-    cc -O2 -Wall -Wextra -I"${IMAGE_ODIN%/}/vendor/stb/src" "$HERE/app/image.c" \
-      $(pkg-config --cflags --libs libwebp) -lm -o "$HERE/build/wn-image"
-    build_cache_store "$IMAGE_KEY" "$HERE/build/image.stamp" "$HERE/build/wn-image"
-  fi
   ARCHIVE_KEY="$(native_key 'archive O2 Wall Wextra libarchive' "$HERE/app/archive.c")"
   if ! build_cache_fresh "$ARCHIVE_KEY" "$HERE/build/archive.stamp" "$HERE/build/wn-archive"; then
     rm -f "$HERE/build/archive.stamp" "$HERE/build/wn-archive"
@@ -692,6 +685,28 @@ fi
 mkdir -p "$HERE/build"
 if [ "${1:-}" = sources ]; then
   exit 0
+fi
+
+# resvg draws SVG attachments inside wn-image (svg-decoder/lib.rs) and embeds
+# the Liberation faces staged above. Cargo runs from vendor/mdk so rustup
+# selects MDK's pinned toolchain; it shares MDK's compiler-isolated target
+# directory and checks freshness itself on every run.
+(cd "$MDK" && export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR="$MDK_CARGO_TARGET" &&
+  cargo build --release --locked --manifest-path "$HERE/svg-decoder/Cargo.toml")
+SVG_LIB="$MDK_CARGO_TARGET/release/libwn_svg.a"
+# What Rust's standard library needs beside libc.
+case "$(uname -s)" in
+Linux) SVG_LINK=(-pthread -ldl -lm) ;;
+OpenBSD) SVG_LINK=(-pthread -lm -lc++abi) ;;
+*) SVG_LINK=(-lm) ;;
+esac
+IMAGE_ODIN="$(env -u ODIN_ROOT odin root)"
+IMAGE_KEY="$(native_key "image O2 Wall Wextra webp resvg ${SVG_LINK[*]}" "$HERE/app/image.c" "${IMAGE_ODIN%/}/vendor/stb/src" "$SVG_LIB")"
+if ! build_cache_fresh "$IMAGE_KEY" "$HERE/build/image.stamp" "$HERE/build/wn-image"; then
+  rm -f "$HERE/build/image.stamp" "$HERE/build/wn-image"
+  cc -O2 -Wall -Wextra -I"${IMAGE_ODIN%/}/vendor/stb/src" "$HERE/app/image.c" "$SVG_LIB" \
+    $(pkg-config --cflags --libs libwebp) "${SVG_LINK[@]}" -o "$HERE/build/wn-image"
+  build_cache_store "$IMAGE_KEY" "$HERE/build/image.stamp" "$HERE/build/wn-image"
 fi
 
 # The Linux odin release ships vendor/stb and vendor/cgltf without their
