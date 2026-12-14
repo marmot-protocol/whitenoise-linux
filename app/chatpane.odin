@@ -742,6 +742,11 @@ compose_view: struct {
 	row:          u32,
 }
 
+@(private)
+compose_reveal_caret :: proc() {
+	compose_view.head = -1
+}
+
 // Follow edits and caret moves, but leave manual scrolling alone.
 @(private)
 compose_scroll :: proc(ui: ^Ui_State) {
@@ -762,7 +767,7 @@ compose_scroll :: proc(ui: ^Ui_State) {
 	}
 	data := nendo.scroll(nendo.id("ComposeClip"))
 	if ui.focus != focus || !data.found {
-		compose_view.head = -1
+		compose_reveal_caret()
 		return
 	}
 	_, _, head := field_sel(ui, buf)
