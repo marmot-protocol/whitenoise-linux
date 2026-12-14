@@ -182,6 +182,7 @@ SETTINGS_TASKS := [?]Settings_Task {
 	},
 	{.Account, N_("Export encrypted key (ncryptsec)"), "RowExport", "backup secret key"},
 	{.Connection, N_("Link previews"), "RowLinkPreviews", "embed website image privacy"},
+	{.Connection, N_("Automatically load shared GIFs"), "RowAutoLoadGifs", "giphy animation privacy"},
 	{.Connection, N_("Location maps"), "RowMaps", "maps pictures openstreetmap"},
 	{.Connection, N_("Open locations in"), "RowMapBrowser", "map browser"},
 	{.Connection, N_("Trusted link sites"), "AdvancedTrustedGroup", "allowlist browser links"},
@@ -845,6 +846,8 @@ settings_open_result :: proc(ui: ^Ui_State, client: ^marmot.Client, index: int) 
 		ui.settings_target_focus = "TgAudit"
 	case "RowLinkPreviews":
 		ui.settings_target_focus = "TgLinkPreviews"
+	case "RowAutoLoadGifs":
+		ui.settings_target_focus = "TgAutoLoadGifs"
 	case "RowMaps":
 		ui.settings_target_focus = "TgMaps"
 	case "RowZoom":

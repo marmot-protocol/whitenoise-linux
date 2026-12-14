@@ -53,6 +53,13 @@ Media_Key :: struct {
 	kind: Media_Kind,
 }
 
+@(private)
+External_Gif :: enum {
+	None,
+	Automatic,
+	Manual,
+}
+
 // UI owns the queue and caches. Workers own individual jobs until done;
 // only the UI creates textures or publishes views into session caches.
 @(private)
@@ -70,7 +77,7 @@ Media_Job :: struct {
 	image:          rl.Image,
 	size:           i64,
 	queued_at:      time.Tick,
-	external_gif:   bool,
+	external_gif:   External_Gif,
 	reaction:       bool, // .Emoji: find the reference on the kind-7 naming `key`
 	emoji_set:      string, // that kind-7's emoji set address, "" when it names none
 	public_url:     bool, // reaction: may fetch a linked https image (link previews on)
@@ -466,7 +473,7 @@ media_worker :: proc(t: ^thread.Thread) {
 		frame_wake()
 	}
 	bytes: []u8
-	if job.external_gif {
+	if job.external_gif != .None {
 		buffer := make([]u8, GIF_BYTES_LIMIT, context.temp_allocator)
 		n := wn_https_get(
 			strings.clone_to_cstring(job.key, context.temp_allocator),
@@ -677,7 +684,14 @@ media_drain :: proc(ui: ^Ui_State) {
 	published := false
 	for i := len(media_jobs) - 1; i >= 0; i -= 1 {
 		job := media_jobs[i]
-		if job.worker == nil {continue}
+		if job.worker == nil {
+			// The setting may have changed while this automatic load waited its turn.
+			if job.external_gif == .Automatic && !ui.prefs.auto_load_gifs {
+				media_job_free(job)
+				ordered_remove(&media_jobs, i)
+			}
+			continue
+		}
 		sync.lock(&job.mutex)
 		done := job.done
 		sync.unlock(&job.mutex)
@@ -701,7 +715,7 @@ media_drain :: proc(ui: ^Ui_State) {
 				msg.row_measure = {}
 				ui.scroll_pending ||= at_bottom
 			}
-			if job.external_gif && giphy_message_url(msg.body) == job.key {
+			if job.external_gif != .None && giphy_message_url(msg.body) == job.key {
 				msg.row_measure = {}
 				ui.scroll_pending ||= at_bottom
 			}

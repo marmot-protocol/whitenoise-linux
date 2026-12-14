@@ -53,10 +53,12 @@ GIF and animated WebP messages retain their original format and loop in the time
 
 ## GIFs shared from iOS
 
-Messages consisting of a GIPHY media URL followed by `via GIPHY` render as looping GIFs with a clickable attribution. This contacts GIPHY directly; no API key is needed.
+Messages consisting of a GIPHY media URL followed by `via GIPHY` can play in the chat. In **Settings > Connection**, **Automatically load shared GIFs** controls these GIFs separately from link previews. It starts off for new installations and keeps your old link-preview choice on upgrade.
+
+With automatic loading off, choose **Load GIF** in the message. Loading the GIF contacts GIPHY, which can see your IP address. It does not change your settings or affect GIFs sent as attachments.
 
 - **The same limits apply.** Downloads run in the media workers and use the same byte and canvas limits as the picker.
-- **A failed load leaves the link.** If loading fails, the original message stays visible as a link.
+- **A failed load leaves the link.** If loading fails, the original link stays visible. Choose **Retry GIF load** to try again.
 - **The text survives copying.** Copying or forwarding keeps the original message text.
 
 <details>

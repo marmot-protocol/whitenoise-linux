@@ -380,18 +380,22 @@ has_reaction_senders :: proc(reactions: []Reaction_Ui) -> bool {
 }
 
 @(private = "file")
-timeline_message_pointer :: proc(ui: ^Ui_State, messages: []Msg_Ui) -> u32 {
-	for msg in messages {
+timeline_message_pointer :: proc(ui: ^Ui_State, messages: []Msg_Ui) -> Timeline_Press {
+	for &msg in messages {
 		if message_menu_allowed(ui, msg) {
 			id := message_more_id(msg.id, msg.group)
 			// Only the full-size button is shown on touch rows. The smaller
 			// desktop overlay must leave swipes and long presses alone.
 			if nendo.pointer_over(id) &&
 			   (!rl.TouchActive() ||
-					   nendo.element(id).rect.height >= tap_min() - 0.5) {return id.id}
+					   nendo.element(id).rect.height >= tap_min() - 0.5) {return {id = id.id}}
+		}
+		if url := giphy_message_url(msg.body); !msg.deleted && url != "" {
+			id := giphy_load_id(msg.id, msg.group, url)
+			if nendo.pointer_over(id) {return {id.id, true}}
 		}
 	}
-	return 0
+	return {}
 }
 
 @(private)
@@ -439,7 +443,7 @@ pending_retry_at :: proc(ui: ^Ui_State) -> ^Pending_Send {
 @(private)
 timeline_pointer :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
 	pressed := mouse_pressed()
-	if !pressed && ui.timeline_press == 0 {return false}
+	if !pressed && ui.timeline_press.id == 0 {return false}
 	available :=
 		ui.page == .Chats &&
 		ui.selected >= 0 &&
@@ -458,9 +462,10 @@ timeline_pointer :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
 		!modal_open(ui) &&
 		!ui.picker_open &&
 		!ui.folder_menu_open
-	released := rl.IsMouseButtonReleased(.LEFT) || forced_release
+	travel, left_released := rl.GetLeftReleaseTravel()
+	released := left_released || forced_release
 	if pressed {
-		ui.timeline_press = 0
+		ui.timeline_press = {}
 		if !available {return false}
 		position := nendo.pointer().position
 		press_at, release_at := position, position
@@ -471,37 +476,47 @@ timeline_pointer :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
 		}
 		if press_at != position {nendo.set_pointer(press_at, .Down)}
 		if p := pending_retry_at(ui); p != nil {
-			ui.timeline_press = pending_retry_id(p.ticket).id
+			ui.timeline_press = {id = pending_retry_id(p.ticket).id}
 		} else {
 			ui.timeline_press = timeline_message_pointer(ui, ui.messages[:])
 			// A worker may replace the rows before the displayed layout is hit-tested.
-			if ui.timeline_press ==
+			if ui.timeline_press.id ==
 			   0 {ui.timeline_press = timeline_message_pointer(ui, retired_messages[:])}
 		}
 		if press_at != position || release_at != position {nendo.set_pointer(release_at, .Up)}
 	}
-	if ui.timeline_press == 0 {return false}
+	held := ui.timeline_press
+	if held.id == 0 {return false}
 	if released {
-		press_id := ui.timeline_press
-		ui.timeline_press = 0
+		press_id := held.id
+		ui.timeline_press = {}
+		// SDL may deliver a swipe and lift together, before scroll observes the move.
+		if held.allow_scroll && !forced_release &&
+		   travel > DRAG_MIN * UI_ZOOM {return true}
 		if available && mouse_released() && nendo.pointer_over({id = press_id}) {
 			if p := pending_retry_at(ui); p != nil && pending_retry_id(p.ticket).id == press_id {
 				retry_pending(ui, client, p)
 				return true
 			}
-			for msg in ui.messages {
+			for &msg in ui.messages {
 				if message_menu_allowed(ui, msg) &&
 				   message_more_id(msg.id, msg.group).id == press_id {
 					open_msg_menu(ui, msg.id, .Button, msg.group)
 					break
 				}
+				if url := giphy_message_url(msg.body); !msg.deleted && url != "" &&
+				   giphy_load_id(msg.id, msg.group, url).id == press_id {
+					giphy_load(url, .Manual)
+					break
+				}
 			}
 		}
 	} else if !rl.IsMouseButtonDown(.LEFT) && !pressed {
-		ui.timeline_press = 0
+		ui.timeline_press = {}
 		return false
 	}
-	return true
+	// The GIF button tracks a possible tap without claiming the scroll gesture.
+	return released || !held.allow_scroll
 }
 
 @(private = "file")
@@ -601,6 +616,8 @@ timeline_keys :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
 		seed: u32
 		strip: nendo.Id
 		clip: nendo.Rect
+		gif_url: string
+		reaction_start := 1
 		slots := 1
 		if is_retry {
 			retry = &ui.pending[index - len(ui.messages)]
@@ -610,8 +627,12 @@ timeline_keys :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
 			   !pending_send_allowed(ui, retry^) {continue}
 		} else {
 			msg = &ui.messages[index]
-			slots += len(msg.reactions)
-			if slots > 1 {
+			if !msg.deleted {
+				gif_url = giphy_message_url(msg.body)
+				if gif_url != "" {reaction_start += 1}
+			}
+			slots = reaction_start + len(msg.reactions)
+			if len(msg.reactions) > 0 {
 				seed = message_seed(msg.id, msg.group)
 				strip = nendo.id("MsgReactions", seed)
 				clip = reaction_clip(view, strip)
@@ -631,8 +652,11 @@ timeline_keys :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
 				if !message_menu_allowed(ui, msg^) {continue}
 				id = message_more_id(msg.id, msg.group)
 				if !timeline_button_visible(id, view) {continue}
+			} else if slot < reaction_start {
+				id = giphy_load_id(msg.id, msg.group, gif_url)
+				if !timeline_button_visible(id, view) {continue}
 			} else {
-				chip := &msg.reactions[slot - 1]
+				chip := &msg.reactions[slot - reaction_start]
 				if len(chip.senders) == 0 {continue}
 				id = reaction_chip_id(seed, chip.emoji)
 				box := nendo.element(id)
@@ -657,6 +681,8 @@ timeline_keys :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
 							ui,
 							msg^,
 						) {open_msg_menu(ui, msg.id, .Keyboard, msg.group)}
+					} else if slot < reaction_start {
+						giphy_load(gif_url, .Manual)
 					} else {
 						reaction_modal_open(ui, msg.id, focus, msg.group)
 					}

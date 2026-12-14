@@ -2289,6 +2289,8 @@ settings_flip :: proc(ui: ^Ui_State, client: ^marmot.Client, id: string) {
 			for code in remote_emoji_missed {delete(code)}
 			clear(&remote_emoji_missed)
 		}
+	case "TgAutoLoadGifs":
+		flip(ui, &ui.prefs.auto_load_gifs)
 	case "TgMaps":
 		flip(ui, &ui.prefs.map_consent)
 	case "TgTelemetry":

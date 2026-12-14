@@ -2128,7 +2128,7 @@ select_chat :: proc(ui: ^Ui_State, client: ^marmot.Client, requested_index: int)
 	ui.selected = index
 	ui.timeline_focus = {}
 	ui.timeline_retry_back = {}
-	ui.timeline_press = 0
+	ui.timeline_press = {}
 	key := draft_key(ui.account_ref, ui.chats[index].group_id)
 	ui.staged = staged_draft_take(ui, key)
 	ui.search_open = false
