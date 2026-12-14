@@ -955,8 +955,9 @@ conversation_exit_kind :: proc(ui: ^Ui_State) -> Confirm_Kind {
 // Settings: the group's face, then its controls and destructive action.
 @(private = "file")
 info_settings_page :: proc(ui: ^Ui_State, col_w: f32) {
-	admin := self_is_admin(ui)
 	dm := selected_chat_is_dm(ui)
+	self := dm ? nil : self_member(ui, require_current = true)
+	admin := self != nil && self.is_admin
 	notes := ui.selected >= 0 && ui.chats[ui.selected].group_id == ui.notes_primary
 	merged_notes := notes && len(ui.notes_groups) > 1
 	if nendo.box(nendo.id("InfoHeroCard"))(info_card()) {
@@ -970,21 +971,25 @@ info_settings_page :: proc(ui: ^Ui_State, col_w: f32) {
 	}
 
 	activation_card(ui, info_card())
-	if admin && !dm {
+	if !dm {
 		if nendo.box(nendo.id("InfoNameCard"))(info_card()) {
 			row_labels(
 				notes ? tr("Notes name") : tr("Group name"),
-				notes ? tr("Only you see this name.") : tr("Everyone in the group sees the new name."),
+				admin ? (notes ? tr("Only you see this name.") : tr("Everyone in the group sees the new name.")) : self != nil ? tr("Only admins can change this name.") : "",
 			)
-			info_field(
-				ui,
-				"RenameBox",
-				&ui.rename_input,
-				tr("New name"),
-				.Rename,
-				"RenameBtn",
-				tr("Rename"),
-			)
+			if self == nil {
+				info_unknown_role(ui)
+			} else if admin {
+				info_field(
+					ui,
+					"RenameBox",
+					&ui.rename_input,
+					tr("New name"),
+					.Rename,
+					"RenameBtn",
+					tr("Rename"),
+				)
+			}
 		}
 	}
 	if !notes {info_notify_card(ui)}
@@ -996,14 +1001,19 @@ info_settings_page :: proc(ui: ^Ui_State, col_w: f32) {
 			tr("Disappearing messages"),
 			merged_notes ? tr("This timer applies to the shared notes group. Earlier copies keep their own timers.") : notes ? tr("Your existing and new notes are deleted after this time.") : tr("Messages already in the chat, and new ones, are deleted for everyone after this time."),
 		)
-		// Members see the current timer without controls to change it.
-		if !admin {
+		if admin {
+			retention_choices("RetentionRow", DETAIL_RETENTION_KEYS, ui.group_retention)
+		} else if dm || len(ui.members) > 0 || ui.group_relays_status == .Ready {
 			nendo.text(
 				retention_text(ui.group_retention),
 				{font = FONT_TITLE, size = 12, color = TEXT_DIM},
 			)
-		} else {
-			retention_choices("RetentionRow", DETAIL_RETENTION_KEYS, ui.group_retention)
+		}
+		if !dm && self != nil && !admin {
+			nendo.text(
+				tr("Only admins can change the timer."),
+				{font = FONT_BODY, size = 12, color = TEXT_DIM},
+			)
 		}
 	}
 
@@ -1175,25 +1185,49 @@ MEMBER_NICK_HEIGHT :: 28
 @(private = "file")
 MEMBER_CARD_PAD :: 8
 
-// Only admins can invite, so the member list decides whether you see the
-// invite box. False while the list is still loading.
-@(private)
-self_is_admin :: proc(ui: ^Ui_State) -> bool {
-	for member in ui.members {
-		if member.is_self {
-			return member.is_admin
-		}
+@(private = "file")
+self_member :: proc(ui: ^Ui_State, require_current: bool) -> ^Member_Ui {
+	// Relays and the roster come from the same account- and chat-scoped result.
+	// While it refreshes, the old roster can still be read but can't confirm a role.
+	if require_current && ui.group_relays_status != .Ready {return nil}
+	for &member in ui.members {
+		if member.is_self {return &member}
 	}
-	return false
+	return nil
+}
+
+@(private)
+self_is_admin :: proc(ui: ^Ui_State, require_current := false) -> bool {
+	self := self_member(ui, require_current)
+	return self != nil && self.is_admin
+}
+
+@(private = "file")
+info_unknown_role :: proc(ui: ^Ui_State) {
+	loading :=
+		members_job != nil &&
+		string(members_job.account) == ui.account_ref &&
+		string(members_job.group) == ui.chats[ui.selected].group_id
+	nendo.text(
+		loading ? tr("Checking your group role…") : tr("Your group role is unavailable."),
+		{font = FONT_BODY, size = 12, color = TEXT_DIM},
+	)
+	if loading {busy_bar("InfoRoleBusy")}
 }
 
 // Members: inviting someone (admins only), then everyone in the group.
 @(private = "file")
 info_members_page :: proc(ui: ^Ui_State, col_w: f32) {
 	if selected_chat_is_dm(ui) {return}
-	if self_is_admin(ui) {
-		if nendo.box(nendo.id("InfoInviteCard"))(info_card()) {
-			row_labels(tr("Add member"), "")
+	self := self_member(ui, require_current = true)
+	if nendo.box(nendo.id("InfoInviteCard"))(info_card()) {
+		row_labels(
+			tr("Add member"),
+			self != nil && !self.is_admin ? tr("Only admins can invite people. Ask someone marked Admin.") : "",
+		)
+		if self == nil {
+			info_unknown_role(ui)
+		} else if self.is_admin {
 			info_field(
 				ui,
 				"InviteBox",
@@ -1206,13 +1240,11 @@ info_members_page :: proc(ui: ^Ui_State, col_w: f32) {
 		}
 	}
 
+	if len(ui.members) == 0 {return}
 	// Rows carry their own inset and hover fill, so the list card hugs them.
 	list_card := info_card()
 	list_card.padding = nendo.pad(MEMBER_CARD_PAD)
 	if nendo.box(nendo.id("InfoMembersCard"))(list_card) {
-		if members_job != nil && len(ui.members) == 0 {
-			nendo.text(tr("Loading…"), {font = FONT_BODY, size = 13, color = TEXT_DIM})
-		}
 		if nendo.box(nendo.id("MembersList"))(
 		{width = nendo.grow(), direction = .Column, gap = MEMBER_GAP},
 		) {

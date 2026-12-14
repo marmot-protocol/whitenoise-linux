@@ -25,13 +25,20 @@ pending_invite_renders_without_remote_previews :: proc(t: ^testing.T) {
 	init_layout(&memory, 32768, {1000, 700})
 	defer delete(memory)
 
-	ui := Ui_State{page = .Chats, account_ref = "self", row_menu = -1}
+	ui := Ui_State {
+		page        = .Chats,
+		account_ref = "self",
+		row_menu    = -1,
+	}
 	ui.prefs.link_previews = true
 	g_ui, g_prefs = &ui, &ui.prefs
-	defer {g_ui, g_prefs = nil, nil; delete(ui.chats); delete(ui.messages); delete(ui.thread_stack); wrap_clear()}
+	defer {g_ui, g_prefs = nil, nil; delete(ui.chats); delete(ui.messages); delete(ui.thread_stack)
+		wrap_clear()}
 	chat := Chat_Row_Ui {
-		group_id = "invite", title = "Invitation",
-		pending = true, avatar_url = "https://example.invalid/avatar.png",
+		group_id   = "invite",
+		title      = "Invitation",
+		pending    = true,
+		avatar_url = "https://example.invalid/avatar.png",
 	}
 	append(&ui.chats, chat)
 	line :: "See https://example.invalid/photo.png"
@@ -64,7 +71,11 @@ bare_profile_reference_respects_link_preview_opt_in :: proc(t: ^testing.T) {
 	init_layout(&memory, 32768, {1000, 700})
 	defer delete(memory)
 
-	ui := Ui_State{page = .Chats, account_ref = "self", row_menu = -1}
+	ui := Ui_State {
+		page        = .Chats,
+		account_ref = "self",
+		row_menu    = -1,
+	}
 	g_ui, g_prefs = &ui, &ui.prefs
 	defer {g_ui, g_prefs = nil, nil; delete(ui.chats); delete(ui.messages); wrap_clear()}
 	append(&ui.chats, Chat_Row_Ui{group_id = "accepted", accepted = true})
@@ -73,13 +84,17 @@ bare_profile_reference_respects_link_preview_opt_in :: proc(t: ^testing.T) {
 	append(&ui.messages, Msg_Ui{id = "hello", group = "accepted", sender = "Contact", body = npub})
 	build_layout(&ui, 0)
 	testing.expect(t, !nendo.element(nendo.id("ProfileCard", 0)).found)
-	testing.expect(t, nendo.element(nendo.id("SegMention", 0)).found, "Keep profile navigation available")
+	testing.expect(
+		t,
+		nendo.element(nendo.id("SegMention", 0)).found,
+		"Keep profile navigation available",
+	)
 }
 
 // Run alone because nendo and SDL state are global.
 @(test)
 group_settings_permissions :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "group_settings_permissions" {return}
+	if !test_isolated("group_settings_permissions") {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1200, 1000, "Group settings permissions")
 	defer rl.CloseWindow()
@@ -92,26 +107,36 @@ group_settings_permissions :: proc(t: ^testing.T) {
 	init_layout(&memory, 32768, {1200, 1000})
 	defer delete(memory)
 	ui := Ui_State {
-		show_members     = true,
-		info_tab         = .Settings,
-		row_menu         = -1,
-		member_menu      = -1,
-		member_nick      = -1,
-		selected_contact = -1,
-		group_desc       = "Shared description",
-		group_retention  = 7776000,
+		show_members        = true,
+		info_tab            = .Settings,
+		row_menu            = -1,
+		member_menu         = -1,
+		member_nick         = -1,
+		selected_contact    = -1,
+		group_desc          = "Shared description",
+		group_retention     = 7776000,
+		group_relays_status = .Ready,
 	}
 	ui.prefs.rail_w = RAIL_W_MIN
 	ui.prefs.reduce_motion = true
 	ui.account_ref = "offline-fixture"
 	append(&ui.accounts, Account_Row_Ui{name = "Test"})
-	append(&ui.chats, Chat_Row_Ui{group_id = "test", title = "Shared group"})
-	append(&ui.members, Member_Ui{is_self = true})
+	append(
+		&ui.chats,
+		Chat_Row_Ui{group_id = "test", title = "Shared group", conversation_kind = .GROUP},
+	)
+	append(
+		&ui.members,
+		Member_Ui{name = "Self", is_self = true},
+		Member_Ui{name = "Hazel", is_admin = true},
+	)
 	g_ui, g_prefs = &ui, &ui.prefs
 	defer {
 		g_ui, g_prefs = nil, nil
 		delete(ui.accounts); delete(ui.chats); delete(ui.members)
 		delete(ui.compose); delete(ui.mention_cands); delete(ui.rename_input)
+		delete(ui.client_status); delete(ui.confirm.arg); delete(ui.confirm.name)
+		confirm_shown = .None
 	}
 	ui.info_tab = .Members
 	ed_set(&ui, &ui.rename_input, "Previous group")
@@ -124,6 +149,20 @@ group_settings_permissions :: proc(t: ^testing.T) {
 	ui.chats[0].title = "Updated group"
 	open_group_info(&ui, nil, .Settings)
 	testing.expect_value(t, string(ui.rename_input[:]), "Updated group")
+	contains_text :: proc(commands: []nendo.Render_Command, text: string, exact := false) -> bool {
+		for cmd in commands {
+			if cmd.kind != .Text {continue}
+			if exact ? cmd.text.text == text : strings.contains(cmd.text.text, text) {return true}
+		}
+		return false
+	}
+	invite_note :: "Only admins can invite people."
+	rename_note :: "Only admins can change this name."
+	timer_note :: "Only admins can change the timer."
+	checking :: "Checking your group role…"
+	unavailable :: "Your group role is unavailable."
+	current_timer := retention_text(ui.group_retention)
+
 	// Include demotion with stale editor/menu state.
 	for admin, i in ([]bool{false, true, false}) {
 		ui.members[0].is_admin = admin
@@ -137,19 +176,87 @@ group_settings_permissions :: proc(t: ^testing.T) {
 			testing.expect(t, !nendo.element(nendo.id(id)).found, id)
 		}
 		testing.expect(t, nendo.element(nendo.id("InfoTimerCard")).found)
-		description_visible := false
-		for command in commands {
-			if command.kind != .Text {continue}
-			text := command.text.text
-			part := text
-			description_visible ||= part == ui.group_desc
-		}
-		testing.expect(t, description_visible)
-		rl.BeginDrawing()
-		draw_frame(commands)
-		rl.TakeScreenshot(fmt.ctprintf("/tmp/wn-group-settings-%d.png", i))
-		rl.EndDrawing()
+		testing.expect(t, contains_text(commands, ui.group_desc))
+		testing.expect_value(t, contains_text(commands, rename_note), !admin)
+		testing.expect_value(t, contains_text(commands, timer_note), !admin)
+		testing.expect_value(t, contains_text(commands, current_timer), !admin)
+		testing.expect_value(
+			t,
+			contains_text(commands, "Everyone in the group sees the new name."),
+			admin,
+		)
+		ui.info_tab = .Members
+		commands = build_layout(&ui, 0)
+		testing.expect_value(t, nendo.element(nendo.id("InviteBtn")).found, admin)
+		testing.expect_value(t, contains_text(commands, invite_note), !admin)
+		testing.expect(t, contains_text(commands, "YOU", exact = true))
+		testing.expect(t, contains_text(commands, "Admin", exact = true))
+		ui.info_tab = .Settings
 	}
+
+	ui.desc_editing, ui.gpic_menu_open = false, false
+	job := Members_Work {
+		account = "offline-fixture",
+		group   = "test",
+	}
+	previous_job := members_job
+	defer {members_job = previous_job}
+	for loading in ([]bool{true, false}) {
+		// Cached membership is still useful for the roster but can't grant actions.
+		ui.members[0].is_admin = loading
+		ui.group_relays_status = loading ? .Loading : .Failed
+		members_job = loading ? &job : nil
+		for tab in Info_Tab {
+			ui.info_tab = tab
+			commands := build_layout(&ui, 0)
+			testing.expect_value(t, contains_text(commands, checking), loading)
+			testing.expect_value(t, contains_text(commands, unavailable), !loading)
+			testing.expect_value(t, contains_text(commands, current_timer), tab == .Settings)
+			for note in ([]string{invite_note, rename_note, timer_note}) {
+				testing.expect(t, !contains_text(commands, note), note)
+			}
+			for id in ([]string{"InviteBtn", "RenameBtn", "RetentionRow"}) {
+				testing.expect(t, !nendo.element(nendo.id(id)).found, id)
+			}
+		}
+	}
+
+	ui.info_tab = .Settings
+	ui.group_relays_status = .Ready
+	ui.members[0].is_admin = true
+	confirm_ask(&ui, .Retention, "test", "1 day", 86400)
+	ui.group_relays_status = .Failed
+	ticket := op_ticket
+	run_confirm(&ui, nil)
+	testing.expect_value(t, ui.group_retention, u64(7776000))
+	testing.expect_value(t, op_ticket, ticket)
+
+	ui.group_relays_status = .Ready
+	ui.members[0].is_self = false
+	testing.expect(t, contains_text(build_layout(&ui, 0), unavailable))
+
+	ui.chats[0].conversation_kind = .DIRECT
+	ui.info_tab = .Members
+	ui.members[0].is_self = true
+	commands := build_layout(&ui, 0)
+	for note in ([]string{invite_note, rename_note, timer_note, checking, unavailable}) {
+		testing.expect(t, !contains_text(commands, note), note)
+	}
+	testing.expect(t, !nendo.element(nendo.id("InfoNameCard")).found)
+	testing.expect(t, !nendo.element(nendo.id("InfoInviteCard")).found)
+	testing.expect(t, contains_text(commands, current_timer))
+	column := nendo.element(nendo.id("InfoColumn"))
+	timer := nendo.element(nendo.id("InfoTimerCard"))
+	testing.expect(
+		t,
+		column.found &&
+		timer.found &&
+		timer.rect.x == column.rect.x &&
+		timer.rect.width == column.rect.width &&
+		timer.rect.y > column.rect.y &&
+		timer.rect.y + timer.rect.height <= column.rect.y + column.rect.height,
+		"DM timer must stay inside the info column",
+	)
 }
 
 // SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=thread_reply_count_layout

@@ -553,7 +553,12 @@ run_confirm :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			}
 		}
 		open := ui.selected >= 0 && ui.selected < len(ui.chats)
-		if known && open && len(c.arg) > 0 && ui.chats[ui.selected].group_id == c.arg {
+		if known &&
+		   open &&
+		   len(c.arg) > 0 &&
+		   ui.chats[ui.selected].group_id == c.arg &&
+		   !selected_chat_is_dm(ui) &&
+		   self_is_admin(ui, require_current = true) {
 			ui.group_retention = secs
 			spawn_op(ui, client, .Retention, "", "", secs)
 		} else {
