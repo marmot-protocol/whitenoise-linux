@@ -668,9 +668,12 @@ gs_virtual_results :: proc(t: ^testing.T) {
 	clear(&ui.gs_input) // A filter-only click does not write search history.
 	last := nendo.element(last_id).rect
 	nendo.set_pointer({last.x + last.width / 2, last.y + last.height / 2}, .Up)
+	ui.focus = .GSearch
+	rl.PushKey(.UP, true)
 	forced_release = true
 	handle_gsearch(&ui, nil)
 	forced_release = false
+	rl.PushKey(.UP, false)
 	testing.expect(t, !ui.gs_open && ui.gs_jump_pending)
 	testing.expect_value(t, ui.jump_id, "message-239")
 

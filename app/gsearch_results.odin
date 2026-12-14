@@ -14,6 +14,8 @@ GS_HIT_PAD :: 10
 @(private = "file")
 GS_HIT_GAP :: 3
 @(private = "file")
+GS_ROW_GAP :: 2
+@(private = "file")
 GS_META_GAP :: 8
 @(private = "file")
 GS_SNIP_SIZE :: u16(12)
@@ -206,6 +208,7 @@ gs_result_row :: proc(ui: ^Ui_State, i: int) {
 	plan, hit := &ui.gs_layout, &ui.gs_hits[i]
 	row := &plan.rows[i]
 	arrived := stagger(nendo.id("GsList").id, i)
+	selected := ui.focus == .GSearch && ui.gs_picker == 0 && ui.gs_result == i + 1
 	if nendo.box(nendo.id("GsHit", u32(i)))(
 	{
 		width = nendo.grow(),
@@ -213,8 +216,9 @@ gs_result_row :: proc(ui: ^Ui_State, i: int) {
 		direction = .Column,
 		padding = nendo.pad(GS_HIT_PAD),
 		gap = GS_HIT_GAP,
-		color = fade(hovered() ? HOVER : {}, arrived),
+		color = selected ? SELECTED : fade(hovered() ? HOVER : {}, arrived),
 		radius = rr(8),
+		border = selected ? kb_ring(ACCENT) : {},
 	},
 	) {
 		if nendo.box(nendo.id("GsHitTop", u32(i)))(
@@ -259,6 +263,9 @@ gs_result_row :: proc(ui: ^Ui_State, i: int) {
 @(private)
 gs_results :: proc(ui: ^Ui_State, modal_width: f32) {
 	id := nendo.id("GsList")
+	if len(ui.gs_layout.offsets) == 0 {
+		if view := nendo.scroll(id); view.found {view.position.y = 0}
+	}
 	if nendo.box(id)(
 	{
 		width = nendo.grow(),
@@ -268,10 +275,35 @@ gs_results :: proc(ui: ^Ui_State, modal_width: f32) {
 	},
 	) {
 		gs_measure_rows(ui, modal_width - 2 * GS_MODAL_PAD - GS_BODY_PAD - 2 * GS_HIT_PAD)
-		window := nendo.virtual_rows(nendo.id("GsRows"), ui.gs_layout.offsets[:], gap = 2)
+		window := nendo.virtual_rows(nendo.id("GsRows"), ui.gs_layout.offsets[:], gap = GS_ROW_GAP)
 		for i in window.first ..< window.end {
 			gs_result_row(ui, i)
 		}
 	}
 	scrollbar(id, 14) // the modal floats at 13
+}
+
+@(private)
+gs_result_visible :: proc(index: int) -> bool {
+	row := nendo.element(nendo.id("GsHit", u32(index)))
+	list := nendo.element(nendo.id("GsList")).rect
+	body := nendo.element(nendo.id("GsBody")).rect
+	top := max(row.rect.y, list.y, body.y)
+	bottom := min(row.rect.y + row.rect.height, list.y + list.height, body.y + body.height)
+	return row.found && bottom > top
+}
+
+@(private)
+gs_reveal_result :: proc(ui: ^Ui_State) {
+	i, offsets := ui.gs_result - 1, ui.gs_layout.offsets
+	list, body := nendo.id("GsList"), nendo.id("GsBody")
+	view, outer := nendo.scroll(list), nendo.scroll(body)
+	if !view.found || !outer.found || i + 1 >= len(offsets) {return}
+	top := offsets[i] + f32(i * GS_ROW_GAP)
+	height := offsets[i + 1] - offsets[i]
+	reveal_scroll_span(view, top, height)
+	list_y := nendo.element(list).rect.y - nendo.element(body).rect.y - outer.clip.offset.y
+	reveal_scroll_span(outer, list_y + top + view.position.y, height)
+	scroll_residual = {}
+	if fling_id == list || fling_id == body {fling_vel = {}}
 }

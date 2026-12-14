@@ -728,8 +728,8 @@ Ui_State :: struct {
 	theme:                                 int, // index into theme_packs
 	accent:                                int,
 	selected:                              int, // index into chats, -1 = none
-	rail_rows:                           [dynamic]Inbox_Row, // expanded conversations, even if unmounted
-	inbox_cursor:                        string, // owned group ID of the highlighted overview row
+	rail_rows:                             [dynamic]Inbox_Row, // expanded conversations, even if unmounted
+	inbox_cursor:                          string, // owned group ID of the highlighted overview row
 	rail_peek:                             bool, // chat list opened by hand in a window too narrow for it; see toggle_rail
 	messages:                              [dynamic]Msg_Ui, // selected chat's timeline
 	reading_places:                        map[string]Reading_Place, // account and group -> message anchor
@@ -860,6 +860,7 @@ Ui_State :: struct {
 	gs_open:                               bool, // global cross-chat search modal
 	gs_input:                              [dynamic]u8, // its query box
 	gs_hits:                               [dynamic]Gs_Hit, // its result cards
+	gs_result:                             int, // keyboard row + 1; zero leaves Enter on the first row
 	gs_layout:                             Gs_Layout,
 	gs_chats:                              [dynamic]Chat_Row_Ui, // all local chats, including archives
 	gs_senders:                            [dynamic]string, // public keys seen across local chats
@@ -1018,7 +1019,7 @@ Ui_State :: struct {
 	cache_scanned:                         bool,
 	emoji_staged:                          string, // picked emoji file awaiting its shortcode
 	emoji_name:                            [dynamic]u8, // its shortcode box
-	emoji_save:                          ^Emoji_Save_Job,
+	emoji_save:                            ^Emoji_Save_Job,
 	emoji_sets:                            [dynamic]Nostr_Emoji_Set,
 	emoji_sets_query:                      [dynamic]u8,
 	emoji_sets_job:                        ^Emoji_Set_Job,

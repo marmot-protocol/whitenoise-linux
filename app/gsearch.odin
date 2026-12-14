@@ -128,6 +128,7 @@ gs_clear_hits :: proc(ui: ^Ui_State) {
 		gs_free_hit(h)
 	}
 	clear(&ui.gs_hits)
+	ui.gs_result = 0
 	gs_layout_clear(&ui.gs_layout)
 }
 
@@ -141,6 +142,7 @@ gs_forget_chat :: proc(ui: ^Ui_State, client: ^marmot.Client, account, group: st
 		ordered_remove(&ui.gs_hits, i)
 	}
 	if len(ui.gs_hits) != count {
+		ui.gs_result = 0
 		gs_layout_clear(&ui.gs_layout)
 	}
 	#reverse for chat, i in ui.gs_chats {
@@ -188,7 +190,7 @@ gs_open_modal :: proc(ui: ^Ui_State) {
 	gs_check_account(ui)
 	ui.gs_open = true
 	ui.focus = .GSearch
-	ui.gs_picker = 0
+	ui.gs_picker, ui.gs_result = 0, 0
 	for contact in ui.contacts {gs_add_sender(ui, contact.id_hex)}
 	for member in ui.members {gs_add_sender(ui, member.id_hex)}
 	if len(ui.gs_chats) == 0 {ui.gs_resume = true}
@@ -502,7 +504,8 @@ gs_seek_jump :: proc(ui: ^Ui_State) -> bool {
 	if !ui.gs_jump_pending {return false}
 	for msg in ui.messages {
 		if msg.id == ui.jump_id && (ui.jump_group == "" || msg.group == ui.jump_group) {
-			if thread_cur(ui) != msg.thread_of || (msg.thread_of != "" && thread_source(ui) != msg.group) {
+			if thread_cur(ui) != msg.thread_of ||
+			   (msg.thread_of != "" && thread_source(ui) != msg.group) {
 				thread_clear(ui)
 				if msg.thread_of != "" {thread_push(ui, msg.thread_of, msg.group)}
 				ui.scroll_pending = false
@@ -540,7 +543,9 @@ gs_flash_jump :: proc(ui: ^Ui_State, id: string, group := "") {
 
 @(private)
 gs_jump_glow :: proc(id: string, group := "") -> f32 {
-	if g_ui == nil || id == "" || id != g_ui.gs_flash_id ||
+	if g_ui == nil ||
+	   id == "" ||
+	   id != g_ui.gs_flash_id ||
 	   (g_ui.gs_flash_group != "" && group != g_ui.gs_flash_group) {return 0}
 	left := g_ui.gs_flash_until - rl.GetTime()
 	if left <= 0 {return 0}
@@ -947,7 +952,7 @@ gsearch_modal :: proc(ui: ^Ui_State) {
 
 // Input while the modal is open; anything outside dismisses it.
 handle_gsearch :: proc(ui: ^Ui_State, client: ^marmot.Client) {
-	if rl.IsKeyPressed(.ESCAPE) {
+	if rl.IsKeyPressed(.ESCAPE) && !rl.ImeKeyOwned(.ESCAPE) {
 		if ui.gs_picker != 0 {ui.gs_picker = 0} else {gs_close(ui)}
 		return
 	}
@@ -1007,8 +1012,10 @@ handle_gsearch :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	) {ui.focus = .GSearch_Until; pasted = rl.IsMouseButtonPressed(.MIDDLE)}
 	fields := [?]Focus{.GSearch, .GSearch_Sender, .GSearch_Since, .GSearch_Until}
 	boxes := [?]string{"GsInput", "GsSenderInput", "GsSince", "GsUntil"}
-	if at, moved := tab_focus(fields[:], &ui.focus); moved {
-		scroll_into_view(nendo.id("GsBody"), nendo.id(boxes[at]))
+	if !rl.ImeKeyOwned(.TAB) {
+		if at, moved := tab_focus(fields[:], &ui.focus); moved {
+			scroll_into_view(nendo.id("GsBody"), nendo.id(boxes[at]))
+		}
 	}
 	buf: ^[dynamic]u8
 	#partial switch ui.focus {
@@ -1021,12 +1028,17 @@ handle_gsearch :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	case .GSearch_Until:
 		buf = &ui.gs_until
 	}
+	changed := false
 	if buf != nil {
 		before := strings.clone(string(buf[:]), context.temp_allocator)
-		edit_text(ui, buf)
-		if pasted || string(buf[:]) != before {gs_refresh(ui, client)}
+		typed := edit_text(ui, buf)
+		changed = pasted || typed >= 0 || string(buf[:]) != before
+		if changed {
+			gs_refresh(ui, client)
+		}
 	}
-	if rl.IsKeyPressed(.ENTER) {
+	enter := !rl.ImeKeyOwned(.ENTER) && rl.IsKeyPressed(.ENTER)
+	if enter && !changed {
 		#partial switch ui.focus {
 		case .GSearch_Sender:
 			ui.focus = .GSearch_Since
@@ -1035,15 +1047,33 @@ handle_gsearch :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		case .GSearch_Until:
 			ui.focus = .GSearch
 		case .GSearch:
-			if !ui.gs_loading && ui.gs_error == "" && len(ui.gs_hits) > 0 {
+			if ui.gs_error == "" && len(ui.gs_hits) > 0 {
+				at := max(ui.gs_result - 1, 0)
+				if ui.gs_result != 0 && !gs_result_visible(at) {
+					gs_reveal_result(ui)
+					return
+				}
+				hit := &ui.gs_hits[at]
 				gs_remember(ui)
-				gs_jump(ui, client, ui.gs_hits[0].group, ui.gs_hits[0].msg_id)
+				gs_jump(ui, client, hit.group, hit.msg_id)
 				return
 			}
 		}
 	}
 
 	if !mouse_released() {
+		if !enter && !changed && ui.focus == .GSearch && ui.gs_error == "" && len(ui.gs_hits) > 0 {
+			down := rl.IsPlainKeyPressed(.DOWN, repeat = true) && !rl.ImeKeyOwned(.DOWN)
+			up := rl.IsPlainKeyPressed(.UP, repeat = true) && !rl.ImeKeyOwned(.UP)
+			if down != up {
+				if ui.gs_result == 0 {
+					ui.gs_result = down ? 1 : len(ui.gs_hits)
+				} else {
+					ui.gs_result = clamp(ui.gs_result + int(down) - int(up), 1, len(ui.gs_hits))
+				}
+				gs_reveal_result(ui)
+			}
+		}
 		return
 	}
 	for i in 0 ..< 6 {
