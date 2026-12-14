@@ -221,6 +221,7 @@ lock_scrub_ui :: proc(ui: ^Ui_State) {
 	if ui.photo.pending {rl.DiscardFileDialogResult()}
 	contact_nickname_close(ui)
 	contact_edit_close(ui)
+	message_details_clear(ui)
 	photo_cancel(ui)
 	login_pair_clear(ui)
 	editor_forget(ui)
