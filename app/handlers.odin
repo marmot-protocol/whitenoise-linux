@@ -1900,7 +1900,7 @@ activate_ctx_item :: proc(
 			continue
 		}
 		if item == nendo.id(fmt.tprintf("CtxSave%d", i)) {
-			start_att_save({msg.group, msg.id, i, slot.name})
+			start_att_save(ui, client, {msg.group, msg.id, i, slot.name})
 			return false
 		}
 	}
@@ -1909,11 +1909,12 @@ activate_ctx_item :: proc(
 		return false
 	}
 	if item == nendo.id("CtxCopyLink") {
-		copy_text(ui, message_url(msg), tr("Link copied"))
+		copy_text(ui, message_link(msg).url, tr("Link copied"))
 		return false
 	}
 	if item == nendo.id("CtxOpenLink") {
-		open_link(ui, message_url(msg))
+		link := message_link(msg)
+		activate_link(ui, client, link.url, link.policy)
 		return true
 	}
 	if TTS_AVAILABLE && ui.prefs.tts_enabled && item == nendo.id("CtxRead") {

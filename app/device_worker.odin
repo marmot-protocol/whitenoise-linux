@@ -96,6 +96,8 @@ device_worker :: proc(t: ^thread.Thread) {
 			status = marmot.unrecognized_sign_ins(client, account, &view.sign_ins)
 		case .Warning:
 			status = marmot.compromise_warning(client, account, &view.warning)
+		case .Peer_Keys:
+			status = marmot.peer_pq_key_alerts(client, account, &view.peer_keys)
 		case .Overdue:
 			status = marmot.key_package_refresh_overdue(client, account, &view.overdue)
 		case .History:
@@ -157,6 +159,7 @@ device_queue :: proc(ui: ^Ui_State, command: Device_Command) -> bool {
 	profile.queued.move_id = strings.clone(command.move_id)
 	profile.queued.name = strings.clone(command.name)
 	profile.queued.own_name = strings.clone(command.own_name)
+	profile.queued.peer_key = device_peer_key_clone(command.peer_key)
 	delete(profile.action_error); profile.action_error = ""
 	return true
 }
@@ -166,6 +169,7 @@ device_command_free :: proc(command: ^Device_Command) {
 	context.allocator = reload_allocator()
 	delete(command.prompt); delete(command.slot); delete(command.move_id)
 	delete(command.name); delete(command.own_name)
+	device_peer_key_free(&command.peer_key)
 	command^ = {}
 }
 
@@ -192,10 +196,10 @@ device_command_current :: proc(profile: ^Device_Profile, command: Device_Command
 	case .Link, .Decline:
 		if !link_ready {return false}
 		p := device_find_prompt(profile, command.prompt)
-		if !device_prompt_attention(p) || p.state.tag == .LINKING {return false}
-		if command.kind == .Decline {return true}
+		if command.kind == .Decline {return device_can_decline(p)}
 		return(
 			roster_ready &&
+			p != nil &&
 			p.state.tag == .COMPARING &&
 			device_code_valid(p.state.body.comparing) &&
 			device_name_valid(command.name) &&
@@ -233,6 +237,11 @@ device_command_current :: proc(profile: ^Device_Profile, command: Device_Command
 		return device_can_start_fresh(profile)
 	case .Dismiss_Warning:
 		return device_has_warning(profile) && .Warning not_in profile.stale
+	case .Confirm_Peer_Key:
+		return(
+			device_peer_key_ready(profile) &&
+			device_find_peer_key(profile.view.peer_keys, command.peer_key) != nil \
+		)
 	}
 	return false
 }
@@ -254,6 +263,8 @@ device_requirements :: proc(kind: Device_Action) -> Device_Parts {
 		return {.Roster, .Started_Fresh, .Sign_Ins}
 	case .Dismiss_Warning:
 		return {.Warning}
+	case .Confirm_Peer_Key:
+		return {.Peer_Keys}
 	}
 	return {}
 }
@@ -352,6 +363,24 @@ device_mutate :: proc(job: ^Device_Job, account: cstring) {
 		changed = {}
 		job.status = marmot.dismiss_compromise_warning(client, account)
 		if job.status == .OK {job.follow_up = {.Warning}}
+	case .Confirm_Peer_Key:
+		job.follow_up = {.Peer_Keys}
+		list: ^marmot.Peer_Pq_Key_Alert_List
+		job.status = marmot.peer_pq_key_alerts(client, account, &list)
+		defer marmot.peer_pq_key_alert_list_free(list)
+		if job.status != .OK {return}
+		alert := device_find_peer_key(list, command.peer_key)
+		if alert == nil {
+			job.status = .PEER_PQ_KEY_UNCONFIRMED
+			return
+		}
+		job.status = marmot.confirm_peer_pq_key(
+			client,
+			account,
+			alert.account_id_hex,
+			alert.observed_pq_key_hash_hex,
+		)
+		return
 	}
 	if job.status == .OK {
 		job.reads = changed
@@ -418,6 +447,8 @@ device_action_error :: proc(command: Device_Action, reason: string) -> string {
 		return tr("Couldn't start fresh. Check for sign-ins and try again.")
 	case .Dismiss_Warning:
 		return tr("Couldn't dismiss the warning. Please try again.")
+	case .Confirm_Peer_Key:
+		return tr("Couldn't update the contact key. Review the current alert and try again.")
 	}
 	return ""
 }
@@ -479,9 +510,12 @@ device_apply :: proc(devices: ^Devices_State, profile: ^Device_Profile, job: ^De
 				   view.link.new_device.tag != .LINKED) {
 			profile.dirty += {.History}
 		}
-		if view.link != nil && view.link.new_device != nil &&
-		   data.link != nil && data.link.new_device != nil &&
-		   data.link.new_device.tag == .LINKED && !device_move_pending(data.link) {
+		if view.link != nil &&
+		   view.link.new_device != nil &&
+		   data.link != nil &&
+		   data.link.new_device != nil &&
+		   data.link.new_device.tag == .LINKED &&
+		   !device_move_pending(data.link) {
 			linked = view.link.new_device.tag < .LINKED || device_move_pending(view.link)
 		}
 		if device_move_pending(view.link) &&
@@ -497,6 +531,7 @@ device_apply :: proc(devices: ^Devices_State, profile: ^Device_Profile, job: ^De
 	if linked && job.active {profile.linked_at = rl.GetTime()}
 	if .Sign_Ins in ready {view.sign_ins, data.sign_ins = data.sign_ins, view.sign_ins}
 	if .Warning in ready {view.warning, data.warning = data.warning, view.warning}
+	if .Peer_Keys in ready {view.peer_keys, data.peer_keys = data.peer_keys, view.peer_keys}
 	if .History in ready {
 		view.history, data.history = data.history, view.history
 		view.history_by_group, data.history_by_group = data.history_by_group, view.history_by_group
@@ -683,6 +718,12 @@ device_finish :: proc(ui: ^Ui_State, profile: ^Device_Profile, job: ^Device_Job)
 			}
 			if job.command.mismatch {d.mismatch = true}
 			if job.command.kind == .Decline && !job.command.mismatch {devices_put_away(ui)}
+			if job.command.kind == .Confirm_Peer_Key &&
+			   d.panel == .Peer_Key &&
+			   d.peer_key == job.command.peer_key {
+				devices_close(ui)
+				set_status(ui, tr("Contact key updated. You can return to the invitation."), .Info)
+			}
 		}
 	}
 

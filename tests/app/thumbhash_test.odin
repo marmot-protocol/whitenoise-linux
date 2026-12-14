@@ -14,10 +14,20 @@ THUMBHASH_ALPHA_VECTOR :: "JTeGIhApoZCHd4ihkBj6doCHiIiHiHg="
 
 @(test)
 thumbhash_reference :: proc(t: ^testing.T) {
-	Vector :: struct {wire: string, w, h: i32, first, last: [4]u8}
-	vectors := [?]Vector{
+	Vector :: struct {
+		wire:        string,
+		w, h:        i32,
+		first, last: [4]u8,
+	}
+	vectors := [?]Vector {
 		{THUMBHASH_WIDE_VECTOR, 32, 18, {26, 22, 205, 255}, {247, 242, 143, 255}},
-		{THUMBHASH_WIDE_VECTOR[:len(THUMBHASH_WIDE_VECTOR) - 2], 32, 18, {26, 22, 205, 255}, {247, 242, 143, 255}},
+		{
+			THUMBHASH_WIDE_VECTOR[:len(THUMBHASH_WIDE_VECTOR) - 2],
+			32,
+			18,
+			{26, 22, 205, 255},
+			{247, 242, 143, 255},
+		},
 		{THUMBHASH_ALPHA_VECTOR, 13, 32, {123, 79, 180, 116}, {229, 208, 148, 223}},
 	}
 	pixels: [THUMBHASH_EDGE * THUMBHASH_EDGE * 4]u8
@@ -33,10 +43,7 @@ thumbhash_reference :: proc(t: ^testing.T) {
 
 @(test)
 thumbhash_malformed :: proc(t: ^testing.T) {
-	for wire in ([]string{
-		"", "!!!!!!!!", "AAECAw==", "o/YJPJqA", "o/YJPJqAh4dwiHiIiHeAcAj4eA=",
-		"AAAAAAAAAAA", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-	}) {
+	for wire in ([]string{"", "!!!!!!!!", "AAECAw==", "o/YJPJqA", "o/YJPJqAh4dwiHiIiHeAcAj4eA=", "AAAAAAAAAAA", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}) {
 		testing.expect_value(t, thumbhash_parse(wire).aspect, 0)
 	}
 }
@@ -61,11 +68,12 @@ thumbhash_image_handoff :: proc(t: ^testing.T) {
 	defer {message_free(msg); media_stop()}
 	outcome := marmot.Media_Attachment_Outcome{}
 	outcome.body.accepted.reference = {
-		file_name = "landscape.png",
+		file_name        = "landscape.png",
+		display_name     = "landscape.png",
 		plaintext_sha256 = "test-image",
-		media_type = "image/png",
-		dim = "480x240",
-		thumbhash = THUMBHASH_WIDE_VECTOR,
+		media_type       = "image/png",
+		dim              = "480x240",
+		thumbhash        = THUMBHASH_WIDE_VECTOR,
 	}
 	media_attach(&msg, nil, "account", "group", &outcome, "")
 	capture := os.get_env("WN_THUMBHASH_CAPTURE", context.temp_allocator)
@@ -75,7 +83,24 @@ thumbhash_image_handoff :: proc(t: ^testing.T) {
 	for ready in ([2]bool{false, true}) {
 		if ready {
 			// Use a differently shaped texture to catch a fallback to decoded dimensions.
-			pixels := [16]u8{30, 60, 200, 255, 30, 200, 60, 255, 200, 60, 30, 255, 70, 160, 215, 255}
+			pixels := [16]u8 {
+				30,
+				60,
+				200,
+				255,
+				30,
+				200,
+				60,
+				255,
+				200,
+				60,
+				30,
+				255,
+				70,
+				160,
+				215,
+				255,
+			}
 			full = rl.LoadTextureFromImage({data = raw_data(pixels[:]), width = 2, height = 2})
 			media_ready(&msg.attachments[0], &full)
 		}
@@ -98,7 +123,11 @@ thumbhash_image_handoff :: proc(t: ^testing.T) {
 				painted = texture.tex != nil
 			}
 		}
-		testing.expect(t, painted, "paint the blur while loading, then the original in the same box")
+		testing.expect(
+			t,
+			painted,
+			"paint the blur while loading, then the original in the same box",
+		)
 		rl.BeginDrawing()
 		render_nendo(commands)
 		if capture != "" {rl.TakeScreenshot(fmt.ctprintf("%s-%v.png", capture, ready))}

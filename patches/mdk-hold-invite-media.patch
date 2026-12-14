@@ -1,163 +1,11 @@
-diff --git a/crates/storage-sqlite/src/app/avatar_cache/acquisition.rs b/crates/storage-sqlite/src/app/avatar_cache/acquisition.rs
---- a/crates/storage-sqlite/src/app/avatar_cache/acquisition.rs
-+++ b/crates/storage-sqlite/src/app/avatar_cache/acquisition.rs
-@@ -3,6 +3,22 @@
- use crate::SqliteAppStorage;
- use crate::base::connection::{CachedSql, canonical_group_id_hex};
- use crate::{ChatPresentationRead, ChatPresentationVersion, SelectedAvatar};
-+
-+// Both chat and identity owner keys carry the chat row epoch. Look up that
-+// indexed epoch instead of scanning or re-queuing work when standing changes.
-+macro_rules! avatar_invite_allowed {
-+    () => {
-+        " AND NOT EXISTS (
-+            SELECT 1 FROM chat_list_rows r LEFT JOIN account_groups g USING(group_id_hex)
-+            WHERE r.presentation_row_epoch = unhex(CASE
-+                WHEN a.owner_key GLOB 'chat:*' THEN substr(a.owner_key, 6)
-+                WHEN a.owner_key GLOB 'identity:chat:*' THEN substr(a.owner_key, 15, 32)
-+            END)
-+              AND (COALESCE(g.pending_confirmation, r.pending_confirmation) != 0
-+                OR COALESCE(g.self_membership, r.self_membership) IN ('left', 'removed', 'device_removed'))
-+        )"
-+    };
-+}
- 
- macro_rules! encrypted_avatar_only {
-     () => {
-@@ -176,15 +192,21 @@
-         &self,
-         include_public: bool,
-     ) -> StorageResult<(Option<u64>, bool)> {
-+        macro_rules! schedule_sql {
-+            ($($filter:expr)?) => {
-+                concat!(
-+                    "SELECT (SELECT MIN(due) FROM avatar_acquisition q JOIN avatar_assets a USING(token)
-+                     WHERE q.due IS NOT NULL",
-+                    avatar_invite_allowed!(),
-+                    $($filter,)?
-+                    "), EXISTS(SELECT 1 FROM avatar_acquisition_bootstrap)"
-+                )
-+            };
-+        }
-         let sql = if include_public {
--            "SELECT (SELECT MIN(due) FROM avatar_acquisition WHERE due IS NOT NULL),
--                    EXISTS(SELECT 1 FROM avatar_acquisition_bootstrap)"
-+            schedule_sql!()
-         } else {
--            concat!(
--                "SELECT (SELECT MIN(due) FROM avatar_acquisition q WHERE due IS NOT NULL",
--                encrypted_avatar_only!(),
--                "), EXISTS(SELECT 1 FROM avatar_acquisition_bootstrap)"
--            )
-+            schedule_sql!(encrypted_avatar_only!())
-         };
-         let (due, bootstrap): (Option<i64>, bool) = self
-             .lock()?
-@@ -248,14 +270,21 @@
-         include_public: bool,
-     ) -> StorageResult<Option<AvatarAcquisition>> {
-         let now = u64_to_i64(now)?;
-+        macro_rules! due_sql {
-+            ($($filter:expr)?) => {
-+                concat!(
-+                    "SELECT EXISTS(SELECT 1 FROM avatar_acquisition q JOIN avatar_assets a USING(token)
-+                     WHERE q.due <= ?1",
-+                    avatar_invite_allowed!(),
-+                    $($filter,)?
-+                    ")"
-+                )
-+            };
-+        }
-         let due_sql = if include_public {
--            "SELECT EXISTS(SELECT 1 FROM avatar_acquisition WHERE due <= ?1)"
-+            due_sql!()
-         } else {
--            concat!(
--                "SELECT EXISTS(SELECT 1 FROM avatar_acquisition q WHERE due <= ?1",
--                encrypted_avatar_only!(),
--                ")"
--            )
-+            due_sql!(encrypted_avatar_only!())
-         };
-         let due: bool = self
-             .lock()?
-@@ -271,6 +300,7 @@
-                      FROM avatar_acquisition q JOIN avatar_assets a USING(token)
-                      CROSS JOIN chat_presentation_meta m
-                      WHERE q.due <= ?1 AND m.id = 1",
-+                    avatar_invite_allowed!(),
-                     $($filter,)?
-                     " ORDER BY q.priority DESC, q.due, q.token LIMIT 1"
-                 )
-diff --git a/crates/storage-sqlite/src/app/chat_presentation/tests.rs b/crates/storage-sqlite/src/app/chat_presentation/tests.rs
---- a/crates/storage-sqlite/src/app/chat_presentation/tests.rs
-+++ b/crates/storage-sqlite/src/app/chat_presentation/tests.rs
-@@ -1054,18 +1054,46 @@
- }
- 
- #[test]
--fn selected_avatar_and_demand_commit_atomically_even_for_pending_invitations() {
--    let store = SqliteAccountStorage::in_memory().unwrap();
--    let app = store.app_storage();
--    seed(&store, "11");
--    store
--        .lock()
--        .unwrap()
--        .execute(
--            "UPDATE chat_list_rows SET pending_confirmation = 1 WHERE group_id_hex = '11'",
--            [],
--        )
--        .unwrap();
-+fn avatar_acquisition_waits_for_invite_acceptance() {
-+    let store = SqliteAccountStorage::in_memory().unwrap();
-+    let app = store.app_storage();
-+    seed(&store, "11");
-+    let standing = |pending, membership: &str| {
-+        store.lock().unwrap().execute(
-+            "UPDATE account_groups SET pending_confirmation=?1, self_membership=?2 WHERE group_id_hex='11'",
-+            rusqlite::params![pending, membership],
-+        ).unwrap();
-+    };
-+    standing(true, "member");
-+    let input = app.chat_presentation_input("11").unwrap().unwrap();
-+    let avatar = SelectedAvatar::RemoteImage {
-+        url: "https://example.com/a.png".into(),
-+        cache_key: "a".into(),
-+    };
-+    let mut selected = value("bb", "Invite", 1);
-+    selected.presentation.avatar = avatar.clone();
-+    app.store_chat_presentation(&input, &selected).unwrap();
-+    let chat = app.chat_avatar_reference("11").unwrap().unwrap();
-+    let owner = format!("identity:chat:{}:{}", hex::encode(&input.row_epoch), "bb".repeat(32));
-+    let identity = app.request_avatar_acquisition(&owner, &avatar, true).unwrap().unwrap();
-+    let held = || {
-+        assert_eq!(app.avatar_work_schedule().unwrap().0, None);
-+        assert!(app.claim_avatar_acquisition(0).unwrap().is_none());
-+    };
-+    held();
-+    standing(false, "left");
-+    held();
-+    standing(false, "member");
-+    assert_eq!(app.avatar_work_schedule().unwrap().0, Some(0));
-+    assert_eq!(app.claim_avatar_acquisition(0).unwrap().unwrap().reference, identity);
-+    assert_eq!(app.claim_avatar_acquisition(0).unwrap().unwrap().reference, chat);
-+}
-+
-+#[test]
-+fn selected_avatar_and_demand_commit_atomically() {
-+    let store = SqliteAccountStorage::in_memory().unwrap();
-+    let app = store.app_storage();
-+    seed(&store, "11");
-     let input = app.chat_presentation_input("11").unwrap().unwrap();
-     let mut selected = value("bb", "Invite", 1);
-     selected.presentation.avatar = SelectedAvatar::RemoteImage {
 diff --git a/crates/marmot-app/src/client/mod.rs b/crates/marmot-app/src/client/mod.rs
+index 9626784b07a161405659b62bacbbccaa1e6bb22e..f149039171bb3ca0cb431c4a376a3e50cdc06096 100644
 --- a/crates/marmot-app/src/client/mod.rs
 +++ b/crates/marmot-app/src/client/mod.rs
-@@ -6517,15 +6517,7 @@
-         reference: MediaAttachmentReference,
+@@ -7478,15 +7478,7 @@ impl AppClient {
          max_bytes: u64,
      ) -> Result<Option<EncryptedMediaDownloadHttp>, AppError> {
+         let group_id = &self.resolve_group_id(group_id)?;
 -        self.ensure_group(group_id)?;
 -        let policy = self
 -            .state
@@ -170,31 +18,28 @@ diff --git a/crates/marmot-app/src/client/mod.rs b/crates/marmot-app/src/client/
 +        let policy = self.media_group(group_id)?.encrypted_media.endpoint_policy()?;
          let version = EncryptedMediaVersion::parse(&reference.version)?;
          let storage = self.app.account_storage(&self.state.label)?;
-         let secret = if storage
-@@ -6622,7 +6614,7 @@
-         group_id: &GroupId,
-         reference: MediaAttachmentReference,
+         let origin_group_id = self.resolve_message_origin_group_id(group_id, message_id_hex)?;
+@@ -7589,6 +7581,7 @@ impl AppClient {
      ) -> Result<EncryptedMediaDownloadHttp, AppError> {
--        self.ensure_group(group_id)?;
+         let group_id = &self.resolve_group_id(group_id)?;
+         self.ensure_chat_hydrated(group_id)?;
 +        self.media_group(group_id)?;
          let policy = self.encrypted_media_policy_for_group(group_id)?;
          // The current group policy governs fetch endpoints, but the retained
          // attachment's own version governs KDF/AAD and which versioned cache
-@@ -6736,7 +6728,7 @@
-         &mut self,
+@@ -7721,7 +7714,7 @@ impl AppClient {
          group_id: &GroupId,
      ) -> Result<GroupImageDownloadHttp, AppError> {
+         let group_id = &self.resolve_group_id(group_id)?;
 -        self.ensure_group(group_id)?;
 +        self.media_group(group_id)?;
-         self.sync_runtime_groups_for_send("prepare_group_image_download")
+         self.sync_runtime_groups_for_send("prepare_group_image_download", Some(group_id))
              .await?;
          let mut input = self.image_for_group(group_id);
-@@ -6902,6 +6894,23 @@
-                 marmot_observability::success_or_failure,
-             )
-             .await
-+    }
-+
+@@ -7962,6 +7955,22 @@ impl AppClient {
+         Ok(chain)
+     }
+ 
 +    fn media_group(&self, group_id: &GroupId) -> Result<&AppGroupRecord, AppError> {
 +        let id = hex::encode(group_id.as_slice());
 +        let Some(group) = self.state.groups.get_hex(&id) else {
@@ -202,43 +47,73 @@ diff --git a/crates/marmot-app/src/client/mod.rs b/crates/marmot-app/src/client/
 +        };
 +        let standing = self.app.stored_group_standing(&self.state.label, &id)?;
 +        if !standing.is_some_and(|standing| {
-+            standing.self_membership == SelfMembership::Member
-+                && !standing.pending_confirmation
++            standing.self_membership == SelfMembership::Member && !standing.pending_confirmation
 +        }) {
 +            return Err(AppError::InvalidEncryptedMedia(
 +                "media download requires an accepted group membership".into(),
 +            ));
 +        }
 +        Ok(group)
-     }
- 
++    }
++
      fn ensure_group(&self, group_id: &GroupId) -> Result<(), AppError> {
+         let group_id_hex = hex::encode(group_id.as_slice());
+         if self.state.groups.get_hex(&group_id_hex).is_some() {
 diff --git a/crates/storage-sqlite/src/app/attachment_acquisition.rs b/crates/storage-sqlite/src/app/attachment_acquisition.rs
+index c7f24e99c248246d7f2ffdfa1e9e05f164bbcf1d..adab18278c34dceea634fa14cf209bccd06e1d65 100644
 --- a/crates/storage-sqlite/src/app/attachment_acquisition.rs
 +++ b/crates/storage-sqlite/src/app/attachment_acquisition.rs
-@@ -171,7 +171,7 @@
+@@ -170,8 +170,22 @@ const SOURCE_MATCH: &str = "EXISTS(SELECT 1 FROM attachment_history h
+  WHERE h.group_id_hex=q.group_id_hex AND h.message_id_hex=q.message_id_hex
   AND h.attachment_index=q.attachment_index AND h.source_message_id_hex=q.source_message_id_hex
   AND h.source_epoch=q.source_epoch AND h.slot_json=q.slot_json AND h.visible=1)";
- const ACCEPTED: &str = "EXISTS(SELECT 1 FROM account_groups g
+-const ACCEPTED: &str = "EXISTS(SELECT 1 FROM account_groups g
 - WHERE g.group_id_hex=q.group_id_hex AND g.pending_confirmation=0)";
-+ WHERE g.group_id_hex=q.group_id_hex AND g.pending_confirmation=0 AND g.self_membership='member')";
++// Sources and job tokens belong to the original hop. Membership belongs to
++// the current head, including when the user leaves while a job is in flight.
++macro_rules! accepted_attachment_group {
++    ($group:literal) => {
++        concat!(
++            "EXISTS(WITH RECURSIVE hops(id) AS (SELECT ", $group, "
++                UNION SELECT c.successor_group_id_hex FROM hops
++                      JOIN app_group_reinit_continuity c ON c.predecessor_group_id_hex=hops.id)
++             SELECT 1 FROM hops JOIN account_groups g ON g.group_id_hex=hops.id
++             WHERE g.pending_confirmation=0 AND g.self_membership='member'
++               AND NOT EXISTS(SELECT 1 FROM app_group_reinit_continuity c
++                              WHERE c.predecessor_group_id_hex=hops.id))"
++        )
++    };
++}
++const ACCEPTED: &str = accepted_attachment_group!("q.group_id_hex");
  
  /// Called after whole-group rebuild (never during its DELETE/INSERT interval).
  pub(crate) fn reconcile_attachment_acquisition_tx(
-@@ -348,7 +348,8 @@
-                  FROM attachment_history h JOIN app_events a USING(group_id_hex,message_id_hex)
-                  JOIN account_groups g USING(group_id_hex)
-                  WHERE h.group_id_hex=?1 AND h.message_id_hex=?2 AND h.attachment_index=?3
+@@ -344,12 +358,14 @@ impl SqliteAppStorage {
+                 return Ok(AttachmentDemand::Suppressed);
+             }
+             let source = conn.query_row(
+-                "SELECT h.source_message_id_hex,h.source_epoch,h.slot_json,a.retention_expires_at
+-                 FROM attachment_history h JOIN app_events a USING(group_id_hex,message_id_hex)
+-                 JOIN account_groups g USING(group_id_hex)
+-                 WHERE h.group_id_hex=?1 AND h.message_id_hex=?2 AND h.attachment_index=?3
 -                   AND h.visible=1 AND h.source_epoch IS NOT NULL AND g.pending_confirmation=0
-+                   AND h.visible=1 AND h.source_epoch IS NOT NULL
-+                   AND g.pending_confirmation=0 AND g.self_membership='member'
-                    AND (a.retention_expires_at IS NULL OR a.retention_expires_at>?4)",
+-                   AND (a.retention_expires_at IS NULL OR a.retention_expires_at>?4)",
++                concat!(
++                    "SELECT h.source_message_id_hex,h.source_epoch,h.slot_json,a.retention_expires_at
++                     FROM attachment_history h JOIN app_events a USING(group_id_hex,message_id_hex)
++                     WHERE h.group_id_hex=?1 AND h.message_id_hex=?2 AND h.attachment_index=?3
++                       AND h.visible=1 AND h.source_epoch IS NOT NULL
++                       AND (a.retention_expires_at IS NULL OR a.retention_expires_at>?4) AND ",
++                    accepted_attachment_group!("h.group_id_hex")
++                ),
                  params![group, message, index, now],
                  |r| Ok((
+                     r.get::<_, String>(0)?,
 diff --git a/crates/storage-sqlite/src/app/attachment_acquisition/controls.rs b/crates/storage-sqlite/src/app/attachment_acquisition/controls.rs
+index 90651cc216996cfdb4a73f6ca1cf5a636a5c49b7..3c009dca0211a36670883120cf327edff66c36ec 100644
 --- a/crates/storage-sqlite/src/app/attachment_acquisition/controls.rs
 +++ b/crates/storage-sqlite/src/app/attachment_acquisition/controls.rs
-@@ -653,7 +653,7 @@
+@@ -659,7 +659,7 @@ impl SqliteAppStorage {
          };
          let sql = format!(
              "SELECT token FROM attachment_acquisition AS q INDEXED BY {index}
@@ -247,32 +122,84 @@ diff --git a/crates/storage-sqlite/src/app/attachment_acquisition/controls.rs b/
              ORDER BY explicit_request DESC,priority_at DESC,due,token LIMIT ?2",
              super::outgoing::STAGED_UPLOAD_MATCH
          );
-@@ -997,7 +997,8 @@
-         self.lock()?.query_row("SELECT h.source_epoch,h.sender,h.timeline_at,h.received_at,h.slot_json FROM attachment_history h
-             JOIN app_events a USING(group_id_hex,message_id_hex) JOIN account_groups g USING(group_id_hex)
-             WHERE h.group_id_hex=?1 AND h.message_id_hex=?2 AND h.source_message_id_hex=?3 AND h.attachment_index=?4
+@@ -1001,11 +1001,14 @@ impl SqliteAppStorage {
+     ) -> StorageResult<Option<crate::AttachmentHistoryEntry>> {
+         let conn = self.lock()?;
+         let group = crate::app::reinit_lineage::message_hop_or_group_hex_tx(&conn, group, message)?;
+-        conn.query_row("SELECT h.source_epoch,h.sender,h.timeline_at,h.received_at,h.slot_json FROM attachment_history h
+-            JOIN app_events a USING(group_id_hex,message_id_hex) JOIN account_groups g USING(group_id_hex)
+-            WHERE h.group_id_hex=?1 AND h.message_id_hex=?2 AND h.source_message_id_hex=?3 AND h.attachment_index=?4
 -            AND h.visible=1 AND g.pending_confirmation=0 AND length(CAST(h.slot_json AS BLOB))<=16384
-+            AND h.visible=1 AND g.pending_confirmation=0 AND g.self_membership='member'
-+            AND length(CAST(h.slot_json AS BLOB))<=16384
-             AND (a.retention_expires_at IS NULL OR a.retention_expires_at>?5)",params![group.as_ref(),message,source,index,u64_to_i64(now)?],|r| {
+-            AND (a.retention_expires_at IS NULL OR a.retention_expires_at>?5)",params![group.as_str(),message,source,index,u64_to_i64(now)?],|r| {
++        conn.query_row(concat!(
++            "SELECT h.source_epoch,h.sender,h.timeline_at,h.received_at,h.slot_json FROM attachment_history h
++             JOIN app_events a USING(group_id_hex,message_id_hex)
++             WHERE h.group_id_hex=?1 AND h.message_id_hex=?2 AND h.source_message_id_hex=?3 AND h.attachment_index=?4
++             AND h.visible=1 AND length(CAST(h.slot_json AS BLOB))<=16384
++             AND (a.retention_expires_at IS NULL OR a.retention_expires_at>?5) AND ",
++            accepted_attachment_group!("h.group_id_hex")
++        ),params![group.as_str(),message,source,index,u64_to_i64(now)?],|r| {
                  let slot:String=r.get(4)?;
                  Ok(crate::AttachmentHistoryEntry { reaction_artwork: false, emoji_tags: Vec::new(),message_id_hex:message.into(),source_message_id_hex:source.into(),attachment_index:index as usize,
-diff --git a/crates/storage-sqlite/src/app/attachment_acquisition/work_schedule.rs b/crates/storage-sqlite/src/app/attachment_acquisition/work_schedule.rs
---- a/crates/storage-sqlite/src/app/attachment_acquisition/work_schedule.rs
-+++ b/crates/storage-sqlite/src/app/attachment_acquisition/work_schedule.rs
-@@ -36,7 +36,7 @@
-         };
-         let candidates = format!(
-             "SELECT MIN(due) FROM attachment_acquisition AS q
--             WHERE due IS NOT NULL AND cancelled=0{explicit_filter} AND {}",
-+             WHERE due IS NOT NULL AND cancelled=0{explicit_filter} AND {ACCEPTED} AND {}",
-             super::outgoing::STAGED_UPLOAD_MATCH
-         );
-         let conn = self.lock()?;
+                     source_epoch:r.get::<_,Option<i64>>(0)?.map(|v|v as u64),sender:r.get(1)?,timeline_at:nonnegative(r,2)?,received_at:nonnegative(r,3)?,
+diff --git a/crates/storage-sqlite/src/app/attachment_acquisition/lineage_tests.rs b/crates/storage-sqlite/src/app/attachment_acquisition/lineage_tests.rs
+index e8d0996a65283d6b08fbb24ff41eebe2701ad386..21b004ec700a60d6b8f7ceadf6531f213c5a08a8 100644
+--- a/crates/storage-sqlite/src/app/attachment_acquisition/lineage_tests.rs
++++ b/crates/storage-sqlite/src/app/attachment_acquisition/lineage_tests.rs
+@@ -76,6 +76,48 @@ fn stitched_chat() -> (SqliteAccountStorage, AttachmentAssetRef, AttachmentAsset
+     (store, old, new)
+ }
+ 
++#[test]
++fn inherited_attachment_acquisition_stops_when_head_leaves() {
++    let (store, _, _) = stitched_chat();
++    let app = store.app_storage();
++    app.record_app_event(&source(OLD, "pending")).unwrap();
++    let entry = app
++        .attachment_control_entry(NEW, "pending", "source-pending", 0, 11)
++        .unwrap()
++        .unwrap();
++    let digest = Sha256::digest(BODY).into();
++    let AttachmentDemand::Requested(reference) = app
++        .request_attachment_acquisition(OLD, &entry, digest, 11)
++        .unwrap()
++    else {
++        panic!("accepted head did not admit inherited attachment");
++    };
++    let job = app.claim_attachment_acquisition(&reference, 12, 100).unwrap().unwrap();
++
++    store
++        .lock()
++        .unwrap()
++        .execute(
++            "UPDATE account_groups SET self_membership='left' WHERE group_id_hex=?1",
++            [NEW],
++        )
++        .unwrap();
++
++    assert!(app
++        .attachment_control_entry(NEW, "pending", "source-pending", 0, 13)
++        .unwrap()
++        .is_none());
++    assert_eq!(
++        app.request_attachment_acquisition(OLD, &entry, digest, 13).unwrap(),
++        AttachmentDemand::Unavailable
++    );
++    assert_eq!(
++        app.complete_attachment_acquisition(&job, BODY, 13, 10_000).unwrap(),
++        AttachmentPublishResult::Superseded
++    );
++    assert!(app.attachment_transfer_candidates(113, 64, true).unwrap().is_empty());
++}
++
+ #[test]
+ fn attachment_slot_lookups_by_any_hop_reach_the_hop_the_message_was_sent_in() {
+     let (store, old, new) = stitched_chat();
 diff --git a/crates/storage-sqlite/src/app/attachment_acquisition/tests.rs b/crates/storage-sqlite/src/app/attachment_acquisition/tests.rs
+index 8bfc42d75699e90d809688b75a2a75bd7247723c..e9d101425ba65bf80aafec112b542717c020feed 100644
 --- a/crates/storage-sqlite/src/app/attachment_acquisition/tests.rs
 +++ b/crates/storage-sqlite/src/app/attachment_acquisition/tests.rs
-@@ -315,7 +315,14 @@
+@@ -315,7 +315,14 @@ fn attachment_invite_visibility_and_source_changes_gate_admission_and_completion
              .unwrap(),
          AttachmentDemand::Unavailable
      );
@@ -288,3 +215,16 @@ diff --git a/crates/storage-sqlite/src/app/attachment_acquisition/tests.rs b/cra
      let r = request(&app, "one");
      let job = app
          .claim_attachment_acquisition(&r, 11, 100)
+diff --git a/crates/storage-sqlite/src/app/attachment_acquisition/work_schedule.rs b/crates/storage-sqlite/src/app/attachment_acquisition/work_schedule.rs
+index 92dacb946eb81d261f89d687f578313e09152d0d..acf52707cc0ed70fe396bac142885db96c9b4de2 100644
+--- a/crates/storage-sqlite/src/app/attachment_acquisition/work_schedule.rs
++++ b/crates/storage-sqlite/src/app/attachment_acquisition/work_schedule.rs
+@@ -36,7 +36,7 @@ impl SqliteAppStorage {
+         };
+         let candidates = format!(
+             "SELECT MIN(due) FROM attachment_acquisition AS q
+-             WHERE due IS NOT NULL AND cancelled=0{explicit_filter} AND {}",
++             WHERE due IS NOT NULL AND cancelled=0{explicit_filter} AND {ACCEPTED} AND {}",
+             super::outgoing::STAGED_UPLOAD_MATCH
+         );
+         let conn = self.lock()?;

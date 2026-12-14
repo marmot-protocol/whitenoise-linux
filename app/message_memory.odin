@@ -108,6 +108,7 @@ links_clone :: proc(
 				start = max(link.start, lo) - lo,
 				end = min(link.end, hi) - lo,
 				url = strings.clone(link.url),
+				policy = {link.policy.in_app, strings.clone(link.policy.confirm_site)},
 			},
 		)
 	}
@@ -119,6 +120,8 @@ links_free :: proc(links: [dynamic]Inline_Link) {
 	for link in links {
 		mem.zero_slice(transmute([]u8)link.url)
 		delete(link.url)
+		mem.zero_slice(transmute([]u8)link.policy.confirm_site)
+		delete(link.policy.confirm_site)
 	}
 	delete(links)
 }

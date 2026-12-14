@@ -69,6 +69,7 @@ Account_Job :: struct {
 	fresh, open_chat, departed:                   bool,
 	form:                                         Maybe(Nc_Page),
 	accepted:                                     u64,
+	accept_status:                                marmot.Status,
 	undo_serial:                                  u32,
 	skipped:                                      int, // requested members the create left out
 	key_rows:                                     [dynamic]Kp_Row,
@@ -393,6 +394,8 @@ account_worker :: proc(t: ^thread.Thread) {
 		out: ^marmot.App_Group_Record
 		status = marmot.accept_group_invite(job.client, account, group, &out)
 		if out != nil {marmot.app_group_record_free(out)}
+		job.accept_status = status
+		if status == .PEER_PQ_KEY_UNCONFIRMED {return}
 	case .Decline:
 		out: ^marmot.Group_Invite_Decline_Result
 		status = marmot.decline_group_invite(job.client, account, group, &out)
@@ -877,6 +880,27 @@ apply_archive_job :: proc(ui: ^Ui_State, job: ^Account_Job, live: ^Live) {
 }
 
 @(private)
+account_accept_key_unconfirmed :: proc(ui: ^Ui_State, job: ^Account_Job) -> bool {
+	if job.kind != .Accept || job.accept_status != .PEER_PQ_KEY_UNCONFIRMED {return false}
+	if ui.account_ref != job.account {return true}
+	if profile := device_current(ui); profile != nil {profile.dirty += {.Peer_Keys}}
+	if ui.page == .Chats &&
+	   ui.selected >= 0 &&
+	   ui.chats[ui.selected].group_id == job.group &&
+	   !modal_open(ui) {
+		settings_open(ui, job.client, .Devices, anchor = "DevicePeerKeys")
+	}
+	set_status(
+		ui,
+		tr(
+			"Invitation still pending. Open Settings → Account & devices → Linked devices to review contact keys, then try accepting again.",
+		),
+		.Error,
+	)
+	return true
+}
+
+@(private)
 account_job_drain :: proc(ui: ^Ui_State, live: ^Live = nil) {
 	jobs: for i := len(account_jobs) - 1; i >= 0; i -= 1 {
 		job := account_jobs[i]
@@ -935,6 +959,11 @@ account_job_drain :: proc(ui: ^Ui_State, live: ^Live = nil) {
 		if account_revoked(ui, job.account) ||
 		   (job.kind == .Switch && !account_signed_in(ui, job.account)) {
 			if job.kind == .Switch {devices_switch_failed(ui, job.account)}
+			ordered_remove(&account_jobs, i)
+			account_job_free(job, .Joined)
+			continue
+		}
+		if account_accept_key_unconfirmed(ui, job) {
 			ordered_remove(&account_jobs, i)
 			account_job_free(job, .Joined)
 			continue

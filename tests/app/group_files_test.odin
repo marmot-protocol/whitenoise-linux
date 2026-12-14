@@ -32,8 +32,19 @@ group_files_filter_history :: proc(t: ^testing.T) {
 	}
 	media := [?]marmot.Media_Attachment_Outcome {
 		{tag = .REJECTED, body = {rejected = {0, {.INVALID_STRUCTURE, "bad"}}}},
-		{body = {accepted = {1, {file_name = "photo.png", media_type = "image/png"}}}},
-		{body = {accepted = {2, {file_name = "notes.pdf"}}}},
+		{
+			body = {
+				accepted = {
+					1,
+					{
+						file_name = "photo.png",
+						display_name = "photo.png",
+						media_type = "image/png",
+					},
+				},
+			},
+		},
+		{body = {accepted = {2, {file_name = "notes.pdf", display_name = "notes.pdf"}}}},
 	}
 	records := [?]marmot.Timeline_Message_Record {
 		{message_id_hex = "old", sender = "alice", timeline_at = 1},
@@ -82,22 +93,42 @@ group_files_filter_history :: proc(t: ^testing.T) {
 notes_files_order_and_save_reference :: proc(t: ^testing.T) {
 	sync.lock(&nendo_test_mutex)
 	defer sync.unlock(&nendo_test_mutex)
-	job := Group_Files_Job{account = "notes-account"}
+	job := Group_Files_Job {
+		account = "notes-account",
+	}
 	old_job := group_files_job
 	group_files_job = &job
 	defer {group_files_job = old_job; delete(job.files)}
 	outcomes := [?]marmot.Media_Attachment_Outcome {
-		{body = {accepted = {0, {file_name = "first.pdf"}}}},
-		{body = {accepted = {0, {file_name = "last.pdf"}}}},
-		{body = {accepted = {0, {file_name = "middle.pdf"}}}},
+		{body = {accepted = {0, {file_name = "first.pdf", display_name = "first.pdf"}}}},
+		{body = {accepted = {0, {file_name = "last.pdf", display_name = "last.pdf"}}}},
+		{body = {accepted = {0, {file_name = "middle.pdf", display_name = "middle.pdf"}}}},
 	}
 	records := [?]marmot.Timeline_Message_Record {
-		{message_id_hex = "shared-id", timeline_at = 1, media = &outcomes[0], media_len = 1},
+		{
+			message_id_hex = "shared-id",
+			source_message_id_hex = "primary-source",
+			timeline_at = 1,
+			media = &outcomes[0],
+			media_len = 1,
+		},
 		{message_id_hex = "last", timeline_at = 3, media = &outcomes[1], media_len = 1},
-		{message_id_hex = "shared-id", timeline_at = 2, media = &outcomes[2], media_len = 1},
+		{
+			message_id_hex = "shared-id",
+			source_message_id_hex = "legacy-source",
+			timeline_at = 2,
+			media = &outcomes[2],
+			media_len = 1,
+		},
 	}
-	primary := marmot.Timeline_Page{messages = &records[0], messages_len = 2}
-	legacy := marmot.Timeline_Page{messages = &records[2], messages_len = 1}
+	primary := marmot.Timeline_Page {
+		messages     = &records[0],
+		messages_len = 2,
+	}
+	legacy := marmot.Timeline_Page {
+		messages     = &records[2],
+		messages_len = 1,
+	}
 	group_files_collect(&job, "primary", &primary)
 	group_files_collect(&job, "legacy", &legacy)
 	group_files_sort(job.files[:])
@@ -106,9 +137,22 @@ notes_files_order_and_save_reference :: proc(t: ^testing.T) {
 		file := job.files[i]
 		testing.expect_value(t, string(media_reference(file.record, file.index).file_name), name)
 	}
-	ui := Ui_State{account_ref = "notes-account"}
-	testing.expect(t, group_file_ref(&ui, "legacy", "shared-id", 0) == &outcomes[2].body.accepted.reference)
-	testing.expect(t, group_file_ref(&ui, "primary", "shared-id", 0) == &outcomes[0].body.accepted.reference)
+	ui := Ui_State {
+		account_ref = "notes-account",
+	}
+	source: cstring
+	testing.expect(
+		t,
+		group_file_ref(&ui, "legacy", "shared-id", 0, &source) ==
+		&outcomes[2].body.accepted.reference,
+	)
+	testing.expect_value(t, string(source), "legacy-source")
+	testing.expect(
+		t,
+		group_file_ref(&ui, "primary", "shared-id", 0, &source) ==
+		&outcomes[0].body.accepted.reference,
+	)
+	testing.expect_value(t, string(source), "primary-source")
 	testing.expect(t, group_file_ref(&ui, "other", "shared-id", 0) == nil)
 }
 
@@ -200,6 +244,7 @@ group_files_layout :: proc(t: ^testing.T) {
 					0,
 					{
 						file_name = "Mountain marmot.png",
+						display_name = "Mountain marmot.png",
 						media_type = "image/png",
 						plaintext_sha256 = "fixture-photo",
 					},
@@ -208,11 +253,39 @@ group_files_layout :: proc(t: ^testing.T) {
 		},
 		{
 			body = {
-				accepted = {0, {file_name = "Project notes.pdf", media_type = "application/pdf"}},
+				accepted = {
+					0,
+					{
+						file_name = "Project notes.pdf",
+						display_name = "Project notes.pdf",
+						media_type = "application/pdf",
+					},
+				},
 			},
 		},
-		{body = {accepted = {0, {file_name = "white-noise-diagnostic-logs.zip"}}}},
-		{body = {accepted = {0, {file_name = "Design review.wav", media_type = "audio/wav"}}}},
+		{
+			body = {
+				accepted = {
+					0,
+					{
+						file_name = "white-noise-diagnostic-logs.zip",
+						display_name = "white-noise-diagnostic-logs.zip",
+					},
+				},
+			},
+		},
+		{
+			body = {
+				accepted = {
+					0,
+					{
+						file_name = "Design review.wav",
+						display_name = "Design review.wav",
+						media_type = "audio/wav",
+					},
+				},
+			},
+		},
 	}
 	records: [len(media)]marmot.Timeline_Message_Record
 	for &record, i in records {record = {
@@ -231,10 +304,9 @@ group_files_layout :: proc(t: ^testing.T) {
 		append(
 			&job.files,
 			Group_File {
-				&records[j],
-				"group",
-				0,
-				group_file_type(string(ref.file_name), string(ref.media_type)),
+				record = &records[j],
+				group = "group",
+				kind = group_file_type(string(ref.file_name), string(ref.media_type)),
 			},
 		)
 	}
@@ -381,7 +453,7 @@ group_files_layout :: proc(t: ^testing.T) {
 
 @(test)
 group_file_preview_clicks :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "group_file_preview_clicks" {return}
+	if !test_isolated("group_file_preview_clicks") {return}
 	context.allocator = runtime.default_context().allocator
 	dir, err := os.make_directory_temp("/tmp", "wn-group-file-preview-*", context.temp_allocator)
 	if !testing.expect_value(t, err, nil) {return}
@@ -440,6 +512,10 @@ group_file_preview_clicks :: proc(t: ^testing.T) {
 	group_files_job = &job
 	defer {group_files_job = nil; delete(job.files)}
 	defer {
+		fetch_stop()
+		att_save_clear()
+		delete(ui.toast)
+		delete(ui.client_status)
 		preview_close()
 		for worker in send_threads {thread.join(worker); thread.destroy(worker)}
 		delete(send_threads); send_threads = {}
@@ -489,7 +565,8 @@ trailer
 			accepted = {
 				0,
 				{
-					file_name = "Project notes.pdf",
+					file_name = "Project notes.doc",
+					display_name = "Project notes.doc",
 					media_type = "application/pdf",
 					plaintext_sha256 = sha,
 				},
@@ -502,7 +579,7 @@ trailer
 		media          = &media,
 		media_len      = 1,
 	}
-	append(&job.files, Group_File{&record, "group", 0, .Documents})
+	append(&job.files, Group_File{record = &record, group = "group", kind = .Documents})
 	frame(&ui)
 	if !point(t, nendo.id("GroupFilePreview", 0)) {return}
 	handle_group_files(&ui)
@@ -515,6 +592,7 @@ trailer
 	media_drain(&ui)
 	frame(&ui)
 	testing.expect(t, nendo.element(nendo.id("PvPdf")).found, "the PDF page is visible")
+	testing.expect_value(t, preview.name, "Project notes.doc")
 	if !point(t, nendo.id("PvPdfNext")) {return}
 	handle_preview(&ui, client)
 	if !testing.expect(t, len(send_threads) == 1, "flipping queues a page render") {return}
@@ -523,15 +601,34 @@ trailer
 	page := nendo.element(nendo.id("PvPdf")).rect
 	testing.expect(t, page.height > page.width, "the second page is portrait")
 	testing.expect_value(t, pdf_views[sha].page, 0)
-	rl.BeginDrawing(); render_nendo(commands)
-	rl.TakeScreenshot("/tmp/wn-group-files-pdf.png")
-	rl.EndDrawing()
+	if #config(ODIN_TEST_NAMES, "") == "group_file_preview_clicks" {
+		rl.BeginDrawing(); render_nendo(commands)
+		rl.TakeScreenshot("/tmp/wn-group-files-pdf.png")
+		rl.EndDrawing()
+	}
+	if !point(t, nendo.id("PvSave")) {return}
+	handle_preview(&ui, client)
+	if !testing.expect(t, save_name_job != nil && pending_save.name == "") {return}
 	preview_close()
 	frame(&ui)
 	if !point(t, nendo.id("GroupFileSave", 0)) {return}
 	handle_group_files(&ui)
 	testing.expect(t, !preview_shown)
-	testing.expect_value(t, pending_save.name, "Project notes.pdf")
-	delete(pending_save.name); delete(pending_save.group); delete(pending_save.msg_id)
-	pending_save = {}
+	testing.expect(t, ui.toast_busy && pending_save.name == "", "Save waits for the local lookup")
+	if !testing.expect_value(t, len(attachment_fetches), 2) {return}
+	for lookup in attachment_fetches {thread.join(lookup.worker)}
+	fetch_drain(&ui)
+	testing.expect(t, !ui.toast_busy)
+	testing.expect_value(t, pending_save.name, tr("Attachment"))
+	path := fmt.tprintf("%s/chosen.filename", dir)
+	save_attachment(&ui, client, path)
+	if !testing.expect_value(t, len(attachment_fetches), 1) {return}
+	thread.join(attachment_fetches[0].worker)
+	fetch_drain(&ui)
+	written, read_err := os.read_entire_file(path, context.temp_allocator)
+	if testing.expect_value(
+		t,
+		read_err,
+		nil,
+	) {testing.expect_value(t, string(written), string(pdf))}
 }

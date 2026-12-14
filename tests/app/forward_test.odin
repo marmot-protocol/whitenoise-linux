@@ -36,7 +36,11 @@ forward_picker_subject :: proc(t: ^testing.T) {
 		Chat_Row_Ui{group_id = "source"},
 		Chat_Row_Ui{title = "Destination", group_id = "destination"},
 	)
-	append(&ui.messages, Msg_Ui{group = "source", id = "neighbor", body = "Wrong message"}, Msg_Ui{group = "source", id = "wanted"})
+	append(
+		&ui.messages,
+		Msg_Ui{group = "source", id = "neighbor", body = "Wrong message"},
+		Msg_Ui{group = "source", id = "wanted"},
+	)
 	defer {delete(ui.chats); delete(ui.messages[1].attachments); delete(ui.messages)}
 	defer {delete(ui.fwd_hit_rows); delete(ui.fwd_hit_keys)}
 	old_ui, old_prefs := g_ui, g_prefs
@@ -265,7 +269,11 @@ forward_snapshot_survives_source_changes :: proc(t: ^testing.T) {
 		fwd_source  = "source",
 	}
 	append(&ui.chats, Chat_Row_Ui{group_id = "source"}, Chat_Row_Ui{group_id = "other"})
-	append(&ui.messages, Msg_Ui{group = "source", id = "newer"}, Msg_Ui{group = "source", id = "wanted"})
+	append(
+		&ui.messages,
+		Msg_Ui{group = "source", id = "newer"},
+		Msg_Ui{group = "source", id = "wanted"},
+	)
 	defer {delete(ui.chats); delete(ui.messages)}
 	testing.expect_value(t, forward_source(&ui), 1)
 	locator := marmot.Media_Locator {
@@ -279,6 +287,7 @@ forward_snapshot_survives_source_changes :: proc(t: ^testing.T) {
 		locators         = &locator,
 		locators_len     = 1,
 		file_name        = strings.clone_to_cstring("original.png"),
+		display_name     = "original.png",
 		source_epoch     = 7,
 		plaintext_sha256 = strings.clone_to_cstring("original-sha"),
 		dim              = strings.clone_to_cstring("1024x768"),
@@ -403,14 +412,15 @@ forward_success_preserves_destination_and_tags :: proc(t: ^testing.T) {
 	for destination in destinations {
 		job := new(Forward_Job)
 		job.done, job.ok = true, true
-		append(
-			&job.atts,
-			Pending_Att {
-				name = strings.clone("note.txt"),
-				media_type = "text/plain",
-				data = transmute([]u8)strings.clone("payload"),
-			},
-		)
+		payload := transmute([]u8)string("payload")
+		result := marmot.Media_Download_Result {
+			plaintext = raw_data(payload),
+			plaintext_len = uint(len(payload)),
+			file_name = "note.png",
+			media_type = "image/png",
+			verification = {kind = .PLAIN_TEXT, file_name = "note.txt"},
+		}
+		append(&job.atts, forward_attachment(&result, "", "", ""))
 		append(&job.images, rl.Image{})
 		send_ticket += 1
 		append(
@@ -437,6 +447,8 @@ forward_success_preserves_destination_and_tags :: proc(t: ^testing.T) {
 			if len(p.atts) > 0 {
 				albums += 1
 				testing.expect_value(t, string(p.atts[0].data), "payload")
+				testing.expect_value(t, p.atts[0].name, "note.txt")
+				testing.expect_value(t, p.atts[0].media_type, "text/plain")
 				testing.expect_value(t, p.effect, 1)
 				testing.expect_value(t, p.sticker.sha, "sticker-sha")
 				testing.expect_value(t, p.body, "")
@@ -448,6 +460,28 @@ forward_success_preserves_destination_and_tags :: proc(t: ^testing.T) {
 		}
 		testing.expect_value(t, texts, 1)
 		testing.expect_value(t, albums, 1)
+	}
+}
+
+@(test)
+forward_webxdc_attachment :: proc(t: ^testing.T) {
+	for sample in ([?]struct {
+			entry, original, want: string,
+		}{{"index.html", "board.XDC", "board.xdc"}, {"note.txt", "board.xdc", "board.zip"}, {"index.html", "board.zip", "board.zip"}}) {
+		zip := archive_test_zip(sample.entry, "hello")
+		defer delete(zip)
+		result := marmot.Media_Download_Result {
+			plaintext = raw_data(zip),
+			plaintext_len = uint(len(zip)),
+			file_name = strings.clone_to_cstring(sample.original, context.temp_allocator),
+			media_type = "application/octet-stream",
+			verification = {kind = .ZIP, open_class = .ARCHIVE, file_name = "board.zip"},
+		}
+		att := forward_attachment(&result, "", "", "")
+		defer {delete(att.name); delete(att.data); delete(att.dim); delete(att.emoji)
+			delete(att.emoji_set)}
+		testing.expect_value(t, att.name, sample.want)
+		testing.expect_value(t, att.media_type, "application/zip")
 	}
 }
 

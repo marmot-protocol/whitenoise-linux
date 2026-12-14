@@ -1923,11 +1923,15 @@ handle_preview :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 	if nendo.pointer_over(nendo.id("PvSave")) {
 		if preview.attachment.msg_id != "" {
-			start_att_save(preview.attachment)
+			start_att_save(ui, client, preview.attachment)
 		} else if preview.kind == .Slides {
 			if ui.selected >= 0 && ui.selected < len(ui.chats) {
 				s := &preview.slides[preview.slide]
-				start_att_save({group = s.group, msg_id = s.msg_id, index = s.att, name = s.name})
+				start_att_save(
+					ui,
+					client,
+					{group = s.group, msg_id = s.msg_id, index = s.att, name = s.name},
+				)
 			}
 		} else {
 			start_blob_save(preview.name, preview.bytes)
