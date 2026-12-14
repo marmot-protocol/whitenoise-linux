@@ -872,6 +872,7 @@ echo "==> Done: $HERE/build/{smoke,app}"
 # `just test` also runs the app package's test procs, which is what CI
 # does after the build.
 if [ "${1:-}" = test ]; then
+  bash "$HERE/tests/lint-repo-test.sh"
   bash "$HERE/tests/build-cache-test.sh"
   bash "$HERE/tests/version-test.sh"
   bash "$HERE/tests/mdk-patches-test.sh"

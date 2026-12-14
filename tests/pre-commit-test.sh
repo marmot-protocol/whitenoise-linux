@@ -12,6 +12,31 @@ git config commit.gpgsign false
 git config user.name Test
 git config user.email test@example.invalid
 
+expect_staged_lint_failure() {
+  local log
+  if log="$(bash "$HERE/.githooks/pre-commit" 2>&1)" ||
+     ! grep -Fq 'README.md:1: em dash in documentation' <<<"$log"; then
+    printf 'Expected staged lint to reject the bad README:\n%s\n' "$log" >&2
+    exit 1
+  fi
+}
+
+# Lint the staged bytes, not the working tree or HEAD.
+cp "$HERE/scripts/lint-repo.py" scripts/
+printf '# Bad — heading\n' > README.md
+git add scripts/lint-repo.py README.md
+printf '# Clean\n' > README.md
+expect_staged_lint_failure       # The same empty-HEAD setup used in CI.
+git commit -qm 'Record bad fixture baseline'
+git add README.md
+printf '# Bad — heading\n' > README.md
+bash "$HERE/.githooks/pre-commit" # Both HEAD and the working tree are bad.
+git commit -qm 'Record clean fixture baseline'
+git add README.md
+printf '# Clean\n' > README.md
+expect_staged_lint_failure       # Both HEAD and the working tree are clean.
+git add README.md
+
 # Spaces in paths, automatic formatting, and the staged blob all agree.
 printf 'package main\nvalue::42\n' > 'with space.odin'
 odinfmt "$fixture/with space.odin" > expected

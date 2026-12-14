@@ -134,4 +134,24 @@ if git rev-parse --verify HEAD >/dev/null 2>&1; then
     fi
 fi
 
+# --- 7. Enforce static repository invariants ----------------------------
+if git cat-file -e :scripts/lint-repo.py 2>/dev/null; then
+    (
+        snapshot="$(mktemp -d)"
+        trap 'rm -rf "$snapshot"' EXIT
+        tree="$(git write-tree)"
+        lint_paths=()
+        while IFS= read -r -d '' path; do
+            case "$path" in
+                app/*.odin|tests/app/*.odin|lang/*/LC_MESSAGES/wnl-ui.po|patches/mdk-*.patch|\
+                docs/*.md|.agents/skills/*/SKILL.md|AGENTS.md|README.md|.ngit/README.md|\
+                scripts/lint-repo.py|scripts/build.sh|scripts/install-tree.sh)
+                    lint_paths+=("$path") ;;
+            esac
+        done < <(git ls-tree -rz --name-only "$tree")
+        git archive "$tree" -- "${lint_paths[@]}" | tar -xf - -C "$snapshot"
+        python3 "$snapshot/scripts/lint-repo.py" "$snapshot"
+    )
+fi
+
 exit 0
