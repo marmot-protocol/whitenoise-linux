@@ -17,8 +17,12 @@ notes_replies_keep_native_group :: proc(t: ^testing.T) {
 	sync.lock(&test_home_lock)
 	defer sync.unlock(&test_home_lock)
 	old_job, old_page, old_ticket, old_prefs := timeline_job, timeline_page, send_ticket, g_prefs
-	defer {timeline_job, timeline_page, send_ticket, g_prefs = old_job, old_page, old_ticket, old_prefs}
-	ui := Ui_State{account_ref = "notes-action-account", notes_primary = "primary"}
+	defer {timeline_job, timeline_page, send_ticket, g_prefs =
+			old_job, old_page, old_ticket, old_prefs}
+	ui := Ui_State {
+		account_ref   = "notes-action-account",
+		notes_primary = "primary",
+	}
 	ui.prefs.reduce_motion = true
 	g_prefs = &ui.prefs
 	append(&ui.notes_groups, "primary", "older")
@@ -30,12 +34,20 @@ notes_replies_keep_native_group :: proc(t: ^testing.T) {
 		for &p in ui.pending {free_pending(&p)}
 		delete(ui.pending); delete(ui.chats); delete(ui.notes_groups); delete(ui.thread_stack)
 	}
-	job := Timeline_Work{
-		account = "notes-action-account", group = "primary", sources = []cstring{"primary", "older"},
+	job := Timeline_Work {
+		account = "notes-action-account",
+		group   = "primary",
+		sources = []cstring{"primary", "older"},
 	}
 	defer {thread_clear(&ui); delete(job.thread_request.parent)}
-	wrong_root := marmot.Timeline_Message_Record{message_id_hex = "original", group_id_hex = "primary"}
-	page := marmot.Timeline_Page{messages = &wrong_root, messages_len = 1}
+	wrong_root := marmot.Timeline_Message_Record {
+		message_id_hex = "original",
+		group_id_hex   = "primary",
+	}
+	page := marmot.Timeline_Page {
+		messages     = &wrong_root,
+		messages_len = 1,
+	}
 	timeline_job, timeline_page = &job, nil
 
 	queue_send(&ui, nil, "New note")
@@ -74,28 +86,43 @@ notes_attachment_and_forward_keep_native_group :: proc(t: ^testing.T) {
 	defer sync.unlock(&test_home_lock)
 	old_job, old_page := timeline_job, timeline_page
 	defer {timeline_job, timeline_page = old_job, old_page}
-	ui := Ui_State{
-		account_ref = "notes-media-account",
+	ui := Ui_State {
+		account_ref   = "notes-media-account",
 		notes_primary = "primary",
-		fwd_source = "older",
-		fwd_msg = "original",
+		fwd_source    = "older",
+		fwd_msg       = "original",
 	}
 	append(&ui.notes_groups, "primary", "older")
 	append(&ui.chats, Chat_Row_Ui{group_id = "primary"})
-	append(&ui.messages, Msg_Ui{id = "original", group = "primary"}, Msg_Ui{id = "original", group = "older"})
+	append(
+		&ui.messages,
+		Msg_Ui{id = "original", group = "primary"},
+		Msg_Ui{id = "original", group = "older"},
+	)
 	defer {delete(ui.notes_groups); delete(ui.chats); delete(ui.messages)}
-	job := Timeline_Work{
-		account = "notes-media-account", group = "primary", sources = []cstring{"primary", "older"},
+	job := Timeline_Work {
+		account = "notes-media-account",
+		group   = "primary",
+		sources = []cstring{"primary", "older"},
 	}
 	primary, older: marmot.Media_Attachment_Outcome
 	primary.tag, older.tag = .ACCEPTED, .ACCEPTED
-	primary.body.accepted.reference.file_name = "primary.png"
-	older.body.accepted.reference.file_name = "older.png"
-	records := [2]marmot.Timeline_Message_Record{
+	primary.body.accepted.reference = {
+		file_name    = "primary.png",
+		display_name = "primary.png",
+	}
+	older.body.accepted.reference = {
+		file_name    = "older.png",
+		display_name = "older.png",
+	}
+	records := [2]marmot.Timeline_Message_Record {
 		{message_id_hex = "original", group_id_hex = "primary", media = &primary, media_len = 1},
 		{message_id_hex = "original", group_id_hex = "older", media = &older, media_len = 1},
 	}
-	page := marmot.Timeline_Page{messages = raw_data(records[:]), messages_len = len(records)}
+	page := marmot.Timeline_Page {
+		messages     = raw_data(records[:]),
+		messages_len = len(records),
+	}
 	timeline_job, timeline_page = &job, &page
 
 	for record, i in records {
@@ -106,7 +133,11 @@ notes_attachment_and_forward_keep_native_group :: proc(t: ^testing.T) {
 		forward := forward_snapshot(&ui, nil)
 		defer forward_free(forward)
 		if testing.expect(t, !forward.invalid && len(forward.refs) == 1) {
-			testing.expect_value(t, string(forward.refs[0].file_name), string(record.media[0].body.accepted.reference.file_name))
+			testing.expect_value(
+				t,
+				string(forward.refs[0].file_name),
+				string(record.media[0].body.accepted.reference.file_name),
+			)
 		}
 	}
 }
@@ -127,7 +158,10 @@ notes_equal_ids_project_and_hide_independently :: proc(t: ^testing.T) {
 	os.set_env("XDG_CONFIG_HOME", home)
 	defer os.set_env("XDG_CONFIG_HOME", old_config)
 
-	ui := Ui_State{account_ref = "notes-action-account", notes_primary = "primary"}
+	ui := Ui_State {
+		account_ref   = "notes-action-account",
+		notes_primary = "primary",
+	}
 	append(&ui.notes_groups, "primary", "older")
 	append(&ui.chats, Chat_Row_Ui{group_id = "primary"})
 	old_retired, old_confirm := retired_messages, confirm_shown
@@ -138,15 +172,32 @@ notes_equal_ids_project_and_hide_independently :: proc(t: ^testing.T) {
 		messages_collect(); delete(retired_messages)
 		retired_messages, confirm_shown = old_retired, old_confirm
 		for id in ui.hidden {delete(id)}
-		delete(ui.hidden); delete(ui.confirm.arg); delete(ui.confirm.name); delete(ui.confirm.account)
+		delete(
+			ui.hidden,
+		); delete(ui.confirm.arg); delete(ui.confirm.name); delete(ui.confirm.account)
 		delete(ui.messages); delete(ui.messages_group); delete(ui.messages_account)
 		delete(ui.notes_groups); delete(ui.chats)
 	}
-	rows := [2]marmot.Timeline_Message_Record{
-		{message_id_hex = "same", group_id_hex = "primary", direction = "sent", plaintext = "unmodified", kind = KIND_CHAT_MESSAGE},
-		{message_id_hex = "same", group_id_hex = "older", direction = "sent", plaintext = "edited elsewhere", kind = KIND_CHAT_MESSAGE},
+	rows := [2]marmot.Timeline_Message_Record {
+		{
+			message_id_hex = "same",
+			group_id_hex = "primary",
+			direction = "sent",
+			plaintext = "unmodified",
+			kind = KIND_CHAT_MESSAGE,
+		},
+		{
+			message_id_hex = "same",
+			group_id_hex = "older",
+			direction = "sent",
+			plaintext = "edited elsewhere",
+			kind = KIND_CHAT_MESSAGE,
+		},
 	}
-	page := marmot.Timeline_Page{messages = raw_data(rows[:]), messages_len = len(rows)}
+	page := marmot.Timeline_Page {
+		messages     = raw_data(rows[:]),
+		messages_len = len(rows),
+	}
 	timeline_apply(nil, &ui, &page, cached = true)
 	if !testing.expect_value(t, len(ui.messages), 2) {return}
 	append(&ui.react_pending, Pending_React{msg_id = "same", group = "older", emoji = "👍"})
@@ -177,7 +228,10 @@ notes_equal_ids_project_and_hide_independently :: proc(t: ^testing.T) {
 notes_edit_ack_keeps_its_source_outside_window :: proc(t: ^testing.T) {
 	sync.lock(&nendo_test_mutex)
 	defer sync.unlock(&nendo_test_mutex)
-	ui := Ui_State{account_ref = "notes-action-account", notes_primary = "primary"}
+	ui := Ui_State {
+		account_ref   = "notes-action-account",
+		notes_primary = "primary",
+	}
 	append(&ui.notes_groups, "primary", "older")
 	append(&ui.chats, Chat_Row_Ui{group_id = "primary"})
 	append(&ui.messages, Msg_Ui{id = "same", group = "primary"})
@@ -189,7 +243,12 @@ notes_edit_ack_keeps_its_source_outside_window :: proc(t: ^testing.T) {
 	ed_set(&ui, &ui.compose, "submitted")
 	messages_rebind(&ui)
 	complete :: proc(group: string) -> Op_Done {
-		return {account = strings.clone("notes-action-account"), group = strings.clone(group), target = strings.clone("same"), content = strings.clone("submitted")}
+		return {
+			account = strings.clone("notes-action-account"),
+			group = strings.clone(group),
+			target = strings.clone("same"),
+			content = strings.clone("submitted"),
+		}
 	}
 	edit_complete(&ui, complete("primary"))
 	testing.expect_value(t, string(ui.compose[:]), "submitted")

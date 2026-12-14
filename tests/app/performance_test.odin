@@ -138,6 +138,7 @@ media_reference_owned :: proc(t: ^testing.T) {
 		locators         = &locator,
 		locators_len     = 1,
 		file_name        = "picture.png",
+		display_name     = "picture.png",
 		plaintext_sha256 = "hash",
 		nonce_hex        = "nonce",
 		media_type       = "image/png",
@@ -203,6 +204,7 @@ performance_media :: proc(t: ^testing.T) {
 		ref := marmot.Media_Attachment_Reference {
 			plaintext_sha256 = strings.clone_to_cstring(key),
 			file_name        = strings.clone_to_cstring(name),
+			display_name     = strings.clone_to_cstring(name, context.temp_allocator),
 			media_type       = mime,
 		}
 		outcome := marmot.Media_Attachment_Outcome {

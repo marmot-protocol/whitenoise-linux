@@ -409,7 +409,7 @@ regrow_layout :: proc(memory: ^[]u8, pin: ^Timeline_Pin) {
 reset_build_hovers :: proc() {
 	orbit_hover = nil
 	geo_hover, geo_action = "", .None
-	link_hover, youtube_hover = "", ""
+	link_hover, link_hover_policy, youtube_hover = "", {}, ""
 	md_code_hover = ""
 	nev_more_hover = ""
 	nev_retry_hover = ""
@@ -1996,7 +1996,7 @@ app_main :: proc() {
 				// a drag that moved is not a click on whatever is under it.
 				handle_react_fan(&ui, client)
 				if len(ui.sel_copy) == 0 && !drag_moved {
-					handle_link_click(&ui)
+					handle_link_click(&ui, client)
 					if nev_data_hover != "" && mouse_released() && !modal_open(&ui) {
 						card := nev_cards[nev_data_hover]
 						event_data_open(
@@ -2110,7 +2110,7 @@ app_main :: proc() {
 				handle_xdc_click(&ui, client)
 				handle_web_input(&ui)
 				handle_nes_click(&ui)
-				handle_att_click(&ui)
+				handle_att_click(&ui, client)
 				handle_img_click(&ui, client)
 				handle_model_click(&ui, client)
 				handle_code_click(&ui, client)

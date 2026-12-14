@@ -15,6 +15,7 @@ DEVICE_READS :: Device_Parts {
 	.Started_Fresh,
 	.Sign_Ins,
 	.Warning,
+	.Peer_Keys,
 	.Overdue,
 	.History,
 }
@@ -35,6 +36,7 @@ Device_Panel :: enum {
 	Auth_Unlinked,
 	Offer,
 	Chat_Review,
+	Peer_Key,
 }
 
 @(private)
@@ -55,6 +57,7 @@ Device_Action :: enum {
 	Answer_Sign_In,
 	Start_Fresh,
 	Dismiss_Warning,
+	Confirm_Peer_Key,
 }
 
 @(private)
@@ -65,6 +68,53 @@ Device_Setting :: enum {
 }
 
 @(private)
+Device_Peer_Key :: struct {
+	peer, observed, pinned: string,
+}
+
+@(private)
+device_peer_key :: proc(alert: ^marmot.Peer_Pq_Key_Alert) -> Device_Peer_Key {
+	return {
+		string(alert.account_id_hex),
+		string(alert.observed_pq_key_hash_hex),
+		string(alert.pinned_pq_key_hash_hex),
+	}
+}
+
+@(private)
+device_peer_key_clone :: proc(key: Device_Peer_Key) -> Device_Peer_Key {
+	return {strings.clone(key.peer), strings.clone(key.observed), strings.clone(key.pinned)}
+}
+
+@(private)
+device_peer_key_free :: proc(key: ^Device_Peer_Key) {
+	delete(key.peer); delete(key.observed); delete(key.pinned)
+	key^ = {}
+}
+
+@(private)
+device_find_peer_key :: proc(
+	list: ^marmot.Peer_Pq_Key_Alert_List,
+	key: Device_Peer_Key,
+) -> ^marmot.Peer_Pq_Key_Alert {
+	if list == nil || key.peer == "" {return nil}
+	for &alert in list.items[:list.len] {
+		if device_peer_key(&alert) == key {return &alert}
+	}
+	return nil
+}
+
+@(private)
+device_peer_key_ready :: proc(profile: ^Device_Profile) -> bool {
+	return(
+		profile != nil &&
+		.Peer_Keys in profile.known &&
+		.Peer_Keys not_in profile.stale &&
+		!device_read_pending(profile, .Peer_Keys) \
+	)
+}
+
+@(private)
 Device_Command :: struct {
 	kind:                                  Device_Action,
 	prompt, slot, move_id, name, own_name: string,
@@ -72,6 +122,7 @@ Device_Command :: struct {
 	response:                              marmot.Sign_In_Response,
 	setting_value:                         bool,
 	add_to_all, bring_history, mismatch:   bool,
+	peer_key:                              Device_Peer_Key,
 }
 
 @(private)
@@ -80,6 +131,7 @@ Device_View :: struct {
 	roster:                       ^marmot.Linked_Device_List,
 	sign_ins:                     ^marmot.Unrecognized_Sign_In_List,
 	warning:                      ^marmot.Compromise_Warning_Item_List,
+	peer_keys:                    ^marmot.Peer_Pq_Key_Alert_List,
 	history:                      ^marmot.Chat_History_Import_List,
 	// Keys and values borrow from the corresponding list root.
 	roster_labels:                map[string]string,
@@ -125,6 +177,7 @@ Devices_State :: struct {
 	chat_review_page:                                                int,
 	wipe_report:                                                     string,
 	wipe_report_error:                                               bool,
+	peer_key:                                                        Device_Peer_Key,
 	name, own_name:                                                  [dynamic]u8,
 	show_attempt, mismatch, add_to_all, bring_history, move_consent: bool,
 }
@@ -151,6 +204,7 @@ device_view_free :: proc(view: ^Device_View) {
 	if view.roster != nil {marmot.linked_device_list_free(view.roster)}
 	if view.sign_ins != nil {marmot.unrecognized_sign_in_list_free(view.sign_ins)}
 	if view.warning != nil {marmot.compromise_warning_item_list_free(view.warning)}
+	if view.peer_keys != nil {marmot.peer_pq_key_alert_list_free(view.peer_keys)}
 	if view.history != nil {marmot.chat_history_import_list_free(view.history)}
 	view^ = {}
 }
@@ -414,8 +468,28 @@ device_find_prompt :: proc(profile: ^Device_Profile, id: string) -> ^marmot.Devi
 }
 
 @(private)
+device_can_decline :: proc(prompt: ^marmot.Device_Link_Prompt) -> bool {
+	if prompt == nil {return false}
+	#partial switch prompt.state.tag {
+	case .PREPARING,
+	     .COMPARING,
+	     .COMPETING_REQUESTS,
+	     .RATE_LIMITED,
+	     .CANNOT_LINK,
+	     .TOO_MANY_DEVICES:
+		return true
+	}
+	return false
+}
+
+@(private)
 device_prompt_attention :: proc(prompt: ^marmot.Device_Link_Prompt) -> bool {
-	return prompt != nil && prompt.prompt_id != nil && prompt.state.tag <= .LINKING
+	if prompt == nil || string(prompt.prompt_id) == "" {return false}
+	#partial switch prompt.state.tag {
+	case .LINKING, .UPDATE_NEW_DEVICE, .UPDATE_THIS_DEVICE:
+		return true
+	}
+	return device_can_decline(prompt)
 }
 
 @(private)
@@ -525,6 +599,7 @@ devices_close :: proc(ui: ^Ui_State) {
 	}
 	delete(d.panel_account); delete(d.panel_prompt); delete(d.review_account); delete(d.error)
 	delete(d.panel_slot); d.panel_slot = ""
+	device_peer_key_free(&d.peer_key)
 	delete(d.expanded_sign_in); d.expanded_sign_in = ""
 	d.panel_account, d.panel_prompt, d.review_account, d.error = "", "", "", ""
 	d.panel = .None

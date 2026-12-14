@@ -4,7 +4,7 @@
 // the native save dialog; when the path arrives, a worker fetches the
 // bytes from the record and writes them (attachment_fetch.odin).
 //
-//   chip / ctx row → start_att_save (remembers the pick, opens dialog)
+//   chip / ctx row → start_att_save (looks up the name before opening the dialog)
 //   frame loop     → rl.SavedFiles() → save_attachment (starts the fetch)
 package main
 
@@ -27,11 +27,15 @@ Att_Pick :: struct {
 
 att_hover: Att_Pick // chip under the pointer, rebound every build
 pending_save: Att_Pick // owns its strings; set while a dialog is open
+pending_save_account: string
 pending_blob: []u8 // in-memory save source (preview modal); nil = record-based
+@(private)
+save_name_job: ^Attachment_Fetch // only this lookup may open a dialog
 
 // Save bytes already in memory (an archive entry in the preview
 // modal); no re-fetch when the path arrives.
 start_blob_save :: proc(name: string, bytes: []u8, take_ownership := false) {
+	save_name_job = nil
 	backup_saving = false // a cancelled backup dialog must not stamp this one
 	delete(pending_blob)
 	if take_ownership {
@@ -41,27 +45,49 @@ start_blob_save :: proc(name: string, bytes: []u8, take_ownership := false) {
 		copy(pending_blob, bytes)
 	}
 
-	delete(pending_save.group)
-	delete(pending_save.msg_id)
-	delete(pending_save.name)
-	pending_save = {
-		name = strings.clone(name),
-	}
+	att_save_clear()
+	pending_save.name = strings.clone(name)
 	rl.SaveFileDialog(name)
 }
 
-start_att_save :: proc(pick: Att_Pick) {
+start_att_save :: proc(ui: ^Ui_State, client: ^marmot.Client, pick: Att_Pick) {
+	job := fetch_start(ui, client, .Save_Name, pick)
+	save_name_job = job
+	if job == nil {
+		set_status(ui, fmt.aprintf(tr("Couldn't save %s. Please try again."), pick.name), .Error)
+		return
+	}
+	toast(ui, fmt.tprintf(tr("Checking this device for %s…"), pick.name))
+	ui.toast_busy = true
+	job.busy_toast = strings.clone(ui.toast)
+}
+
+@(private)
+att_save_dialog :: proc(job: ^Attachment_Fetch) {
 	backup_saving = false
+	delete(pending_blob)
+	pending_blob = nil
+	att_save_clear()
+	pending_save = {
+		group  = job.group,
+		msg_id = job.msg_id,
+		index  = job.index,
+		name   = job.save_name,
+	}
+	pending_save_account = job.account
+	job.group, job.msg_id, job.save_name, job.account = "", "", "", ""
+	if pending_save.name == "" {pending_save.name = strings.clone(tr("Attachment"))}
+	rl.SaveFileDialog(pending_save.name)
+}
+
+@(private)
+att_save_clear :: proc() {
 	delete(pending_save.group)
 	delete(pending_save.msg_id)
 	delete(pending_save.name)
-	pending_save = {
-		group  = strings.clone(pick.group),
-		msg_id = strings.clone(pick.msg_id),
-		index  = pick.index,
-		name   = strings.clone(pick.name),
-	}
-	rl.SaveFileDialog(pick.name)
+	delete(pending_save_account)
+	pending_save = {}
+	pending_save_account = ""
 }
 
 // Corner download chip, always visible on touch layouts and otherwise hovered
@@ -100,7 +126,7 @@ att_dl_button :: proc(id_str: string, id: u32, msg_id: string, att: int, name, g
 }
 
 // Attachment actions use the source group painted on the tile.
-handle_att_click :: proc(ui: ^Ui_State) {
+handle_att_click :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if att_hover.msg_id == "" || !mouse_released() {
 		return
 	}
@@ -110,21 +136,16 @@ handle_att_click :: proc(ui: ^Ui_State) {
 	pick := att_hover
 	pick.group = message_group(ui, pick.group)
 	if pick.group == "" {return}
-	start_att_save(pick)
+	start_att_save(ui, client, pick)
 }
 
 // The dialog produced a destination: fetch and write it on a worker. A
 // busy toast names the file until the result replaces it.
 save_attachment :: proc(ui: ^Ui_State, client: ^marmot.Client, path: string) {
-	defer {
-		delete(pending_save.group)
-		delete(pending_save.msg_id)
-		delete(pending_save.name)
-		pending_save = {}
-	}
+	defer att_save_clear()
 	blob := pending_blob
 	pending_blob = nil
-	if blob == nil && pending_save.msg_id == "" {
+	if blob == nil && (pending_save.msg_id == "" || pending_save_account != ui.account_ref) {
 		return
 	}
 	job := fetch_start(ui, client, .Save, pending_save, path, blob)
@@ -148,6 +169,7 @@ page_media_ref :: proc(
 	page: ^marmot.Timeline_Page,
 	group, msg_id: string,
 	index: int,
+	source: ^cstring = nil,
 ) -> (
 	reference: ^marmot.Media_Attachment_Reference,
 	found: bool,
@@ -160,6 +182,7 @@ page_media_ref :: proc(
 			continue
 		}
 		if record.deleted || record.invalidation_status != nil {return nil, true}
+		if source != nil {source^ = record.source_message_id_hex}
 		return media_reference(record, index), true
 	}
 	return
@@ -171,16 +194,16 @@ group_file_ref :: proc(
 	ui: ^Ui_State,
 	group, msg_id: string,
 	index: int,
+	source: ^cstring = nil,
 ) -> ^marmot.Media_Attachment_Reference {
 	job := group_files_job
-	if job == nil ||
-	   job.worker != nil ||
-	   string(job.account) != ui.account_ref {return nil}
+	if job == nil || job.worker != nil || string(job.account) != ui.account_ref {return nil}
 	for file in job.files {
 		if string(file.group) == group &&
 		   string(file.record.message_id_hex) == msg_id &&
 		   file.index == index &&
 		   group_file_matches(ui, file) {
+			if source != nil {source^ = file.record.source_message_id_hex}
 			return media_reference(file.record, index)
 		}
 	}

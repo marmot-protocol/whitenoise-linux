@@ -4,8 +4,8 @@ import "core:fmt"
 import "core:time"
 
 import "core:slice"
-import "core:strings"
 import "core:strconv"
+import "core:strings"
 import "core:sync"
 import "core:thread"
 
@@ -117,6 +117,50 @@ media_kind :: proc(name, mime: string) -> Media_Kind {
 }
 
 @(private)
+verified_image_mime :: proc(kind: marmot.Attachment_Kind) -> string {
+	mime := verified_attachment_mime(kind)
+	return strings.has_prefix(mime, "image/") ? mime : ""
+}
+
+@(private)
+verified_attachment_mime :: proc(kind: marmot.Attachment_Kind) -> string {
+	#partial switch kind {
+	case .JPEG:
+		return "image/jpeg"
+	case .PNG:
+		return "image/png"
+	case .GIF:
+		return "image/gif"
+	case .WEBP:
+		return "image/webp"
+	case .HEIC:
+		return "image/heic"
+	case .AVIF:
+		return "image/avif"
+	case .MP4:
+		return "video/mp4"
+	case .M4A:
+		return "audio/mp4"
+	case .MP3:
+		return "audio/mpeg"
+	case .OGG:
+		return "audio/ogg"
+	case .WAVE:
+		return "audio/wav"
+	case .PDF:
+		return "application/pdf"
+	case .PLAIN_TEXT:
+		return "text/plain"
+	case .ZIP:
+		return "application/zip"
+	case .APK:
+		return "application/vnd.android.package-archive"
+	case:
+		return "application/octet-stream"
+	}
+}
+
+@(private)
 media_cached :: proc(kind: Media_Kind, key: string) -> (rawptr, bool) {
 	switch kind {
 	case .Image:
@@ -189,8 +233,8 @@ reply_image_load :: proc(
 	for &outcome in preview.media[:preview.media_len] {
 		if outcome.tag != .ACCEPTED {continue}
 		ref := &outcome.body.accepted.reference
-		name := ref.file_name != nil ? string(ref.file_name) : ""
-		mime := ref.media_type != nil ? string(ref.media_type) : ""
+		name := string(ref.file_name)
+		mime := string(ref.media_type)
 		if media_kind(name, mime) != .Image {continue}
 		// ponytail: previews carry no tags, so a NIP-30 emoji image is
 		// recognized by the :stem: of its filename in the preview text.
@@ -232,9 +276,9 @@ media_attach :: proc(
 	}
 	assert(int(outcome.body.accepted.attachment_index) == len(msg.attachments))
 	ref := &outcome.body.accepted.reference
-	name := ref.file_name != nil ? string(ref.file_name) : ""
+	name := string(ref.display_name)
 	key := ref.plaintext_sha256 != nil ? string(ref.plaintext_sha256) : name
-	kind := media_kind(name, ref.media_type != nil ? string(ref.media_type) : "")
+	kind := media_kind(string(ref.file_name), string(ref.media_type))
 	if key == msg.sticker.sha && msg.sticker.sha != "" {kind = .Sticker}
 	// A NIP-30 emoji asset caches under its shortcode and is drawn by it,
 	// never in the row, so its slot needs no loading state.
@@ -242,7 +286,7 @@ media_attach :: proc(
 	if emoji != "" {kind, cache_key = .Emoji, emoji}
 	slot := Att_Slot {
 		name = strings.clone(name != "" ? name : "attachment"),
-		key = strings.clone(key),
+		key  = strings.clone(key),
 		kind = kind,
 	}
 	view, seen := media_cached(kind, cache_key)
@@ -366,7 +410,7 @@ media_ref_clone :: proc(
 	ref: ^marmot.Media_Attachment_Reference,
 ) -> marmot.Media_Attachment_Reference {
 	r := ref^
-	for field in ([]^cstring{&r.ciphertext_sha256, &r.plaintext_sha256, &r.nonce_hex, &r.file_name, &r.media_type, &r.source_epoch_identity, &r.dim, &r.thumbhash}) {
+	for field in ([]^cstring{&r.ciphertext_sha256, &r.plaintext_sha256, &r.nonce_hex, &r.file_name, &r.media_type, &r.source_epoch_identity, &r.dim, &r.thumbhash, &r.display_name}) {
 		if field^ != nil {field^ = strings.clone_to_cstring(string(field^))}
 	}
 	locators := make([]marmot.Media_Locator, r.locators_len)
@@ -381,7 +425,7 @@ media_ref_clone :: proc(
 
 @(private)
 media_ref_free :: proc(r: ^marmot.Media_Attachment_Reference) {
-	for value in ([]cstring{r.ciphertext_sha256, r.plaintext_sha256, r.nonce_hex, r.file_name, r.media_type, r.source_epoch_identity, r.dim, r.thumbhash}) {delete(value)}
+	for value in ([]cstring{r.ciphertext_sha256, r.plaintext_sha256, r.nonce_hex, r.file_name, r.media_type, r.source_epoch_identity, r.dim, r.thumbhash, r.display_name}) {delete(value)}
 	for locator in r.locators[:r.locators_len] {
 		delete(locator.kind)
 		delete(locator.value)
@@ -448,7 +492,12 @@ reaction_emoji_ref :: proc(job: ^Media_Job) -> (found: bool, url: string) {
 // decoder; it plays through mpv instead.
 @(private)
 webp_animated :: proc(bytes: []u8) -> bool {
-	return len(bytes) >= 30 && string(bytes[:4]) == "RIFF" && string(bytes[8:16]) == "WEBPVP8X" && bytes[20] & 2 != 0
+	return(
+		len(bytes) >= 30 &&
+		string(bytes[:4]) == "RIFF" &&
+		string(bytes[8:16]) == "WEBPVP8X" &&
+		bytes[20] & 2 != 0 \
+	)
 }
 
 @(private)
@@ -532,7 +581,7 @@ media_worker :: proc(t: ^thread.Thread) {
 	case .Pdf:
 		job.view = pdf_view_make(bytes, .Prepare)
 	case .Xdc:
-		job.view = xdc_view_make(bytes, string(job.reference.file_name), .Prepare)
+		job.view = xdc_view_make(bytes, string(job.reference.display_name), .Prepare)
 		if job.view != nil {bytes = nil}
 	case .Arc:
 		arc := arc_view_make(bytes)

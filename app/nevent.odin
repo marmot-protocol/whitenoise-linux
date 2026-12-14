@@ -277,23 +277,24 @@ nev_image_url :: proc(url: string) -> bool {
 	return false
 }
 
-// http(s) links in text whose path ends in an image extension. The
-// slices point into text.
 @(private)
-nev_image_urls :: proc(text: string, fonts: string = "") -> []string {
-	out := make([dynamic]string)
-	for i := 0; i + 8 <= len(text); i += 1 {
-		if text[i] != 'h' || text_literal(fonts, i) {
-			continue
+nev_image_links :: proc(
+	text: string,
+	fonts: string = "",
+	links: []Inline_Link = nil,
+) -> []Inline_Link {
+	runs := body_link_runs(text, fonts, links, 0, .Cards)
+	n := 0
+	for run in runs {
+		if run.start >= 0 &&
+		   run.end <= len(text) &&
+		   link_preview_allowed(run.url, run.policy) &&
+		   nev_image_url(run.url) {
+			runs[n] = run
+			n += 1
 		}
-		end, url, ok := url_at(text, i)
-		if !ok {
-			continue
-		}
-		i = end - 1
-		if nev_image_url(url) {append(&out, url)}
 	}
-	return out[:]
+	return runs[:n]
 }
 
 // Paragraphs holding image links split around them into text /
@@ -301,16 +302,16 @@ nev_image_urls :: proc(text: string, fonts: string = "") -> []string {
 nev_split_images :: proc(blocks: ^[dynamic]Md_Block_Ui) {
 	out := make([dynamic]Md_Block_Ui)
 	for block in blocks {
-		urls := block.kind == .Para ? nev_image_urls(block.text, block.fonts) : nil
-		defer delete(urls)
-		if len(urls) == 0 {
+		images :=
+			block.kind == .Para ? nev_image_links(block.text, block.fonts, block.links[:]) : nil
+		if len(images) == 0 {
 			append(&out, block)
 			continue
 		}
 		first := len(out)
 		at := 0
-		for url in urls {
-			start := strings.index(block.text[at:], url) + at
+		for image in images {
+			start := image.start
 			before := strings.trim_space(block.text[at:start])
 			if len(before) > 0 {
 				lo := start - len(strings.trim_left_space(block.text[at:start]))
@@ -325,8 +326,8 @@ nev_split_images :: proc(blocks: ^[dynamic]Md_Block_Ui) {
 					},
 				)
 			}
-			append(&out, Md_Block_Ui{kind = .Image, text = strings.clone(url)})
-			at = start + len(url)
+			append(&out, Md_Block_Ui{kind = .Image, text = strings.clone(image.url)})
+			at = image.end
 		}
 		after := strings.trim_space(block.text[at:])
 		if len(after) > 0 {

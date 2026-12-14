@@ -40,11 +40,11 @@ Fwd_Row_Hit :: struct {
 @(private = "file")
 fwd_visible :: proc(ui: ^Ui_State, index: int, filter: string, title: ^strings.Builder) -> bool {
 	chat := &ui.chats[index]
-	older_note := ui.notes_primary != "" &&
+	older_note :=
+		ui.notes_primary != "" &&
 		chat.group_id != ui.notes_primary &&
 		notes_have_group(ui, chat.group_id)
-	if chat.pending || older_note ||
-	   (ui.fwd_kind == .Message && index == ui.selected) {
+	if chat.pending || older_note || (ui.fwd_kind == .Message && index == ui.selected) {
 		return false
 	}
 	if ui.fwd_kind == .Add_Member && chat.conversation_kind != .GROUP {return false}
@@ -257,18 +257,7 @@ forward_snapshot :: proc(ui: ^Ui_State, client: ^marmot.Client) -> ^Forward_Job 
 			if ref == nil {job.invalid = true; continue}
 			code, set := emoji_tag_code(record.tags[:record.tags_len], ref)
 			job.emoji[i], job.emoji_set[i] = strings.clone(code), strings.clone(set)
-			r = ref^
-			for field in ([]^cstring{&r.ciphertext_sha256, &r.plaintext_sha256, &r.nonce_hex, &r.file_name, &r.media_type, &r.source_epoch_identity, &r.dim, &r.thumbhash}) {
-				if field^ != nil {field^ = strings.clone_to_cstring(string(field^))}
-			}
-			locators := make([]marmot.Media_Locator, r.locators_len)
-			for locator, j in r.locators[:r.locators_len] {
-				locators[j] = {
-					strings.clone_to_cstring(string(locator.kind)),
-					strings.clone_to_cstring(string(locator.value)),
-				}
-			}
-			r.locators = raw_data(locators)
+			r = media_ref_clone(ref)
 		}
 	}
 	return job
@@ -288,17 +277,41 @@ forward_payload_clear :: proc(job: ^Forward_Job) {
 forward_free :: proc(job: ^Forward_Job) {
 	if job == nil {return}
 	forward_payload_clear(job)
-	for &r in job.refs {
-		for field in ([]cstring{r.ciphertext_sha256, r.plaintext_sha256, r.nonce_hex, r.file_name, r.media_type, r.source_epoch_identity, r.dim, r.thumbhash}) {
-			if field != nil {delete(field)}
-		}
-		for locator in r.locators[:r.locators_len] {delete(locator.kind); delete(locator.value)}
-		delete(r.locators[:r.locators_len])
-	}
+	for &r in job.refs {media_ref_free(&r)}
 	for code in job.emoji {delete(code)}
 	for set in job.emoji_set {delete(set)}
 	delete(job.emoji); delete(job.emoji_set)
 	delete(job.refs); delete(job.account); delete(job.source); free(job)
+}
+
+@(private)
+forward_attachment :: proc(
+	result: ^marmot.Media_Download_Result,
+	dim, emoji, emoji_set: string,
+) -> Pending_Att {
+	verification := &result.verification
+	name := string(verification.file_name)
+	bytes := result.plaintext[:result.plaintext_len]
+	att := Pending_Att {
+		media_type = verified_attachment_mime(verification.kind),
+		data       = make([]u8, result.plaintext_len),
+		dim        = strings.clone(dim),
+		emoji      = strings.clone(emoji),
+		emoji_set  = strings.clone(emoji_set),
+	}
+	copy(att.data, bytes)
+	if verification.kind == .ZIP &&
+	   verification.open_class == .ARCHIVE &&
+	   is_xdc_name(strings.to_lower(string(result.file_name), context.temp_allocator)) {
+		if arc := xdc_archive_open(bytes); arc != nil {
+			arc.data = nil
+			arc_view_free(arc)
+			att.name = strings.concatenate({strings.trim_suffix(name, ".zip"), ".xdc"})
+			return att
+		}
+	}
+	att.name = strings.clone(name != "" ? name : "attachment")
+	return att
 }
 
 @(private)
@@ -318,17 +331,7 @@ forward_worker :: proc(t: ^thread.Thread) {
 			forward_payload_clear(job)
 			return
 		}
-		name :=
-			result.file_name != nil && len(string(result.file_name)) > 0 ? string(result.file_name) : "attachment"
-		att := Pending_Att {
-			name       = strings.clone(name),
-			media_type = media_type_for(name),
-			data       = make([]u8, result.plaintext_len),
-			dim        = strings.clone(string(reference.dim)),
-			emoji      = strings.clone(job.emoji[i]),
-			emoji_set  = strings.clone(job.emoji_set[i]),
-		}
-		copy(att.data, result.plaintext[:result.plaintext_len])
+		att := forward_attachment(result, string(reference.dim), job.emoji[i], job.emoji_set[i])
 		marmot.media_download_result_free(result)
 		image: rl.Image
 		if strings.has_prefix(att.media_type, "image/") && len(att.data) <= 64 * 1024 * 1024 {

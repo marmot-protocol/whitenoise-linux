@@ -28,15 +28,37 @@ _Static_assert(offsetof(MarmotEvent, EPOCH_STALL_ESCALATED.group_id_hex) == 24, 
 _Static_assert(offsetof(MarmotEvent, GROUP_CHANGE_SUPERSEDED.group_id_hex) == 24,
                "superseded prefix");
 
-_Static_assert(offsetof(MarmotGroupDetails, mls_state) == 280, "group MLS state");
+_Static_assert(sizeof(MarmotAppGroupRecord) == 280, "group record stride");
+_Static_assert(offsetof(MarmotGroupDetails, members) == 280, "group members");
+_Static_assert(offsetof(MarmotGroupDetails, members_len) == 288, "group member count");
+_Static_assert(offsetof(MarmotGroupDetails, mls_state) == 296, "group MLS state");
 _Static_assert(offsetof(MarmotAppGroupMlsState, required_app_components) == 32,
                "required app components");
 _Static_assert(offsetof(MarmotAppGroupMlsState, required_app_components_len) == 40,
                "required app component count");
 
 /* Timeline media is now an outcome union, including rejected source slots. */
-_Static_assert(sizeof(MarmotMediaAttachmentReference) == 96, "media reference stride");
-_Static_assert(sizeof(MarmotMediaAttachmentOutcome) == 112, "media outcome stride");
+_Static_assert(sizeof(MarmotMediaAttachmentReference) == 104, "media reference stride");
+_Static_assert(offsetof(MarmotMediaAttachmentReference, display_name) == 96, "media display name");
+_Static_assert(sizeof(MarmotMediaAttachmentOutcome) == 120, "media outcome stride");
+_Static_assert(sizeof(MarmotMediaUploadAttachmentResult) == 112, "media upload result stride");
+_Static_assert(sizeof(MarmotMediaRecord) == 168, "media record stride");
+_Static_assert(offsetof(MarmotMediaRecord, reference) == 40, "media record reference");
+_Static_assert(offsetof(MarmotMediaRecord, caption) == 144, "media record caption");
+_Static_assert(sizeof(MarmotAttachmentVerification) == 32, "attachment verification size");
+_Static_assert(offsetof(MarmotAttachmentVerification, declared_media_type) == 8,
+               "attachment declared type");
+_Static_assert(offsetof(MarmotAttachmentVerification, open_class) == 20, "attachment open class");
+_Static_assert(offsetof(MarmotAttachmentVerification, file_name) == 24, "attachment verified name");
+_Static_assert(sizeof(MarmotAttachmentLocalAsset) == 24, "attachment local asset stride");
+_Static_assert(offsetof(MarmotAttachmentLocalAsset, verification) == 16,
+               "attachment local verification");
+_Static_assert(sizeof(MarmotAttachmentHandoff) == 72, "attachment handoff size");
+_Static_assert(offsetof(MarmotAttachmentHandoff, verification) == 40,
+               "attachment handoff verification");
+_Static_assert(sizeof(MarmotMediaDownloadResult) == 72, "media download result size");
+_Static_assert(offsetof(MarmotMediaDownloadResult, verification) == 40,
+               "media download verification");
 _Static_assert(MARMOT_MEDIA_ATTACHMENT_OUTCOME_ACCEPTED == 0, "accepted tag");
 _Static_assert(MARMOT_MEDIA_ATTACHMENT_OUTCOME_REJECTED == 1, "rejected tag");
 _Static_assert(offsetof(MarmotMediaAttachmentOutcome, ACCEPTED.attachment_index) == 8,
@@ -116,11 +138,12 @@ ACCOUNT_EVENT(LINKED_DEVICES_CHANGED, LINKED_DEVICES_CHANGED, 11);
 ACCOUNT_EVENT(KEY_PACKAGE_REFRESH_OVERDUE_CHANGED, KEY_PACKAGE_REFRESH_OVERDUE_CHANGED, 12);
 ACCOUNT_EVENT(UNRECOGNIZED_SIGN_INS_CHANGED, UNRECOGNIZED_SIGN_INS_CHANGED, 13);
 ACCOUNT_EVENT(COMPROMISE_WARNING_CHANGED, COMPROMISE_WARNING_CHANGED, 14);
-ACCOUNT_EVENT(DEVICE_LINK_CHANGED, DEVICE_LINK_CHANGED, 15);
-ACCOUNT_EVENT(RECOVERY_STATUS_CHANGED, RECOVERY_STATUS_CHANGED, 16);
-ACCOUNT_EVENT(DEVICE_UNLINKED, DEVICE_UNLINKED, 17);
-ACCOUNT_EVENT(CHAT_HISTORY_IMPORTS_CHANGED, CHAT_HISTORY_IMPORTS_CHANGED, 18);
-_Static_assert(MARMOT_EVENT_RELAY_HEALTH_CHANGED == 19, "relay health tag");
+ACCOUNT_EVENT(PEER_PQ_KEY_ALERTS_CHANGED, PEER_PQ_KEY_ALERTS_CHANGED, 15);
+ACCOUNT_EVENT(DEVICE_LINK_CHANGED, DEVICE_LINK_CHANGED, 16);
+ACCOUNT_EVENT(RECOVERY_STATUS_CHANGED, RECOVERY_STATUS_CHANGED, 17);
+ACCOUNT_EVENT(DEVICE_UNLINKED, DEVICE_UNLINKED, 18);
+ACCOUNT_EVENT(CHAT_HISTORY_IMPORTS_CHANGED, CHAT_HISTORY_IMPORTS_CHANGED, 19);
+_Static_assert(MARMOT_EVENT_RELAY_HEALTH_CHANGED == 20, "relay health tag");
 
 ABI_SIZE(AccountSummary, 24);
 ABI_OFFSET(AccountSummary, signed_out, 18);
@@ -137,6 +160,8 @@ ABI_OFFSET(DeviceLinkPromptState, RATE_LIMITED, 8);
 ABI_OFFSET(DeviceLinkPromptState, CANNOT_LINK, 8);
 ABI_OFFSET(DeviceLinkPromptState, ADDED_ELSEWHERE, 8);
 ABI_OFFSET(DeviceLinkPromptState, ENDED, 8);
+_Static_assert(MARMOT_DEVICE_LINK_PROMPT_STATE_UPDATE_NEW_DEVICE == 10, "update new device tag");
+_Static_assert(MARMOT_DEVICE_LINK_PROMPT_STATE_UPDATE_THIS_DEVICE == 11, "update this device tag");
 ABI_SIZE(DeviceLinkPrompt, 48);
 ABI_SIZE(DeviceGroupMoveView, 48);
 ABI_SIZE(DeviceGroupMoveSibling, 24);
@@ -147,7 +172,12 @@ ABI_OFFSET(DeviceLinkSnapshot, moves, 24);
 ABI_OFFSET(DeviceLinkSnapshot, moves_len, 32);
 ABI_OFFSET(DeviceLinkSnapshot, device_group_stalled, 40);
 ABI_SIZE(UnrecognizedSignIn, 56);
+ABI_OFFSET(UnrecognizedSignIn, other_pq_key, 49);
 ABI_SIZE(CompromiseWarningItem, 32);
+ABI_SIZE(PeerPqKeyAlert, 56);
+ABI_OFFSET(PeerPqKeyAlert, leaf_index, 36);
+ABI_OFFSET(PeerPqKeyAlert, first_seen_at, 48);
+ABI_SIZE(PeerPqKeyAlertList, 16);
 ABI_SIZE(AccountDevicesBlocker, 16);
 ABI_SIZE(AccountDevicesReadiness, 32);
 ABI_OFFSET(AccountDevicesReadiness, blocking_accounts, 16);
@@ -180,6 +210,15 @@ ABI_SIZE(LocalSignerConfig, 24);
 ABI_OFFSET(LocalSignerConfig, secret, 16);
 ABI_SIZE(LocalSignerIdentity, 16);
 ABI_OFFSET(LocalSignerIdentity, secret, 8);
+ABI_SIZE(AttachmentLocalTarget, 24);
+ABI_OFFSET(AttachmentLocalTarget, attachment_index, 16);
+ABI_SIZE(AttachmentLocalAssetList, 16);
+ABI_SIZE(MarkdownInline, 56);
+ABI_OFFSET(MarkdownInline, LINK.verdict, 48);
+ABI_OFFSET(MarkdownInline, AUTOLINK.verdict, 24);
+ABI_SIZE(MarkdownLinkVerdict, 40);
+ABI_OFFSET(MarkdownLinkVerdict, EXTERNAL.url, 8);
+ABI_OFFSET(MarkdownLinkVerdict, EXTERNAL.confirmation_reasons_len, 32);
 
 int main(void) {
     return 0;

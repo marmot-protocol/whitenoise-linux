@@ -299,7 +299,7 @@ search_hit :: proc(
 		// An attachment without a caption reads as its file name.
 		for &outcome in record.media[:record.media_len] {
 			if text != "" || outcome.tag != .ACCEPTED {continue}
-			text = string(outcome.body.accepted.reference.file_name)
+			text = string(outcome.body.accepted.reference.display_name)
 			if text == "" {text = tr("Attachment")}
 		}
 		at := 0

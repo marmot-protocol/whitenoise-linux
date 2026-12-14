@@ -529,6 +529,7 @@ gif_keyboard :: proc(t: ^testing.T) {
 		)
 		ref := marmot.Media_Attachment_Reference {
 			file_name        = "animation.webp",
+			display_name     = "animation.webp",
 			media_type       = "image/webp",
 			plaintext_sha256 = strings.clone_to_cstring(sha, context.temp_allocator),
 		}
