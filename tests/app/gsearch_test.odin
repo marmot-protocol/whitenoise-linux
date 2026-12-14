@@ -105,8 +105,8 @@ gs_local_date_boundaries :: proc(t: ^testing.T) {
 gs_preserves_request_and_removes_each_filter :: proc(t: ^testing.T) {
 	ui := Ui_State {
 		gs_group           = strings.clone("group"),
-		gs_sender_explicit = true,
 		gs_sender          = strings.clone("sender"),
+		gs_sender_explicit = true,
 		gs_attachment      = 2,
 		gs_cursor_at       = 50,
 		gs_cursor_id       = strings.clone("cursor"),
@@ -175,6 +175,54 @@ gs_sender_identity_validation :: proc(t: ^testing.T) {
 	clear(&ui.gs_sender_input); append(&ui.gs_sender_input, "not a public key")
 	_, match = gs_sender_key(&ui)
 	testing.expect_value(t, match, Gs_Sender_Match.Unmatched)
+}
+
+@(test)
+gs_own_sender_identity :: proc(t: ^testing.T) {
+	NPUB :: "npub1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygse4sl3h"
+	SELF :: "1111111111111111111111111111111111111111111111111111111111111111"
+	ui := Ui_State {
+		account_ref = SELF,
+		profile = {name = "Zoë Example"},
+	}
+	defer {delete(ui.gs_sender_input); delete(ui.contacts)}
+	for label in ([]string{"  zoë example  ", tr("You"), NPUB}) {
+		clear(&ui.gs_sender_input); append(&ui.gs_sender_input, label)
+		key, match := gs_sender_key(&ui)
+		testing.expect_value(t, key, SELF)
+		testing.expect_value(t, match, label == NPUB ? Gs_Sender_Match.Public_Key : .Matched)
+	}
+	append(&ui.contacts, Contact_Ui{id_hex = "different", name = "Zoë Example"})
+	clear(&ui.gs_sender_input); append(&ui.gs_sender_input, "Zoë Example")
+	key, match := gs_sender_key(&ui)
+	testing.expect_value(t, key, "")
+	testing.expect_value(t, match, Gs_Sender_Match.Ambiguous)
+}
+
+@(test)
+gs_catalog_collision_invalidates_sender_results :: proc(t: ^testing.T) {
+	SELF :: "05c6a606d76f90238022afe4b92824d44127f10c42d68605c16ae072262f4b8f"
+	OTHER :: "1111111111111111111111111111111111111111111111111111111111111111"
+	label := profile_fallback(OTHER)
+	ui := Ui_State {
+		gs_open = true,
+		gs_account = strings.clone(SELF),
+		account_ref = SELF,
+		profile = {name = label},
+	}
+	defer {
+		delete(ui.gs_account); delete(ui.gs_sender_input); delete(ui.gs_senders)
+		delete(ui.gs_sender); delete(ui.gs_error); gs_clear_hits(&ui); delete(ui.gs_hits)
+	}
+	append(&ui.gs_sender_input, label)
+	key, match := gs_sender_key(&ui)
+	if !testing.expect_value(t, key, SELF) {return}
+	ui.gs_sender, ui.gs_sender_match = strings.clone(key), match
+	append(&ui.gs_hits, Gs_Hit{msg_id = strings.clone("own-message")})
+	append(&ui.gs_senders, OTHER)
+	testing.expect(t, gs_recheck_sender(&ui, nil))
+	testing.expect_value(t, ui.gs_sender_match, Gs_Sender_Match.Ambiguous)
+	testing.expect(t, len(ui.gs_hits) == 0 && ui.gs_error != "")
 }
 
 // Choosing a Known senders entry fills the field with its name, never the

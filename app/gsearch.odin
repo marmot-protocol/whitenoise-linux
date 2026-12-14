@@ -424,7 +424,9 @@ gs_update_sender :: proc(ui: ^Ui_State) -> bool {
 	if key != ui.gs_sender {
 		sender := strings.clone(key)
 		delete(ui.gs_sender); ui.gs_sender = sender
-	} else if match == ui.gs_sender_match {return false}
+	} else if match == ui.gs_sender_match {
+		return false
+	}
 	ui.gs_sender_match = match
 	return true
 }
@@ -742,7 +744,14 @@ gs_filter_options :: proc(ui: ^Ui_State) {
 					selected ? ICON_CHECK : " ",
 					{font = FONT_ICON, size = 10, color = ACCENT},
 				)
-				nendo.text(label, {font = FONT_BODY, size = 12, color = TEXT, wrap = .None})
+				if nendo.box(nendo.id_local("GsOptionLabel"))(
+				{width = nendo.grow(), clip = {x = true}},
+				) {
+					nendo.text(label, {font = FONT_BODY, size = 12, color = TEXT, wrap = .None})
+				}
+				if ui.gs_picker == 2 && i > 1 && ui.gs_sender_match == .Ambiguous {
+					nendo.text(short_hex(key), {font = FONT_MONO, size = 10, color = TEXT_LO})
+				}
 				if hovered() {cursor_raise(.Pointer)}
 			}
 		}
@@ -953,6 +962,12 @@ gsearch_modal :: proc(ui: ^Ui_State) {
 						}
 					}
 				}
+			}
+			if single_pane() &&
+			   !ui.gs_filters_open &&
+			   ui.gs_error != "" &&
+			   (!sender_valid || !dates_valid) {
+				nendo.text(ui.gs_error, {font = FONT_BODY, size = 12, color = DANGER})
 			}
 			if !ui.gs_loading && ui.gs_error != "" && sender_valid && dates_valid {
 				nendo.text(ui.gs_error, {font = FONT_BODY, size = 12, color = DANGER})
