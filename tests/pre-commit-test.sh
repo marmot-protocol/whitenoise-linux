@@ -4,7 +4,7 @@ HERE="$(cd "$(dirname "$0")/.." && pwd)"
 fixture="$(mktemp -d)"
 trap 'rm -rf "$fixture"' EXIT
 mkdir "$fixture/scripts"
-cp "$HERE/scripts/vet-imports.sh" "$fixture/scripts/"
+cp "$HERE/scripts/"{vet-imports,po-clean}.sh "$fixture/scripts/"
 cd "$fixture"
 git init -q
 git config core.hooksPath /dev/null
@@ -69,4 +69,42 @@ for ext in c h; do
   git rm -fq -- "$file"
   bash "$HERE/.githooks/pre-commit"
 done
+git commit -qm 'Remove final formatting fixture'
+
+# A valid PO-only commit passes. A mixed commit or a rename across the
+# catalog boundary fails specifically at the translation gate.
+mkdir -p lang/de/LC_MESSAGES
+po=lang/de/LC_MESSAGES/wnl-ui.po
+sed -n '1,/^$/p' "$HERE/$po" > "$po"
+printf 'msgid "Save"\nmsgstr "Speichern"\n' >> "$po"
+git add "$po"
+bash "$HERE/.githooks/pre-commit"
+
+expect_translation_rejection() {
+  local output
+  if output="$(bash "$HERE/.githooks/pre-commit" 2>&1)" ||
+     ! grep -Fq 'do not mix lang/*.po updates with non-translation changes' <<<"$output"; then
+    printf 'Expected the mixed translation gate to reject the commit:\n%s\n' "$output" >&2
+    exit 1
+  fi
+}
+
+printf '# Notes\n' >> README.md
+git add README.md
+expect_translation_rejection
+git reset -q HEAD -- README.md
+git commit -qm 'Add sample catalog'
+git mv "$po" catalog.txt
+expect_translation_rejection
+
+# Reject GitHub Fixes #N trailers and accept ngit nevent trailers.
+printf 'Fix bug\n\nFixes #42\n' > msg
+if bash "$HERE/.githooks/commit-msg" msg 2>/dev/null; then
+  echo 'commit-msg hook accepted GitHub Fixes #N trailer.' >&2
+  exit 1
+fi
+printf 'Fix bug\n\nfixes nevent1qqs0000000000000000000000000000000000000000000000000000\n' > msg
+bash "$HERE/.githooks/commit-msg" msg
+rm -f msg
+
 echo 'Pre-commit formatting checks passed.'
