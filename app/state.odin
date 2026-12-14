@@ -300,6 +300,12 @@ Timeline_Control :: struct {
 	strip: nendo.Id, // zero for a pending-send Retry control
 }
 
+@(private)
+Timeline_Press :: struct {
+	id:           u32,
+	allow_scroll: bool,
+}
+
 // A react/unreact still on the wire, overlaid onto the timeline so the
 // chip appears the instant it is clicked. Dropped by drain_ops on the
 // ack; a reload in between re-applies whatever is still pending.
@@ -746,7 +752,7 @@ Ui_State :: struct {
 	reaction_details_group:                string, // borrowed from messages
 	reaction_return:                       Timeline_Control,
 	timeline_focus:                        Timeline_Control,
-	timeline_press:                        u32, // stable nendo ID of a pressed Retry
+	timeline_press:                        Timeline_Press,
 	timeline_retry_back:                   struct {
 		focus: Timeline_Control,
 		y:     f32,

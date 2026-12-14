@@ -1491,7 +1491,7 @@ app_main :: proc() {
 			input_frame := rl.HadUserInput() || forced_press || forced_release
 			timeline_captured := false
 			if overlay_captured || photo_captured || location_captured {
-				ui.timeline_press = 0
+				ui.timeline_press = {}
 			} else if client != nil {
 				timeline_captured = timeline_pointer(&ui, client)
 			}
