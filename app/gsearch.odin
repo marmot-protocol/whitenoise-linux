@@ -358,8 +358,8 @@ gs_sender_key :: proc(ui: ^Ui_State) -> (key: string, match: Gs_Sender_Match) {
 	}
 	if ui.account_ref != "" {
 		if strings.equal_fold(text, tr("You")) {return ui.account_ref, .Matched}
-		own := profile_cached(ui.account_ref).name
-		if own == "" {own = ui.profile.name}
+		cached := profile_cached(ui.account_ref)
+		own := cached.name_at == {} ? ui.profile.name : cached.name
 		if own == "" {own = alias_of(ui.account_ref)}
 		if strings.equal_fold(text, strings.trim_space(own)) {key = ui.account_ref}
 	}
