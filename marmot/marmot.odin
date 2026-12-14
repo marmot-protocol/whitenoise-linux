@@ -985,6 +985,28 @@ Account_Relay_Lists :: struct {
 #assert(offset_of(Account_Relay_Lists, inbox) == 80)
 #assert(size_of(Account_Relay_Lists) == 104)
 
+Relay_Endpoint_Policy :: enum i32 {
+	Allowed,
+	Retired,
+	Invalid,
+	Unsafe,
+}
+
+Relay_Endpoint_Classification :: struct {
+	endpoint:            cstring,
+	normalized_endpoint: cstring,
+	policy:              Relay_Endpoint_Policy,
+}
+
+Relay_Endpoint_Classification_List :: struct {
+	items: [^]Relay_Endpoint_Classification,
+	len:   uint,
+}
+
+#assert(offset_of(Relay_Endpoint_Classification, normalized_endpoint) == 8)
+#assert(offset_of(Relay_Endpoint_Classification, policy) == 16)
+#assert(size_of(Relay_Endpoint_Classification_List) == 16)
+
 // Aggregate relay-pool counters (no per-relay identities).
 Relay_Health :: struct {
 	sdk_backed:                                  bool,
@@ -2182,6 +2204,9 @@ foreign lib {
 	set_account_inbox_relays :: proc(client: ^Client, account_ref: cstring, relays: [^]cstring, relays_len: uint, bootstrap_relays: [^]cstring, bootstrap_relays_len: uint, out: ^^Account_Relay_Lists) -> Status ---
 	publish_relay_lists :: proc(client: ^Client, account_ref: cstring, default_relays: [^]cstring, default_relays_len: uint, bootstrap_relays: [^]cstring, bootstrap_relays_len: uint, inbox_relays: [^]cstring, inbox_relays_len: uint) -> Status ---
 	account_relay_lists_free :: proc(ptr: ^Account_Relay_Lists) ---
+
+	classify_relay_endpoints :: proc(client: ^Client, endpoints: [^]cstring, endpoints_len: uint, out: ^^Relay_Endpoint_Classification_List) -> Status ---
+	relay_endpoint_classification_list_free :: proc(list: ^Relay_Endpoint_Classification_List) ---
 
 	relay_health :: proc(client: ^Client, out: ^^Relay_Health) -> Status ---
 	relay_health_free :: proc(ptr: ^Relay_Health) ---

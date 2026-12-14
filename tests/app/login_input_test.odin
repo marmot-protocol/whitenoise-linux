@@ -345,6 +345,65 @@ login_input_required :: proc(t: ^testing.T) {
 	rl.PushKey(.ENTER, false)
 	testing.expect_value(t, ui.login_error, "")
 	testing.expect(t, auth_job == nil)
+	policy_home, policy_err := os.make_directory_temp(
+		"",
+		"wn-signer-relay-policy",
+		context.temp_allocator,
+	)
+	if !testing.expect(t, policy_err == nil) {return}
+	defer os.remove_all(policy_home)
+	policy_previous_home := data_home
+	data_home = policy_home
+	defer if data_home == policy_home {vault_lock(); data_home = policy_previous_home}
+	if !testing.expect_value(t, vault_create("disposable-test-password"), Vault_Err.None) {return}
+	policy_client := offline_relay_test_client(t, policy_home)
+	if policy_client == nil {return}
+	bunker :: "bunker://79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+	for attempt in ([]struct {
+			url, feedback: string,
+			keyboard:      bool,
+			method:        Login_Method,
+		}{{"WSS://signer.ONION:443/ws", "Remote signing doesn't support onion relays", true, .Pair}, {"wss://signer。onion:443/ws", "Remote signing doesn't support onion relays", true, .Pair}, {"wss://signer.onion:bad", "Enter a valid address", false, .Pair}, {bunker + "?relay=wss%3A%2F%2Frelay.example&relay=wss%3A%2F%2Fsigner.OnIoN%3A443", "Remote signing doesn't support onion relays", false, .Bunker}, {bunker + "?relay=wss%3A%2F%2Fsigner.onion&secret=%00", "Couldn't complete the signer request", true, .Bunker}, {bunker + "?relay=wss%3A%2F%2Frelay.example%3Abad&relay=wss%3A%2F%2Fsigner.onion", "Couldn't complete the signer request", true, .Bunker}}) {
+		ui.login_method = attempt.method
+		ed_set(&ui, &ui.login_input, attempt.url)
+		for _ in 0 ..< 3 {frame(&ui)}
+		if attempt.keyboard {
+			rl.PushKey(.ENTER, true)
+			handle_login(&ui, policy_client)
+			rl.PushKey(.ENTER, false)
+		} else {
+			click(t, &ui, policy_client, "LoginGo")
+		}
+		testing.expect_value(t, string(ui.login_input[:]), attempt.url)
+		testing.expect(t, auth_job == nil)
+		visible := false
+		for command in frame(&ui) {
+			if command.kind ==
+			   .Text {visible ||= strings.contains(command.text.text, attempt.feedback)}
+		}
+		testing.expect(t, visible, attempt.url)
+	}
+	testing.expect_value(
+		t,
+		signer_relay_warning(
+			policy_client,
+			.Bunker,
+			bunker + "?relay=wss%3A%2F%2Frelay.example%2Fpage.onion&secret=not-a-relay.onion",
+		),
+		"",
+	)
+	testing.expect_value(
+		t,
+		signer_relay_warning(
+			policy_client,
+			.Bunker,
+			"bunker://not-a-key?relay=wss%3A%2F%2Fsigner.onion",
+		),
+		"",
+	)
+	marmot.client_free(policy_client)
+	vault_lock()
+	data_home = policy_previous_home
 	for expected in ([]Login_Method{.Existing, .Menu}) {
 		for _ in 0 ..< 3 {frame(&ui)}
 		click(t, &ui, &client, "LoginBack")

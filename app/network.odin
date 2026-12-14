@@ -71,26 +71,44 @@ settings_account_busy :: proc(ui: ^Ui_State) -> bool {
 }
 
 @(private = "file")
-relay_add_valid :: proc(value: []u8, focus: Focus) -> bool {
-	url := strings.trim_space(string(value))
-	host := url
+relay_authority :: proc(url: string) -> string {
+	rest: string
 	if len(url) >= 6 && strings.equal_fold(url[:6], "wss://") {
-		host = url[6:]
+		rest = url[6:]
 	} else if len(url) >= 5 && strings.equal_fold(url[:5], "ws://") {
-		host = url[5:]
-	} else {
-		host = ""
+		rest = url[5:]
 	}
-	end := len(host)
-	for ch, i in host {
-		if ch == '/' || ch == '?' || ch == '#' {end = i; break}
-	}
-	host = host[:end]
+	if end := strings.index_any(rest, "/?#"); end >= 0 {return rest[:end]}
+	return rest
+}
+
+@(private = "file")
+published_onion_warning :: proc() -> string {
+	return tr(
+		"Onion relays aren't supported in published relay lists, even with a SOCKS5 proxy. Choose another relay.",
+	)
+}
+
+@(private = "file")
+relay_add_valid :: proc(ui: ^Ui_State, client: ^marmot.Client, value: []u8, focus: Focus) -> bool {
+	url := strings.trim_space(string(value))
+	host := relay_authority(url)
 	valid :=
 		host != "" &&
 		!strings.contains_any(url, " \t\r\n") &&
 		!strings.contains(host, "@") &&
 		host[0] != ':'
+	if valid {
+		switch relay_onion_policy(client, url) {
+		case .Onion:
+			ui.focus = focus
+			set_status(ui, published_onion_warning(), .Error)
+			return false
+		case .Malformed:
+			valid = false
+		case .Other, .Invalid:
+		}
+	}
 	if !valid {
 		relay_error_focus = focus
 		relay_error_hash = hash.fnv64a(value)
@@ -102,8 +120,78 @@ relay_add_valid :: proc(value: []u8, focus: Focus) -> bool {
 relay_input_error :: proc(focus: Focus, value: []u8) {
 	if relay_error_focus != focus || relay_error_hash != hash.fnv64a(value) {return}
 	nendo.text(
-		tr("Couldn't add that relay. Enter an address that starts with wss:// and try again."),
+		tr("Couldn't add that relay. Enter a valid address such as wss://relay.example.com."),
 		{font = FONT_BODY, size = 12, color = DANGER},
+	)
+}
+
+@(private = "file")
+relay_host_is_onion :: proc(url: string) -> bool {
+	host := relay_authority(strings.trim_space(url))
+	// WebSocket URL parsers treat a backslash as a path separator.
+	if end := strings.index_byte(host, '\\'); end >= 0 {host = host[:end]}
+	if at := strings.last_index_byte(host, '@'); at >= 0 {host = host[at + 1:]}
+	if host == "" || host[0] == '[' {return false}
+	if port := strings.index_byte(host, ':'); port >= 0 {host = host[:port]}
+	if strings.contains(host, "%") {
+		decoded, ok := net.percent_decode(host, context.temp_allocator)
+		if !ok {return false}
+		host = decoded
+	}
+	host = strings.trim_right(host, ".")
+	return(
+		len(host) > len(".onion") &&
+		strings.equal_fold(host[len(host) - len(".onion"):], ".onion") \
+	)
+}
+
+@(private)
+Relay_Onion_Policy :: enum {
+	Other,
+	Invalid,
+	Malformed,
+	Onion,
+}
+
+@(private)
+relay_onion_policy :: proc(client: ^marmot.Client, url: string) -> Relay_Onion_Policy {
+	// Use the same parser as published and signer relay admission, without dialing.
+	if client != nil && strings.index_byte(url, 0) < 0 {
+		endpoint := [1]cstring{strings.clone_to_cstring(url, context.temp_allocator)}
+		result: ^marmot.Relay_Endpoint_Classification_List
+		if marmot.classify_relay_endpoints(client, raw_data(endpoint[:]), 1, &result) == .OK {
+			defer marmot.relay_endpoint_classification_list_free(result)
+			entry := &result.items[0]
+			if entry.normalized_endpoint != nil {
+				return relay_host_is_onion(string(entry.normalized_endpoint)) ? .Onion : .Other
+			}
+			return relay_host_is_onion(url) ? .Malformed : .Invalid
+		}
+	}
+	return .Other
+}
+
+@(private = "file")
+fetch_onion_warning :: proc(ui: ^Ui_State) -> string {
+	// Curl may inherit another proxy. Even a configured proxy may not support Tor.
+	active := os.get_env("WN_SOCKS5_PROXY", context.temp_allocator)
+	if socks5_proxy_valid(active) {
+		if active != ui.prefs.socks5_proxy {
+			return tr(
+				"Your saved SOCKS5 changes won't apply until you restart White Noise. This onion relay needs a proxy that can reach Tor.",
+			)
+		}
+		return tr(
+			"The SOCKS5 proxy from startup is active. Saved changes take effect after you restart White Noise. This onion relay needs a proxy that can reach Tor.",
+		)
+	}
+	if socks5_proxy_valid(ui.prefs.socks5_proxy) {
+		return tr(
+			"Your saved SOCKS5 proxy isn't active yet. Restart White Noise to apply it. This onion relay needs a proxy that can reach Tor.",
+		)
+	}
+	return tr(
+		"White Noise has no active SOCKS5 proxy configured. This onion relay needs a proxy that can reach Tor.",
 	)
 }
 
@@ -835,12 +923,8 @@ relay_list_contains :: proc(relays: []string, input: []u8) -> bool {
 // relays, ports and paths, but reject malformed authorities before saving.
 @(private)
 fetch_relay_valid :: proc(url: string) -> bool {
-	rest: string
-	if len(url) >= 6 &&
-	   strings.equal_fold(
-		   url[:6],
-		   "wss://",
-	   ) {rest = url[6:]} else if len(url) >= 5 && strings.equal_fold(url[:5], "ws://") {rest = url[5:]} else {return false}
+	authority := relay_authority(url)
+	if authority == "" {return false}
 	for ch, i in url {
 		if unicode.is_space(ch) ||
 		   unicode.is_control(ch) ||
@@ -854,11 +938,6 @@ fetch_relay_valid :: proc(url: string) -> bool {
 			}
 		}
 	}
-	end := len(rest)
-	for ch, i in rest {
-		if ch == '/' || ch == '?' || ch == '#' {end = i; break}
-	}
-	authority := rest[:end]
 	if at := strings.index_byte(authority, '@'); at >= 0 {
 		if strings.count(authority, "@") != 1 {return false}
 		authority = authority[at + 1:]
@@ -935,7 +1014,7 @@ handle_network :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if !ui.profile_pending &&
 	   clicked("AddRelayBtn") &&
 	   strings.trim_space(string(ui.relay_input[:])) != "" &&
-	   !relay_add_valid(ui.relay_input[:], .Relay) {return}
+	   !relay_add_valid(ui, client, ui.relay_input[:], .Relay) {return}
 	if clicked("SaveSocks5") {
 		save_socks5(ui)
 		return
@@ -956,7 +1035,7 @@ handle_network :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			set_status(ui, tr("Enter a relay URL before adding it."), .Error)
 			return
 		}
-		if !relay_add_valid(ui.inbox_input[:], .Inbox) {return}
+		if !relay_add_valid(ui, client, ui.inbox_input[:], .Inbox) {return}
 		if relay_list_contains(ui.profile.inbox[:], ui.inbox_input[:]) {
 			ui.focus = .Inbox
 			ui.banner_seen = ""
@@ -1005,9 +1084,13 @@ handle_network :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		}
 		// The websocket shim selects TLS using the lowercase scheme.
 		scheme := relay[2] == ':' ? "ws://" : "wss://"
+		// Only classify the authority. Event-fetch paths aren't subject to SDK relay rules.
+		host_url := relay[:len(scheme) + len(relay_authority(relay))]
+		onion := relay_onion_policy(client, host_url) == .Onion
 		append(&ui.prefs.fetch_relays, strings.concatenate({scheme, relay[len(scheme):]}))
 		clear(&ui.fetch_input)
 		save_settings(ui)
+		if onion {set_status(ui, fetch_onion_warning(ui), .Info)}
 		return
 	}
 	for i in 0 ..< len(ui.prefs.fetch_relays) {

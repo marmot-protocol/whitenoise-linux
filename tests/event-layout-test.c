@@ -37,6 +37,12 @@ _Static_assert(offsetof(MarmotAppGroupMlsState, required_app_components) == 32,
 _Static_assert(offsetof(MarmotAppGroupMlsState, required_app_components_len) == 40,
                "required app component count");
 
+_Static_assert(offsetof(MarmotRelayEndpointClassification, normalized_endpoint) == 8,
+               "normalized relay URL");
+_Static_assert(offsetof(MarmotRelayEndpointClassification, policy) == 16,
+               "relay classification policy");
+_Static_assert(sizeof(MarmotRelayEndpointClassificationList) == 16, "relay classification list");
+
 /* Timeline media is now an outcome union, including rejected source slots. */
 _Static_assert(sizeof(MarmotMediaAttachmentReference) == 104, "media reference stride");
 _Static_assert(offsetof(MarmotMediaAttachmentReference, display_name) == 96, "media display name");
