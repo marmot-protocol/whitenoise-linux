@@ -58,6 +58,98 @@ pending_invite_renders_without_remote_previews :: proc(t: ^testing.T) {
 }
 
 @(test)
+reinitialized_chat_keeps_readable_history :: proc(t: ^testing.T) {
+	if !test_isolated("reinitialized_chat_keeps_readable_history") {return}
+	context.allocator = runtime.default_context().allocator
+	rl.InitWindow(1000, 700, "Reinitialized chat")
+	defer rl.CloseWindow()
+	UI_ZOOM, UI_SCALE = 1, 1
+	init_fonts()
+	load_themes()
+	apply_theme(0, 0)
+	memory: []u8
+	init_layout(&memory, 32768, {1000, 700})
+	defer delete(memory)
+
+	ui := Ui_State {
+		page = .Chats,
+		account_ref = "self",
+		row_menu = -1,
+		prefs = {reduce_motion = true},
+	}
+	g_ui, g_prefs = &ui, &ui.prefs
+	job := Timeline_Work {
+		account = "self",
+		group   = "chat",
+	}
+	timeline_job = &job
+	previous_ticket := send_ticket
+	defer {
+		g_ui, g_prefs, timeline_job, send_ticket = nil, nil, nil, previous_ticket
+		for &p in ui.pending {free_pending(&p)}
+		chats_replace(&ui.chats, {})
+		chats_collect()
+		delete(ui.pending); delete(ui.messages); delete(ui.thread_stack)
+		delete(ui.compose); delete(ui.react_pending); wrap_clear()
+	}
+	append(&ui.compose, "Unsent draft")
+	append(
+		&ui.messages,
+		Msg_Ui{id = "root", group = "chat", body = "Earlier message", thread_replies = 1},
+		Msg_Ui{id = "reply", group = "chat", body = "Earlier reply", thread_of = "root"},
+	)
+	presented := marmot.Presented_Chat_Row {
+		row = {group_id_hex = "chat", conversation_kind = .GROUP, self_membership = .MEMBER},
+		presentation = {title = {tag = .Literal, body = {literal = "Test chat"}}},
+	}
+	rows := marmot.Presented_Chat_List {
+		rows     = &presented,
+		rows_len = 1,
+	}
+	snapshot := Chat_List_Work {
+		rows           = &rows,
+		notes_complete = true,
+		account        = "self",
+	}
+	append(&ui.chats, row_to_ui(nil, &presented, ui.account_ref))
+	for in_thread in ([]bool{false, true}) {
+		if in_thread {
+			append(&ui.thread_stack, Thread_Root{id = "root", group = "chat"})
+			ui.thread_placement = .Ready
+		}
+		for state in ([]marmot.Group_Lifecycle_State{.STABLE, .REINITIALIZED}) {
+			active := state == .STABLE
+			presented.row.lifecycle_state = state
+			chat_list_apply(&ui, &snapshot)
+			build_layout(&ui, 0)
+			testing.expect(
+				t,
+				nendo.element(nendo.id("MsgRow", 0)).found,
+				"The root stays readable",
+			)
+			testing.expect_value(t, nendo.element(nendo.id("MsgRow", 1)).found, in_thread)
+			testing.expect_value(t, nendo.element(nendo.id("Composer")).found, active)
+			testing.expect_value(t, nendo.element(nendo.id("ReinitializedCompose")).found, !active)
+			if !active {
+				testing.expect(t, !ui.poll_open && !ui.mention_active && ui.focus == .Compose)
+				send_composer(&ui, nil)
+				message_op(&ui, nil, .React, "root", "👍", "chat")
+				testing.expect_value(t, len(ui.react_pending), 0)
+			} else if in_thread {
+				ui.mention_active = true
+			} else {
+				ui.poll_open, ui.focus = true, .PollQ
+			}
+			queue_send(&ui, nil, "Shortcut send")
+			testing.expect_value(t, len(ui.pending), active ? 1 : 0)
+			testing.expect_value(t, string(ui.compose[:]), "Unsent draft")
+			for &p in ui.pending {free_pending(&p)}
+			clear(&ui.pending)
+		}
+	}
+}
+
+@(test)
 bare_profile_reference_respects_link_preview_opt_in :: proc(t: ^testing.T) {
 	if !test_isolated("bare_profile_reference_respects_link_preview_opt_in") {return}
 	context.allocator = runtime.default_context().allocator
