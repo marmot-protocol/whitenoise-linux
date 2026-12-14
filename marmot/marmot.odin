@@ -166,6 +166,13 @@ Status :: enum i32 {
 	LEAVE_NOT_BLOCKED                            = 129,
 	CREATED_GROUP_MEMBER_REPORT_UNAVAILABLE      = 130,
 	GROUP_COMMIT_PENDING                         = 131,
+	REACTION_NOT_FOUND                           = 132,
+	NO_USABLE_RELAY                              = 133,
+	INCOMPATIBLE_KEY_PACKAGE                     = 134,
+	RELAY_CHECK_RUNNING                          = 135,
+	RATCHET_TREE_BLOB_UPLOAD_FAILED              = 136,
+	EXTERNAL_SIGNER_UNANSWERED                   = 137,
+	PEER_PQ_KEY_UNCONFIRMED                      = 138,
 }
 
 // Opaque runtime handle.
@@ -284,6 +291,7 @@ Runtime_Event_Tag :: enum i32 {
 	Key_Package_Refresh_Overdue_Changed,
 	Unrecognized_Sign_Ins_Changed,
 	Compromise_Warning_Changed,
+	Peer_Pq_Key_Alerts_Changed,
 	Device_Link_Changed,
 	Recovery_Status_Changed,
 	Device_Unlinked,
@@ -329,6 +337,7 @@ Group_Lifecycle_State :: enum i32 {
 	RECOVERING,
 	UNRECOVERABLE,
 	DISBANDED,
+	REINITIALIZED,
 }
 
 Chat_Conversation_Kind :: enum i32 {
@@ -705,12 +714,48 @@ Markdown_Children :: struct {
 	children_len: uint,
 }
 
+Markdown_Link_Verdict_Tag :: enum i32 {
+	INERT,
+	IN_APP,
+	EXTERNAL,
+}
+
+Markdown_Link_Confirmation_Reason :: enum i32 {
+	LABEL_NOT_URL,
+	LABEL_HIDDEN_CHARACTERS,
+	INTERNATIONALIZED_HOST,
+	IP_ADDRESS_HOST,
+	NON_PUBLIC_HOST,
+	USERINFO,
+	NON_DEFAULT_PORT,
+}
+
+Markdown_Link_Display_Host :: struct {
+	ascii, unicode: cstring,
+}
+
+Markdown_Link_Verdict :: struct {
+	tag:  Markdown_Link_Verdict_Tag,
+	body: struct #raw_union {
+		in_app:   struct {
+			url: cstring,
+		},
+		external: struct {
+			url:                      cstring,
+			display_host:             ^Markdown_Link_Display_Host,
+			confirmation_reasons:     [^]Markdown_Link_Confirmation_Reason,
+			confirmation_reasons_len: uint,
+		},
+	},
+}
+
 Markdown_Link_Body :: struct {
 	dest:           cstring,
 	title:          cstring, // nullable
 	children:       [^]Markdown_Inline,
 	children_len:   uint,
 	classification: i32,
+	verdict:        ^Markdown_Link_Verdict,
 }
 
 Markdown_Nostr_Entity :: struct {
@@ -742,6 +787,7 @@ Markdown_Inline :: struct {
 			url:            cstring,
 			kind:           i32,
 			classification: i32,
+			verdict:        ^Markdown_Link_Verdict,
 		},
 		math:          struct {
 			content: cstring,
@@ -1134,7 +1180,10 @@ Timeline_Message_Query :: struct {
 // system row (member/admin/rename/avatar/retention change). Reached by
 // pointer only; freed by timeline_page_free.
 Group_System_Event :: struct {
-	provenance:                               enum i32 { Authenticated_Group_State, Member_Authored },
+	provenance:                               enum i32 {
+		Authenticated_Group_State,
+		Member_Authored,
+	},
 	actor_display_name, subject_display_name: cstring,
 	system_type:                              cstring,
 	text:                                     cstring, // human-readable fallback
@@ -1270,6 +1319,7 @@ Media_Attachment_Reference :: struct {
 	source_epoch_identity: cstring,
 	dim:                   cstring,
 	thumbhash:             cstring,
+	display_name:          cstring, // output only; use for display, not file_name
 }
 
 Media_Rejection_Kind :: enum i32 {
@@ -1331,12 +1381,80 @@ Media_Upload_Result :: struct {
 	sent:            ^Send_Summary,
 }
 
+Attachment_Kind :: enum i32 {
+	JPEG,
+	PNG,
+	GIF,
+	WEBP,
+	HEIC,
+	AVIF,
+	MP4,
+	M4A,
+	MP3,
+	OGG,
+	WAVE,
+	PDF,
+	PLAIN_TEXT,
+	ZIP,
+	APK,
+	EXECUTABLE,
+	UNKNOWN,
+}
+
+Attachment_Declared_Match :: enum i32 {
+	MATCHES,
+	DIFFERS,
+	UNRECOGNIZED,
+}
+
+Attachment_Open_Class :: enum i32 {
+	MEDIA,
+	DOCUMENT,
+	ARCHIVE,
+	RUNS_CODE,
+}
+
+Attachment_Verification :: struct {
+	kind:                Attachment_Kind,
+	declared_media_type: cstring,
+	declared_match:      Attachment_Declared_Match,
+	open_class:          Attachment_Open_Class,
+	file_name:           cstring,
+}
+
+Attachment_Local_Target :: struct {
+	message_id_hex:        cstring,
+	source_message_id_hex: cstring,
+	attachment_index:      u32,
+}
+
+Attachment_Local_Asset :: struct {
+	reference:    cstring,
+	byte_count:   u64,
+	verification: ^Attachment_Verification,
+}
+
+Attachment_Local_Asset_List :: struct {
+	items: [^]Attachment_Local_Asset,
+	len:   uint,
+}
+
+Attachment_Handoff :: struct {
+	lease:        cstring,
+	path:         cstring,
+	byte_count:   u64,
+	media_type:   cstring,
+	file_name:    cstring,
+	verification: Attachment_Verification,
+}
+
 Media_Download_Result :: struct {
 	plaintext:     [^]u8,
 	plaintext_len: uint,
 	file_name:     cstring,
 	media_type:    cstring,
 	size_bytes:    u64,
+	verification:  Attachment_Verification,
 }
 
 // One attachment marmot parsed from a stored event's imeta, any kind.
@@ -1403,20 +1521,36 @@ Timeline_Page :: struct {
 #assert(size_of(Chat_List_Row) == 216)
 #assert(size_of(Markdown_Document) == 40)
 #assert(size_of(Markdown_Block) == 56)
-#assert(size_of(Markdown_Inline) == 48)
+#assert(size_of(Markdown_Inline) == 56)
+#assert(offset_of(Markdown_Link_Body, verdict) == 40)
+#assert(size_of(Markdown_Link_Verdict) == 40)
+#assert(offset_of(Markdown_Link_Verdict, body) == 8)
 #assert(size_of(Markdown_List_Item) == 40)
 #assert(size_of(Markdown_List_Kind) == 24)
-#assert(size_of(Media_Attachment_Reference) == 96)
-#assert(size_of(Media_Attachment_Outcome) == 112)
+#assert(size_of(Media_Attachment_Reference) == 104)
+#assert(offset_of(Media_Attachment_Reference, display_name) == 96)
+#assert(size_of(Media_Attachment_Outcome) == 120)
 #assert(offset_of(Media_Attachment_Outcome, body) == 8)
 #assert(size_of(Media_Upload_Request) == 56)
 #assert(size_of(Media_Upload_Attachment_Request) == 48)
 #assert(size_of(Media_Upload_Result) == 24)
-#assert(size_of(Media_Upload_Attachment_Result) == 104)
-#assert(size_of(Media_Download_Result) == 40)
-#assert(size_of(Media_Record) == 160)
+#assert(size_of(Media_Upload_Attachment_Result) == 112)
+#assert(size_of(Attachment_Verification) == 32)
+#assert(offset_of(Attachment_Verification, declared_media_type) == 8)
+#assert(offset_of(Attachment_Verification, open_class) == 20)
+#assert(offset_of(Attachment_Verification, file_name) == 24)
+#assert(size_of(Attachment_Local_Target) == 24)
+#assert(offset_of(Attachment_Local_Target, attachment_index) == 16)
+#assert(size_of(Attachment_Local_Asset) == 24)
+#assert(offset_of(Attachment_Local_Asset, verification) == 16)
+#assert(size_of(Attachment_Local_Asset_List) == 16)
+#assert(size_of(Attachment_Handoff) == 72)
+#assert(offset_of(Attachment_Handoff, verification) == 40)
+#assert(size_of(Media_Download_Result) == 72)
+#assert(offset_of(Media_Download_Result, verification) == 40)
+#assert(size_of(Media_Record) == 168)
 #assert(offset_of(Media_Record, reference) == 40)
-#assert(offset_of(Media_Record, caption) == 136)
+#assert(offset_of(Media_Record, caption) == 144)
 
 String_List :: struct {
 	items: [^]cstring,
@@ -1474,7 +1608,7 @@ Group_Member_Details :: struct {
 
 // Leading fields of the embedded MarmotAppGroupRecord, mirrored far
 // enough to read the group's profile (name/description/avatar_url);
-// the rest is padded to the record's 264-byte size.
+// the rest is padded to the record's 280-byte size.
 Group_Record_Head :: struct {
 	group_id_hex:              cstring,
 	protocol_profile:          i32,
@@ -1490,7 +1624,7 @@ Group_Record_Head :: struct {
 	avatar_url:                cstring, // nullable; wins over the Blossom image
 	_mid:                      [88]u8, // avatar_dim .. encrypted_media
 	disappearing_message_secs: u64, // 0 = messages never expire
-	_tail:                     [72]u8, // archived .. leave_blocked
+	_tail:                     [88]u8, // archived .. leave_blocked
 }
 
 // Prefix of MarmotGroupDetails. Reached by pointer only; group_details_free owns it.
@@ -1505,10 +1639,10 @@ Group_Details :: struct {
 #assert(offset_of(Group_Record_Head, description) == 40)
 #assert(offset_of(Group_Record_Head, avatar_url) == 88)
 #assert(offset_of(Group_Record_Head, disappearing_message_secs) == 184)
-#assert(size_of(Group_Record_Head) == 264)
-#assert(offset_of(Group_Details, members) == 264)
-#assert(offset_of(Group_Details, members_len) == 272)
-#assert(offset_of(Group_Details, mls_state) == 280)
+#assert(size_of(Group_Record_Head) == 280)
+#assert(offset_of(Group_Details, members) == 280)
+#assert(offset_of(Group_Details, members_len) == 288)
+#assert(offset_of(Group_Details, mls_state) == 296)
 
 // Prefix of MarmotAppGroupMlsState, also embedded at the end of Group_Details.
 Group_Mls_State_Head :: struct {
@@ -1655,6 +1789,7 @@ Unrecognized_Sign_In :: struct {
 	state:                         Unrecognized_Sign_In_State,
 	linked_by_slot_id_hex:         cstring,
 	previously_linked_here:        bool,
+	other_pq_key:                  bool,
 }
 
 Unrecognized_Sign_In_List :: struct {
@@ -1678,6 +1813,29 @@ Compromise_Warning_Item_List :: struct {
 	len:   uint,
 }
 
+Peer_Pq_Key_Alert_Source :: enum u32 {
+	KEY_PACKAGE,
+	WELCOME,
+	COMMIT,
+}
+
+Peer_Pq_Key_Alert :: struct {
+	account_id_hex, observed_pq_key_hash_hex, pinned_pq_key_hash_hex, group_id_hex: cstring,
+	has_leaf_index:                                                                 bool,
+	leaf_index:                                                                     u32,
+	source:                                                                         Peer_Pq_Key_Alert_Source,
+	first_seen_at:                                                                  u64,
+}
+
+Peer_Pq_Key_Alert_List :: struct {
+	items: [^]Peer_Pq_Key_Alert,
+	len:   uint,
+}
+
+#assert(offset_of(Peer_Pq_Key_Alert, leaf_index) == 36)
+#assert(offset_of(Peer_Pq_Key_Alert, first_seen_at) == 48)
+#assert(size_of(Peer_Pq_Key_Alert) == 56)
+
 Device_Link_Emoji :: struct {
 	emoji, description: cstring,
 }
@@ -1692,6 +1850,7 @@ Device_Link_End_Reason :: enum i32 {
 	CANNOT_LINK,
 	REJECTED,
 	LINK_FAILED,
+	UPDATE_OTHER_DEVICE,
 }
 
 Device_Link_Code :: struct {
@@ -1728,6 +1887,8 @@ Device_Link_Prompt_State :: struct {
 		LINKED,
 		ADDED_ELSEWHERE,
 		ENDED,
+		UPDATE_NEW_DEVICE,
+		UPDATE_THIS_DEVICE,
 	},
 	body: struct #raw_union {
 		comparing:       Device_Link_Code,
@@ -2003,6 +2164,9 @@ foreign lib {
 	compromise_warning :: proc(client: ^Client, account_ref: cstring, out: ^^Compromise_Warning_Item_List) -> Status ---
 	compromise_warning_item_list_free :: proc(list: ^Compromise_Warning_Item_List) ---
 	dismiss_compromise_warning :: proc(client: ^Client, account_ref: cstring) -> Status ---
+	peer_pq_key_alerts :: proc(client: ^Client, account_ref: cstring, out: ^^Peer_Pq_Key_Alert_List) -> Status ---
+	confirm_peer_pq_key :: proc(client: ^Client, account_ref, peer_account_id_hex, observed_pq_key_hash_hex: cstring) -> Status ---
+	peer_pq_key_alert_list_free :: proc(list: ^Peer_Pq_Key_Alert_List) ---
 	chat_history_imports :: proc(client: ^Client, account_ref: cstring, out: ^^Chat_History_Import_List) -> Status ---
 	chat_history_import_list_free :: proc(list: ^Chat_History_Import_List) ---
 
@@ -2204,6 +2368,8 @@ foreign lib {
 	media_upload_result_free :: proc(ptr: ^Media_Upload_Result) ---
 	download_media :: proc(client: ^Client, account_ref: cstring, group_id_hex: cstring, reference: ^Media_Attachment_Reference, out: ^^Media_Download_Result) -> Status ---
 	media_download_result_free :: proc(ptr: ^Media_Download_Result) ---
+	attachment_local_assets :: proc(client: ^Client, account_ref, group_id_hex: cstring, targets: ^Attachment_Local_Target, targets_len: uint, out: ^^Attachment_Local_Asset_List) -> Status ---
+	attachment_local_asset_list_free :: proc(ptr: ^Attachment_Local_Asset_List) ---
 	// Every stored imeta attachment in the group; has_limit 0 = all.
 	list_media :: proc(client: ^Client, account_ref, group_id_hex: cstring, has_limit: u8, limit: u32, out: ^^Media_Record_List) -> Status ---
 	media_record_list_free :: proc(ptr: ^Media_Record_List) ---
@@ -2413,7 +2579,12 @@ foreign lib {
 
 // An in-memory counter update, made from the frame loop by design, so
 // strict_observe lets it through.
-record_host_performance :: proc(client: ^Client, operation: Host_Performance, duration_ms: u64, outcome: Performance_Outcome) -> Status {
+record_host_performance :: proc(
+	client: ^Client,
+	operation: Host_Performance,
+	duration_ms: u64,
+	outcome: Performance_Outcome,
+) -> Status {
 	strict_quiet = true
 	defer strict_quiet = false
 	return record_host_performance_c(client, operation, duration_ms, outcome)
@@ -2546,7 +2717,7 @@ strict_thread: int // 0 while unbound
 @(private = "file")
 strict_allocator: runtime.Allocator
 @(private = "file")
-strict_seen: map[u64]struct {}
+strict_seen: map[u64]struct{}
 // Set around a call known not to block, on the calling thread only.
 @(private = "file", thread_local)
 strict_quiet: bool

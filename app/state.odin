@@ -1118,6 +1118,7 @@ Ui_State :: struct {
 	confirm:                               Confirm, // pending destructive action; .kind None = closed
 	link_open:                             bool, // external-link guard modal
 	link_url:                              string, // the URL it asks about
+	link_confirm_site:                     string, // required confirmation, with the host to display
 	link_trust:                            bool, // its "always open this site" checkbox
 	// Message-body selection (bodysel.odin), scoped to one text block.
 	sel_on:                                bool,

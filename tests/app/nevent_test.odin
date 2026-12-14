@@ -115,12 +115,12 @@ nevent_bare_note_in_text :: proc(t: ^testing.T) {
 
 @(test)
 nev_image_urls_scan :: proc(t: ^testing.T) {
-	urls := nev_image_urls(
+	urls := nev_image_links(
 		"pic https://x.io/a.JPG?w=1 and https://x.io/doc.pdf then https://y.io/b.webp.",
 	)
-	testing.expect_value(t, len(urls), 2)
-	testing.expect_value(t, urls[0], "https://x.io/a.JPG?w=1")
-	testing.expect_value(t, urls[1], "https://y.io/b.webp")
+	if !testing.expect_value(t, len(urls), 2) {return}
+	testing.expect_value(t, urls[0].url, "https://x.io/a.JPG?w=1")
+	testing.expect_value(t, urls[1].url, "https://y.io/b.webp")
 }
 
 @(test)
@@ -134,7 +134,7 @@ nev_image_preview_boundaries :: proc(t: ^testing.T) {
 	text := "https://x.io/a.png"
 	fonts := make([]u8, len(text)); defer delete(fonts)
 	for &font in fonts {font = TEXT_CODE | u8(FONT_MONO)}
-	urls := nev_image_urls(text, string(fonts)); defer delete(urls)
+	urls := nev_image_links(text, string(fonts))
 	testing.expect_value(t, len(urls), 0)
 }
 

@@ -118,6 +118,11 @@ handle_mention_click :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 	hx := mention_hover
 	mention_hover = ""
+	open_mention_profile(ui, client, hx)
+}
+
+@(private)
+open_mention_profile :: proc(ui: ^Ui_State, client: ^marmot.Client, hx: string) {
 	if hx == ui.account_ref {
 		ui.page = .Profile
 		load_profile(client, ui)

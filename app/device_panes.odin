@@ -53,7 +53,7 @@ device_request_list :: proc(ui: ^Ui_State, draw: bool) -> bool {
 			profile := asking_other ? ui.devices.profiles[account] : current
 			if profile == nil || (asking_other && !profile.signed_in) || profile.revoked {continue}
 			for &prompt in device_prompts(profile) {
-				if !device_prompt_attention(&prompt) || string(prompt.prompt_id) == "" {continue}
+				if !device_prompt_attention(&prompt) {continue}
 				if draw {
 					if !heading {
 						device_heading(asking_other ? tr("Other profiles") : tr("Link requests"))
@@ -153,6 +153,7 @@ devices_pane :: proc(ui: ^Ui_State) {
 	profile := device_current(ui)
 	device_warnings(profile)
 	device_request_list(ui, true)
+	device_peer_keys(ui, profile, .Draw)
 	if nendo.box(nendo.id("DevicesRoster"))(device_section()) {
 		device_heading(tr("Your devices"))
 		if nendo.box(nendo.id("DeviceRosterList"))(device_list()) {
@@ -296,7 +297,11 @@ handle_devices :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
 		return true
 	}
 	if device_roster_rows(ui, profile, .Input) || device_moves(ui, profile, .Input) {return true}
-	return device_request_list(ui, false) || device_sign_ins(ui, profile, .Input)
+	return(
+		device_peer_keys(ui, profile, .Input) ||
+		device_request_list(ui, false) ||
+		device_sign_ins(ui, profile, .Input) \
+	)
 }
 
 @(private = "file")
@@ -320,6 +325,8 @@ device_end_text :: proc(reason: marmot.Device_Link_End_Reason) -> string {
 		return tr("The other device declined the request.")
 	case .LINK_FAILED:
 		return tr("White Noise couldn't finish linking the device.")
+	case .UPDATE_OTHER_DEVICE:
+		return tr("Update White Noise on the other device and try again.")
 	}
 	return tr("Linking ended.")
 }
@@ -351,6 +358,10 @@ device_prompt_text :: proc(state: ^marmot.Device_Link_Prompt_State) -> string {
 		return tr("Another device approved this request.")
 	case .ENDED:
 		return device_end_text(state.body.ended.reason)
+	case .UPDATE_NEW_DEVICE:
+		return tr("Update White Noise on the new device and try again.")
+	case .UPDATE_THIS_DEVICE:
+		return tr("Update White Noise on this device and try again.")
 	}
 	return tr("Unknown link request state.")
 }
@@ -454,6 +465,8 @@ device_busy_text :: proc(action: Device_Action) -> string {
 		return tr("Starting fresh on this device…")
 	case .Dismiss_Warning:
 		return tr("Dismissing the warning on this device…")
+	case .Confirm_Peer_Key:
+		return tr("Updating the contact key…")
 	}
 	return ""
 }
@@ -469,6 +482,8 @@ device_modal_title :: proc(panel: Device_Panel) -> string {
 		return tr("Link to another device")
 	case .Approve, .Other_Profile:
 		return tr("Link a new device?")
+	case .Peer_Key:
+		return tr("Review contact key")
 	case .Detail:
 		return tr("Device details")
 	case .Unlinked:
@@ -530,23 +545,6 @@ device_edit_own_name :: proc(profile: ^Device_Profile) -> bool {
 @(private = "file")
 device_can_start :: proc(profile: ^Device_Profile) -> bool {
 	return device_roster_ready(profile) && .Link in profile.known && .Link not_in profile.stale
-}
-
-@(private = "file")
-device_can_decline :: proc(prompt: ^marmot.Device_Link_Prompt) -> bool {
-	if prompt == nil {return false}
-	switch prompt.state.tag {
-	case .PREPARING,
-	     .COMPARING,
-	     .COMPETING_REQUESTS,
-	     .RATE_LIMITED,
-	     .CANNOT_LINK,
-	     .TOO_MANY_DEVICES:
-		return true
-	case .LINKING, .LINKED, .ADDED_ELSEWHERE, .ENDED:
-		return false
-	}
-	return false
 }
 
 @(private = "file")
@@ -870,6 +868,99 @@ device_choice :: proc(id, toggle_id, label: string, on: bool, hint: string = "")
 Device_Pass :: enum {
 	Draw,
 	Input,
+}
+
+@(private = "file")
+device_peer_keys :: proc(ui: ^Ui_State, profile: ^Device_Profile, pass: Device_Pass) -> bool {
+	if profile == nil {return false}
+	keys := profile.view.peer_keys
+	if pass == .Input {
+		if .Peer_Keys in profile.stale && clicked("DevicesRetryPeerKeys") {
+			profile.dirty += {.Peer_Keys}
+			return true
+		}
+		if !device_peer_key_ready(profile) || keys == nil {return false}
+		for &alert, i in keys.items[:keys.len] {
+			id := fmt.tprintf("DeviceReviewPeerKey%d", i)
+			if clicked(id) {
+				devices_show(ui, .Peer_Key)
+				ui.devices.peer_key = device_peer_key_clone(device_peer_key(&alert))
+				return true
+			}
+		}
+		return false
+	}
+	if !nendo.box(nendo.id("DevicePeerKeys"))(device_section()) {return false}
+	device_heading(tr("Contact keys"))
+	if device_read_pending(profile, .Peer_Keys) {
+		device_copy(tr("Checking contact key alerts…"))
+	} else if .Peer_Keys in profile.stale {
+		device_copy(tr("Couldn't refresh contact key alerts."), DANGER)
+		settings_button("DevicesRetryPeerKeys", tr("Retry"))
+	} else if keys == nil || keys.len == 0 {
+		device_copy(tr("No contact key alerts."))
+	} else {
+		device_copy(tr("Review a contact's key before accepting a blocked invitation."))
+		for alert, i in keys.items[:keys.len] {
+			settings_button(
+				fmt.tprintf("DeviceReviewPeerKey%d", i),
+				fmt.tprintf(tr("Review key for %s"), short_hex(string(alert.account_id_hex))),
+			)
+		}
+	}
+	return false
+}
+
+@(private = "file")
+device_peer_key_fingerprint :: proc(value: string) {
+	if len(value) == 64 {
+		device_copy(
+			fmt.tprintf("%s %s %s %s", value[:16], value[16:32], value[32:48], value[48:]),
+			TEXT,
+		)
+	} else {
+		device_copy(value, TEXT)
+	}
+}
+
+@(private = "file")
+device_modal_peer_key :: proc(ui: ^Ui_State, profile: ^Device_Profile) {
+	if device_read_pending(profile, .Peer_Keys) {
+		device_copy(tr("Checking contact key alerts…"))
+		busy_bar("DevicePeerKeyBusy")
+	} else if device_peer_key_ready(profile) &&
+	   device_find_peer_key(profile.view.peer_keys, ui.devices.peer_key) != nil {
+		key := ui.devices.peer_key
+		device_heading(tr("Contact public key"))
+		device_peer_key_fingerprint(key.peer)
+		device_heading(tr("Saved fingerprint"))
+		device_peer_key_fingerprint(key.pinned != "" ? key.pinned : tr("None"))
+		device_heading(tr("Observed fingerprint"))
+		device_peer_key_fingerprint(key.observed != "" ? key.observed : tr("No key presented"))
+		if key.observed == "" {
+			device_copy(
+				tr(
+					"This contact didn't present a key. Removing the saved key allows a later key to be trusted on first use. Only do this if you have confirmed the change with the contact.",
+				),
+				DANGER,
+			)
+			settings_button("DeviceConfirmPeerKey", tr("Remove saved key"), DANGER)
+		} else {
+			device_copy(
+				tr(
+					"Compare the observed fingerprint with the contact through a separate trusted channel before replacing the saved key.",
+				),
+				DANGER,
+			)
+			settings_button("DeviceConfirmPeerKey", tr("Trust observed key"), DANGER)
+		}
+	} else {
+		device_copy(
+			tr("This alert is no longer current. Close and review the contact keys again."),
+			DANGER,
+		)
+	}
+	settings_button("DeviceClose", tr("Close"))
 }
 
 @(private = "file")
@@ -1702,6 +1793,8 @@ devices_modal :: proc(ui: ^Ui_State) {
 				#partial switch panel {
 				case .Chat_Review:
 					device_chat_review_draw(ui, profile)
+				case .Peer_Key:
+					device_modal_peer_key(ui, profile)
 				case .Add:
 					device_copy(
 						tr(
@@ -1796,6 +1889,15 @@ handle_device_modal :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	case .Chat_Review:
 		if close || escape {devices_put_away(ui); return}
 		device_chat_review_input(ui, client, profile)
+	case .Peer_Key:
+		if close || escape {devices_close(ui); return}
+		command := Device_Command {
+			kind     = .Confirm_Peer_Key,
+			peer_key = ui.devices.peer_key,
+		}
+		if clicked("DeviceConfirmPeerKey") &&
+		   profile != nil &&
+		   device_command_current(profile, command) {device_queue(ui, command)}
 	case .Add:
 		if !device_checking_link(profile) && clicked("DeviceCheckRequest") {
 			profile.dirty += {.Link}

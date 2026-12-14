@@ -259,9 +259,7 @@ nip46_label :: proc(state: string) -> string {
 nip46_auth_url :: proc(ui: ^Ui_State, url: string) {
 	if !strings.has_prefix(url, "https://") && !strings.has_prefix(url, "http://") {return}
 	// Approval is always explicit, never launched by receiving an event.
-	delete(
-		ui.link_url,
-	); ui.link_url = strings.clone(url); ui.link_trust = false; ui.link_open = true
+	ask_link(ui, url)
 }
 
 // detail is MDK's NIP-46 error text, from state JSON or last_error.

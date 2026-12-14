@@ -20,7 +20,10 @@ media_outcome_slots :: proc(t: ^testing.T) {
 	defer message_free(msg)
 	outcomes: [8]marmot.Media_Attachment_Outcome
 	for &outcome, i in outcomes {
-		outcome.body.accepted = {u32(i), {file_name = "file.bin"}}
+		outcome.body.accepted = {
+			u32(i),
+			{file_name = "sender/file.bin", display_name = "file.bin"},
+		}
 		if i == 2 || i == 5 {
 			outcome = {
 				tag = .REJECTED,
@@ -86,6 +89,7 @@ media_outcome_slots :: proc(t: ^testing.T) {
 	}
 	outcomes[4].body.accepted.reference = {
 		file_name        = "reply.png",
+		display_name     = "reply.png",
 		media_type       = "image/png",
 		plaintext_sha256 = "reply-test-image",
 	}
@@ -194,8 +198,22 @@ media_slots_mixed :: proc(t: ^testing.T) {
 	ui: Ui_State
 	append(&ui.chats, Chat_Row_Ui{group_id = "group"})
 	defer {for msg in ui.messages {message_free(msg)}; delete(ui.messages); delete(ui.chats)}
-	append(&ui.messages, Msg_Ui{id = strings.clone("mixed"), group = strings.clone("group"), sender = strings.clone("Alice")})
-	append(&ui.messages, Msg_Ui{id = strings.clone("other"), group = strings.clone("group"), sender = strings.clone("Bob")})
+	append(
+		&ui.messages,
+		Msg_Ui {
+			id = strings.clone("mixed"),
+			group = strings.clone("group"),
+			sender = strings.clone("Alice"),
+		},
+	)
+	append(
+		&ui.messages,
+		Msg_Ui {
+			id = strings.clone("other"),
+			group = strings.clone("group"),
+			sender = strings.clone("Bob"),
+		},
+	)
 	msg, other := &ui.messages[0], &ui.messages[1]
 	msg.reply_text = strings.clone("Original message")
 	msg.sticker.sha = strings.clone("stk")
@@ -206,6 +224,7 @@ media_slots_mixed :: proc(t: ^testing.T) {
 					u32(index),
 					{
 						file_name = strings.clone_to_cstring(name, context.temp_allocator),
+						display_name = strings.clone_to_cstring(name, context.temp_allocator),
 						plaintext_sha256 = strings.clone_to_cstring(key, context.temp_allocator),
 						media_type = strings.clone_to_cstring(mime, context.temp_allocator),
 					},

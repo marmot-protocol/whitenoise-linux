@@ -37,6 +37,11 @@ Wrap_Line :: struct {
 Wrap_Label :: struct {
 	start, end: int,
 	inset:      int,
+	row:        enum int {
+		None,
+		Card,
+		Geo,
+	},
 }
 
 @(private)
@@ -47,12 +52,26 @@ wrap_labels :: proc(text: string, links: []Inline_Link, mode: Wrap_Mode) -> []Wr
 	for link in links {
 		start, end := max(0, link.start), min(len(text), link.end)
 		if start >= end {continue}
-		if (mode == .Cards || mode == .Links) && text[start:end] == link.url {
-			// A URL that is its own label can still draw as a preview or GitHub chip.
-			if _, gh := gh_ref(link.url);
-			   gh || link_card(link.url, link_place(text, start, end)) {continue}
+		whole := start == link.start && end == link.end
+		label := Wrap_Label {
+			start = start,
+			end   = end,
+			inset = link.url == "" ? 0 : LINK_INSET,
 		}
-		labels[count] = {start, end, link.url == "" ? 0 : LINK_INSET}
+		if whole &&
+		   (mode == .Cards || mode == .Links) &&
+		   link_preview_allowed(link.url, link.policy) {
+			if mode == .Cards {
+				ref := link_nostr_preview(link.url, link.policy)
+				if ref.kind == .Event || ref.kind == .Address {label.row = .Card}
+			}
+			if link_card(link.url, link.place) {
+				_, geo := geo_ref(link.url)
+				label.row = geo ? .Geo : .Card
+			}
+			if _, gh := gh_ref(link.url); gh || label.row != .None {label.inset = 0}
+		}
+		labels[count] = label
 		count += 1
 	}
 	return labels[:count]
@@ -171,10 +190,21 @@ plan_wrap_lines :: proc(
 			if mode == .Cards || mode == .Links {
 				scan_labels := labels
 				for scan := at; scan < end; scan += 1 {
+					label, _ := wrap_label_at(&scan_labels, scan)
+					if scan < label.end && scan >= label.start {
+						if scan == label.start && label.end <= end && label.row != .None {
+							card_at, card_end = scan, label.end
+							if label.row == .Geo &&
+							   strings.trim_space(text[at:scan]) == GEO_CAPTION {
+								card_at = at
+							}
+							break
+						}
+						scan = label.end - 1
+						continue
+					}
 					b := text[scan]
 					if b != 'h' && b != 'n' && b != 'N' && b != '@' {continue}
-					label, _ := wrap_label_at(&scan_labels, scan)
-					if scan < label.end && scan >= label.start {scan = label.end - 1; continue}
 					if text_literal(fonts, scan) {continue}
 					limit := scan < label.start ? min(end, label.start) : end
 					if mode == .Cards {

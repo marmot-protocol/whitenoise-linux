@@ -36,6 +36,8 @@ devices_event_dispatch :: proc(t: ^testing.T) {
 	testing.expect(t, queue_live_event(&live, &event))
 	event.tag = .Device_Unlinked
 	testing.expect(t, queue_live_event(&live, &event))
+	event.tag = .Peer_Pq_Key_Alerts_Changed
+	testing.expect(t, queue_live_event(&live, &event))
 
 	if !testing.expect_value(t, len(live.dirty_groups), 1) {return}
 	testing.expect_value(t, live.dirty_groups[0].group, "")
@@ -44,7 +46,7 @@ devices_event_dispatch :: proc(t: ^testing.T) {
 	testing.expect_value(
 		t,
 		live.dirty_devices["account-a"],
-		Device_Parts{.Link, .Roster, .Started_Fresh, .Unlinked},
+		Device_Parts{.Link, .Roster, .Started_Fresh, .Unlinked, .Peer_Keys},
 	)
 
 	event.tag = .Group_Event
@@ -415,6 +417,31 @@ devices_pairing_projection :: proc(t: ^testing.T) {
 	profile.view.link = &link
 	defer profile.view.link = nil
 	settings_open(&ui, nil, .Devices)
+	notices := [?]struct {
+		tag:  type_of(prompt.state.tag),
+		text: string,
+	} {
+		{.UPDATE_NEW_DEVICE, "Update White Noise on the new device and try again."},
+		{.UPDATE_THIS_DEVICE, "Update White Noise on this device and try again."},
+	}
+	for notice in notices {
+		prompt.state.tag = notice.tag
+		text := device_test_frame(&ui)
+		testing.expect(t, nendo.element(nendo.id("DeviceRequest", 0)).found)
+		testing.expect(t, strings.contains(text, notice.text))
+		devices_present(&ui, true)
+		testing.expect_value(t, ui.devices.panel, Device_Panel.Approve)
+		for _ in 0 ..< 2 {text = device_test_frame(&ui)}
+		testing.expect(t, strings.contains(text, notice.text))
+		testing.expect(t, !nendo.element(nendo.id("DeviceLink")).found)
+		testing.expect(t, !nendo.element(nendo.id("DeviceDecline")).found)
+		testing.expect(
+			t,
+			!device_command_current(profile, {kind = .Decline, prompt = "opaque-request"}),
+		)
+		devices_close(&ui)
+	}
+	prompt.state.tag = .COMPARING
 	device_test_frame(&ui)
 	request := nendo.element(nendo.id("DeviceRequest", 0))
 	roster := nendo.element(nendo.id("DevicesRoster"))
@@ -464,9 +491,6 @@ devices_pairing_projection :: proc(t: ^testing.T) {
 	link.prompts_len = 0
 	text = device_test_frame(&ui)
 	testing.expect(t, strings.contains(text, "This request is no longer active."))
-	devices_show(&ui, .Other_Profile, "account-b", "request-b")
-	text = device_test_frame(&ui)
-	testing.expect(t, !strings.contains(text, "They match, link device"))
 
 	profile.dirty = {}
 	devices_show(&ui, .Add)
@@ -510,6 +534,132 @@ devices_pairing_projection :: proc(t: ^testing.T) {
 	text = device_test_frame(&ui)
 	testing.expect_value(t, ui.devices.panel, Device_Panel.Approve)
 	testing.expect(t, !strings.contains(text, "Waiting for a link request"))
+	devices_close(&ui)
+
+	append(&ui.accounts, Account_Row_Ui{id_hex = "account-b", name = "Profile B", local = true})
+	other := device_profile(&ui.devices, "account-b")
+	other.signed_in, other.known = true, {.Link, .Roster}
+	other_prompt := marmot.Device_Link_Prompt {
+		prompt_id = "request-b",
+		state = {tag = .UPDATE_THIS_DEVICE},
+	}
+	other_link := marmot.Device_Link_Snapshot {
+		prompts     = &other_prompt,
+		prompts_len = 1,
+	}
+	other.view.link = &other_link
+	defer other.view.link = nil
+	link.prompts_len = 0
+	text = device_test_frame(&ui)
+	testing.expect(t, nendo.element(nendo.id("DeviceRequest", 0)).found)
+	testing.expect(t, strings.contains(text, "Other profiles"))
+	devices_present(&ui, true)
+	testing.expect_value(t, ui.devices.panel, Device_Panel.Other_Profile)
+	testing.expect_value(t, ui.devices.panel_account, "account-b")
+	ui.account_ref = other.account
+	devices_review(&ui, nil)
+	devices_select(&ui)
+	refresh := Device_Job {
+		active     = true,
+		account    = other.account,
+		generation = ui.devices.generation,
+		reads      = {.Link},
+	}
+	device_finish(&ui, other, &refresh)
+	testing.expect_value(t, ui.devices.panel, Device_Panel.Approve)
+	for _ in 0 ..< 2 {text = device_test_frame(&ui)}
+	testing.expect(t, strings.contains(text, "Update White Noise on this device and try again."))
+	testing.expect(t, !nendo.element(nendo.id("DeviceDecline")).found)
+}
+
+@(test)
+devices_peer_key_invite_recovery :: proc(t: ^testing.T) {
+	if !test_isolated("devices_peer_key_invite_recovery") {return}
+	context.allocator = runtime.default_context().allocator
+	ui: Ui_State
+	memory: []u8
+	old := device_test_ui(&ui, &memory)
+	defer device_test_finish(&ui, memory, old)
+	defer delete(ui.chats)
+	ui.page, ui.selected = .Chats, 0
+	append(
+		&ui.chats,
+		Chat_Row_Ui{group_id = "invite-group", title = "Pending group", pending = true},
+	)
+	invite := Account_Job {
+		kind          = .Accept,
+		account       = ui.account_ref,
+		group         = "invite-group",
+		accept_status = .PEER_PQ_KEY_UNCONFIRMED,
+	}
+	testing.expect(t, account_accept_key_unconfirmed(&ui, &invite))
+	testing.expect_value(t, ui.page, Page.Settings)
+	testing.expect_value(t, ui.settings_section, Settings_Section.Devices)
+	testing.expect_value(t, ui.settings_anchor, "DevicePeerKeys")
+	testing.expect(t, ui.chats[0].pending)
+	testing.expect(t, strings.contains(ui.client_status, "Invitation still pending."))
+
+	profile := device_current(&ui)
+	alert := marmot.Peer_Pq_Key_Alert {
+		account_id_hex           = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		observed_pq_key_hash_hex = "aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbbccccccccccccccccdddddddddddddddd",
+		pinned_pq_key_hash_hex   = "1111111111111111222222222222222233333333333333334444444444444444",
+		source                   = .WELCOME,
+	}
+	list := marmot.Peer_Pq_Key_Alert_List {
+		items = &alert,
+		len   = 1,
+	}
+	profile.view.peer_keys = &list
+	defer profile.view.peer_keys = nil
+	profile.dirty, profile.known = {}, DEVICE_READS
+	for _ in 0 ..< 2 {device_test_frame(&ui)}
+	row := nendo.element(nendo.id("DeviceReviewPeerKey0"))
+	if !testing.expect(t, row.found) {return}
+	r := row.rect
+	nendo.set_pointer({r.x + r.width / 2, r.y + r.height / 2}, .Up)
+	forced_release = true
+	testing.expect(t, handle_devices(&ui, nil))
+	forced_release = false
+
+	text: string
+	for _ in 0 ..< 2 {text = device_test_frame(&ui)}
+	testing.expect(t, strings.contains(text, "0123456789abcdef"))
+	testing.expect(t, strings.contains(text, "aaaaaaaaaaaaaaaa"))
+	testing.expect(t, strings.contains(text, "1111111111111111"))
+	confirm := nendo.element(nendo.id("DeviceConfirmPeerKey"))
+	if !testing.expect(t, confirm.found) {return}
+	r = confirm.rect
+
+	alert.observed_pq_key_hash_hex = "5555555555555555666666666666666677777777777777778888888888888888"
+	nendo.set_pointer({r.x + r.width / 2, r.y + r.height / 2}, .Up)
+	forced_release = true
+	handle_device_modal(&ui, nil)
+	forced_release = false
+	testing.expect_value(t, device_busy(profile), Device_Action.None)
+	text = device_test_frame(&ui)
+	testing.expect(t, strings.contains(text, "This alert is no longer current."))
+	testing.expect(t, !nendo.element(nendo.id("DeviceConfirmPeerKey")).found)
+
+	devices_close(&ui)
+	alert.observed_pq_key_hash_hex = nil
+	device_test_frame(&ui)
+	row = nendo.element(nendo.id("DeviceReviewPeerKey0"))
+	if !testing.expect(t, row.found) {return}
+	r = row.rect
+	nendo.set_pointer({r.x + r.width / 2, r.y + r.height / 2}, .Up)
+	forced_release = true
+	testing.expect(t, handle_devices(&ui, nil))
+	forced_release = false
+	for _ in 0 ..< 2 {text = device_test_frame(&ui)}
+	testing.expect(t, strings.contains(text, "No key presented"))
+	testing.expect(t, strings.contains(text, "Remove saved key"))
+	testing.expect(t, !strings.contains(text, "Trust observed key"))
+	device_test_click(t, &ui, nil, "DeviceConfirmPeerKey")
+	testing.expect_value(t, device_busy(profile), Device_Action.Confirm_Peer_Key)
+	alert.pinned_pq_key_hash_hex = "9999999999999999eeeeeeeeeeeeeeeeffffffffffffffff0000000000000000"
+	testing.expect(t, !device_command_current(profile, profile.queued))
+	testing.expect(t, ui.chats[0].pending)
 }
 
 @(test)

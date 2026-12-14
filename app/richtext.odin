@@ -33,7 +33,9 @@ Inline_Seg :: struct {
 	fonts:   string,
 	tex:     ^rl.Texture2D,
 	hex:     string, // mentioned account, "" = not a mention
-	url:     string, // http(s) link, "" = not a link (linkguard.odin)
+	url:     string, // "" = not a link
+	policy:  Link_Policy,
+	preview: bool,
 	bad_ref: bool,
 	evid:    string, // nevent/note event id hex, "" = not one (nevent.odin)
 	hints:   []string, // the nevent's relay hints
@@ -46,8 +48,21 @@ Inline_Seg :: struct {
 Inline_Link :: struct {
 	start, end: int,
 	url:        string,
+	policy:     Link_Policy,
 	stamp:      ^Md_Timestamp, // borrowed source timestamp for this render
 	place:      Link_Place,
+}
+
+@(private)
+link_preview_allowed :: proc(url: string, policy: Link_Policy) -> bool {
+	return url != "" && !policy.in_app && policy.confirm_site == ""
+}
+
+@(private)
+link_nostr_preview :: proc(url: string, policy: Link_Policy) -> (ref: Nostr_Ref) {
+	if !link_preview_allowed(url, policy) {return}
+	if end, decoded := nostr_at(url, 0); end == len(url) {return decoded}
+	return
 }
 
 @(private)
@@ -98,16 +113,26 @@ inline_segs :: proc(
 					},
 				)
 			}
-			append(
-				&segs,
-				Inline_Seg {
-					text = text[i:end],
-					url = link.url,
-					fonts = text_fonts(fonts, i, end),
-					stamp = link.stamp,
-					place = link.place,
-				},
-			)
+			seg := Inline_Seg {
+				text    = text[i:end],
+				url     = link.url,
+				policy  = link.policy,
+				preview = link.start ==
+					offset +
+						i && link.end == offset + end && link_preview_allowed(link.url, link.policy),
+				fonts   = text_fonts(fonts, i, end),
+				stamp   = link.stamp,
+				place   = link.place,
+			}
+			if seg.preview {
+				ref := link_nostr_preview(seg.url, seg.policy)
+				if ref.kind == .Profile {
+					seg.hex, seg.url, seg.preview = ref.key, "", false
+				} else if ref.kind == .Event || ref.kind == .Address {
+					seg.evid, seg.hints = ref.key, ref.relays
+				}
+			}
+			append(&segs, seg)
 			i, plain_start = end, end
 			continue
 		}
@@ -375,13 +400,16 @@ render_segs :: proc(
 	chips := false,
 ) {
 	for seg, k in segs {
-		card := chips && link_cards_enabled() && seg.text == seg.url
+		card := chips && link_cards_enabled() && seg.preview
 		// Android's "Location: " caption; the location card says it.
 		if chips &&
 		   link_cards_enabled() &&
 		   k + 1 < len(segs) &&
 		   strings.trim_space(seg.text) == GEO_CAPTION {
-			if _, geo := geo_ref(segs[k + 1].url); geo {continue}
+			next := segs[k + 1]
+			if next.preview {
+				if _, geo := geo_ref(next.url); geo {continue}
+			}
 		}
 		if seg.tex != nil {
 			w, ratio := emoji_tile_w(seg.tex, tile_px)
@@ -436,6 +464,7 @@ render_segs :: proc(
 			) {
 				if hovered() {
 					link_hover = seg.url
+					link_hover_policy = {seg.url, seg.policy}
 					if seg.stamp != nil {timestamp_tooltip(seg.stamp)} else {tooltip(seg.url)}
 				}
 				if !search_text(seg.text, seg.fonts, font_size, ACCENT) {
@@ -700,7 +729,7 @@ body_line :: proc(
 		// unselected; the copy still carries the token.
 		for seg in inline_segs(text, fonts, links, offset) {
 			if link_cards_enabled() &&
-			   (len(seg.evid) > 0 || (seg.text == seg.url && link_card(seg.url, seg.place))) {
+			   (len(seg.evid) > 0 || (seg.preview && link_card(seg.url, seg.place))) {
 				sel = {-1, -1}
 				break
 			}
@@ -944,28 +973,22 @@ md_image_tail :: proc(blocks: []Md_Block_Ui) -> (first: int, cells: []Att_Slot) 
 		if block.kind != .Para && block.kind != .Image ||
 		   block.quote_depth > 0 ||
 		   block.indent > 0 {break}
-		valid := true
-		for link in block.links {
-			if block.text[link.start:link.end] != link.url {valid = false; break}
+		if block.kind == .Image {
+			append(&out, Att_Slot{kind = .Image, key = block.text})
+			first = i
+			continue
 		}
-		if !valid {break}
+		images := nev_image_links(block.text, block.fonts, block.links[:])
+		if len(images) == 0 {break}
 		keep := len(out)
-		text := strings.trim_right_space(block.text)
-		for len(text) > 0 {
-			start :=
-				max(
-					strings.last_index_byte(text, ' '),
-					strings.last_index_byte(text, '\n'),
-					strings.last_index_byte(text, '\r'),
-					strings.last_index_byte(text, '\t'),
-				) +
-				1
-			url := text[start:]
-			if !nev_image_url(url) || text_literal(block.fonts, start) {valid = false; break}
-			append(&out, Att_Slot{kind = .Image, key = url})
-			text = strings.trim_right_space(text[:start])
+		end := len(block.text)
+		for j := len(images) - 1; j >= 0; j -= 1 {
+			image := images[j]
+			if strings.trim_space(block.text[image.end:end]) != "" {break}
+			append(&out, Att_Slot{kind = .Image, key = image.url})
+			end = image.start
 		}
-		if !valid || len(out) == keep {
+		if len(out) - keep != len(images) || strings.trim_space(block.text[:end]) != "" {
 			resize(&out, keep)
 			break
 		}
@@ -1329,7 +1352,7 @@ md_blocks :: proc(
 }
 
 // Resolve destinations before wrapping so each fragment keeps the full URL.
-@(private = "file")
+@(private)
 body_link_runs :: proc(
 	text, fonts: string,
 	links: []Inline_Link,
@@ -1863,7 +1886,8 @@ rune_fit :: proc(
 			linked := label.start <= i && i < label.end
 			literal := linked || mode == .Plain || text_literal(fonts, i)
 			next, atom_width := 0, f32(0)
-			if !literal && (b == 'h' || b == 'n' || b == 'N' || b == 'm' || b == 'M' || b == '@' || b == ':') {
+			if !literal &&
+			   (b == 'h' || b == 'n' || b == 'N' || b == 'm' || b == 'M' || b == '@' || b == ':') {
 				limit := i < label.start ? min(end, label.start) : end
 				if mode == .Compose {
 					if b != ':' && b != 'h' {next, atom_width = compose_atom(text[:end], i)}

@@ -272,7 +272,7 @@ search_hit :: proc(
 		// An attachment without a caption reads as its file name.
 		for &outcome in record.media[:record.media_len] {
 			if text != "" || outcome.tag != .ACCEPTED {continue}
-			text = string(outcome.body.accepted.reference.file_name)
+			text = string(outcome.body.accepted.reference.display_name)
 			if text == "" {text = tr("Attachment")}
 		}
 		at := 0
@@ -412,7 +412,7 @@ search_global_page :: proc(job: ^Search_Job, account: cstring) {
 			if len(groups) > 0 {group_query = notes_timeline_query(query, groups[i], &scratch)}
 			if marmot.timeline_messages(job.client, account, &group_query, &page) != .OK {
 				job.err = marmot.last_error()
-				for loaded in pages[:i+1] {if loaded != nil {marmot.timeline_page_free(loaded)}}
+				for loaded in pages[:i + 1] {if loaded != nil {marmot.timeline_page_free(loaded)}}
 				return
 			}
 		}
@@ -516,7 +516,15 @@ search_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 								for &row in job.chats.rows[:job.chats.rows_len] {
 									group := string(row.row.group_id_hex)
 									if notes_destination(ui, group) != group {continue}
-									append(&fresh, row_to_ui(client, &row, ui.account_ref, members = job.members))
+									append(
+										&fresh,
+										row_to_ui(
+											client,
+											&row,
+											ui.account_ref,
+											members = job.members,
+										),
+									)
 								}
 								chats_replace(&ui.gs_chats, fresh)
 								for _, ids in job.members {
@@ -537,7 +545,8 @@ search_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 						for &hit in job.hits {
 							// Mentions by someone you blocked never reach the bell.
 							if kind == .Mentions &&
-							   (message_hidden(ui.hidden, hit.group, hit.msg_id) || ui.blocked[hit.sender]) {continue}
+							   (message_hidden(ui.hidden, hit.group, hit.msg_id) ||
+									   ui.blocked[hit.sender]) {continue}
 							group := notes_destination(ui, hit.group)
 							i, ok := indices[group]
 							if kind == .Global || ok {
@@ -584,7 +593,8 @@ search_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 						// A chat's hits run newest first; the first one left after
 						// phrasing is its match.
 						for hit in job.hits {
-							if i, ok := indices[notes_destination(ui, hit.group)]; ok && !ui.filter_hits[i] {
+							if i, ok := indices[notes_destination(ui, hit.group)];
+							   ok && !ui.filter_hits[i] {
 								ui.filter_hits[i] = true
 								ui.filter_previews[i] = strings.clone(hit.snippet)
 							}

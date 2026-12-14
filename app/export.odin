@@ -353,11 +353,17 @@ inline_image :: proc(
 		   record.group_id_hex,
 		   att.reference,
 		   &result,
-	   ) != .OK {
+	   ) !=
+		   .OK {
 		fmt.sbprintf(b, "<div class=\"att\">%s (image unavailable)</div>\n", html_esc(att.name))
 		return
 	}
 	defer marmot.media_download_result_free(result)
+	mime := verified_image_mime(result.verification.kind)
+	if mime == "" {
+		fmt.sbprintf(b, "<div class=\"att\">%s (image unavailable)</div>\n", html_esc(att.name))
+		return
+	}
 
 	encoded := base64.encode(
 		result.plaintext[:result.plaintext_len],
@@ -368,7 +374,7 @@ inline_image :: proc(
 		b,
 		"<img alt=\"%s\" src=\"data:%s;base64,%s\">\n",
 		html_esc(att.name),
-		media_type_for(att.name),
+		mime,
 		encoded,
 	)
 }
