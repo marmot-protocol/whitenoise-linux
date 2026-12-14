@@ -143,64 +143,42 @@ git fetch origin develop
 git switch --track origin/develop
 ```
 
-GitHub checks the proposal head with the target tree's signing policy.
-ngit loads its policy from mirrored `master` and compares the exact proposal
-head against the repository ref for the PR's signed target. Set `develop`
-explicitly for daily work. Omit the target for a release PR to the default
-`master` branch. If ngit CI cannot resolve the target or check out the exact
-proposal head, it runs the full build.
+GitHub checks the proposal head with the target tree's signing policy. ngit
+loads its policy from mirrored `master` and compares the exact proposal head
+against the signed target branch. Set `develop` explicitly for daily work.
+Omit the target for a release PR to `master`.
 
-To use the static lane, sign every commit the proposal introduces with an
-OpenPGP key trusted by that policy. Each introduced commit needs
-exactly one nonempty `Local-Checks:` trailer listing the checks you ran and
-one nonempty `Local-Review:` trailer naming the review you received. CI
-checks the trailers, not whether the checks or review happened. Missing,
-empty, or duplicate trailers fail the gate on an otherwise eligible proposal.
-Pre-commit and maintainer review still apply.
+To qualify for the static lane, sign every introduced commit with an OpenPGP
+key trusted by `packaging/ci/team-signers.asc`. Each commit needs exactly one
+nonempty `Local-Checks:` trailer for the checks you ran and one nonempty
+`Local-Review:` trailer naming the review you received. Pre-commit and
+maintainer review still apply.
 
-Unsigned commits, untrusted signatures, missing policy, and incomplete
-history take the full build path. Changes to `.github/workflows/`, `.ngit/`,
-`.githooks/`, `scripts/pr-gate.sh`, or `packaging/ci/` also take that path,
-even if a later commit reverts them. The
-[GitHub build matrix](building.md#where-ci-builds-run)
-runs the native C and Odin suite, the Linux and Windows package boots,
-and the OpenBSD filesystem, helper, and startup tests.
+If ngit cannot resolve the signed target or exact proposal head, it runs the
+full build. Unsigned commits, untrusted signatures, missing policy, and
+incomplete history also take the full build path. Changes to
+`.github/workflows/`, `.ngit/`, `.githooks/`, `scripts/pr-gate.sh`, or
+`packaging/ci/` take that path even if a later commit reverts them. See the
+[build and release guide](building.md#where-ci-builds-run) for CI matrices,
+nightly staging builds, and releases.
 
-GitHub `CI` reads the mirrored `develop` branch for
-[nightly staging builds](building.md#download-nightly-staging-builds).
-Production CI runs on `master` after a release PR bumps `APP_VERSION`.
-See [the release guide](building.md#publish-a-production-release) for build
-approval, testing, and publication.
+## Observability tokens
 
-<details>
-<summary><b>Test signing keys and build cache keys</b></summary>
+Production GitHub release jobs embed write-only `WN_METRICS_WRITE_TOKEN` and
+`WN_AUDIT_WRITE_TOKEN` via a mode-0600 `build/observability-tokens.toml`, which CI
+removes before artifact or cache uploads. Local and staging builds carry no
+write tokens. Tokens remain extractable from published binaries, and uploads
+still require the corresponding consent setting. See [timing diagnostics](timings.md)
+for `observability.toml` overrides.
 
-- **Signing keys.** The native runner signs temporary Git fixtures with a dedicated CI test key. The MDK patch-staging test generates its own temporary SSH signing key.
-- **Bragi.** Bragi's math-helper object is cached per target, including its sources, font, toolchain, and build flags. Unrelated application edits do not rebuild it in a warm build tree.
-- **SDK tracking.** Native SDL, Odin overlay, and Odin object keys track SDK headers and versions separately from shared-library contents. OpenBSD's boot-time library reordering invalidates linked executables, not these compiled outputs.
+## Sidecar themes
 
-</details>
+Sidecar palettes, title faces, and background artwork are pinned to
+`3aaebf9dc7beb9924c6e1f9bc060cecbc1be6f8f`. Run
+`bun scripts/render-sidecar-themes.ts` with Chromium installed to regenerate the
+embedded 1280x800 backgrounds. Backgrounds crop rather than stretch, and
+`font-title` selects a display face separately from body `font`.
 
-| `assets/` | Logo, fonts, and the SVG starter-avatar set |
-
-## Design choices to know before you dig in
-
-- **Optimistic rendering.** Sending, reacting, and unreacting apply locally and repaint immediately, then reconcile against Marmot's response. The UI never blocks on the network round-trip.
-- **Two upload paths.** Chat attachments go through Marmot's encrypted MIP-04 path, readable only by group members. Profile pictures take the deliberately public Blossom path.
-- **Data-driven themes.** Every color, metric, and capability flag comes from a `themes/*.toml` pack. The parser and editor share one token-to-field table in `app/theme.odin`; `app/state.odin` owns the live colors. A new component reads the globals; it never branches on which theme is active. Fullscreen media uses `media-backdrop` and `media-chip-bg` for its backdrop and floating header.
-- **Antialiasing stays at the edge.** `app/sdlrl/` blends rounded fills and border arcs over a narrow band measured in output pixels. Straight edges and text keep their own drawing paths.
-- **Mesh rendering.** Each worker in `app/stl.odin` takes a checked slice of its vertices or triangles before entering the loop. Fixed-size coordinates avoid calling into Odin's runtime for every scalar index when LLVM compiles the app as separate modules.
-- **Standard math.** Motion, decoration and sound synthesis call `core:math` directly, evaluating `f64` phases before narrowing to `f32`. Checkmark strokes use `math.sqrt` with a minimum normalization length of 0.001.
-
-## Sidecar themes are pinned to one commit
-
-Sidecar palettes, title faces, and background artwork are pinned to `3aaebf9dc7beb9924c6e1f9bc060cecbc1be6f8f`. Run `bun scripts/render-sidecar-themes.ts` with Chromium installed to regenerate the embedded 1280×800 background images from the source CSS and SVGs.
-
-- **Backgrounds crop, never stretch.** They keep their aspect ratio and fill the window, centered with excess cropped at the edges.
-- **Some browser effects are dropped.** Browser animations and component-surface gradients are not reproduced, and the native text engine does not provide browser OpenType shaping.
-- **Two font slots.** `font-title` selects a bundled display face separately from the body `font`.
-- **Licences ship with the fonts.** Font licences, source hashes, and conversion details are in `assets/fonts/sidecar/` and installed with the fonts.
-
-For the deeper details, see [`AGENTS.md`](../AGENTS.md).
+For core invariants and architecture conventions, see [`AGENTS.md`](../AGENTS.md).
 
 <sub>[Back to the README](../README.md#further-reading)</sub>
