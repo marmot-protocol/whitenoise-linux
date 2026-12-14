@@ -36,6 +36,11 @@ gif_ios_message :: proc(t: ^testing.T) {
 		body = strings.clone(url + " via GIPHY"),
 	}
 	defer message_free(msg)
+	gif_ui: Ui_State
+	gif_ui.prefs.auto_load_gifs = true
+	saved_gif_ui := g_ui
+	g_ui = &gif_ui
+	defer g_ui = saved_gif_ui
 	view := Video_View {
 		w       = 320,
 		h       = 240,

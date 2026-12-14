@@ -1835,19 +1835,18 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 				}
 			}
 
-			// Bodies draw a card in place of every GitHub link they hold.
-			gh_cards_on = true
+			// GIPHY shares must not fall back to fetching a generic link preview.
+			gif_url := giphy_message_url(msg.body)
+			gh_cards_on = gif_url == ""
 			geo_owner = msg.id
 			rendition := g_ui != nil ? translation_lookup(g_ui, msg) : nil
 			translated := rendition != nil && rendition.phase == .Ready && rendition.show
 			if translated {
 				body_text(index * 4096, rendition.text, 14, message_ink, true)
 			}
-			giphy := !translated && !msg.deleted && giphy_message(index, msg.body)
-			// GIPHY already owns the download, including its loading fallback.
-			if giphy_message_url(msg.body) != "" {
-				gh_cards_on = false
-			}
+			giphy :=
+				!translated && !msg.deleted && gif_url != "" &&
+				giphy_message(index, giphy_load_id(msg.id, msg.group, gif_url), gif_url)
 			replaced := giphy || translated
 			if !replaced && !msg.deleted && len(msg.secrets) == 0 {
 				if hex := bare_mention_hex(msg.body); link_cards_enabled() && len(hex) > 0 {
