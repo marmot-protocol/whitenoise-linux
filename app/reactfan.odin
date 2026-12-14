@@ -95,7 +95,14 @@ handle_react_fan :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 
 	if rl.IsMouseButtonReleased(.LEFT) {
 		if fan_open() && fan.hover >= 0 && fan.hover < len(ui.prefs.quick_reactions) {
-			message_op(ui, client, .React, fan.msg_id, ui.prefs.quick_reactions[fan.hover], fan.group)
+			message_op(
+				ui,
+				client,
+				.React,
+				fan.msg_id,
+				ui.prefs.quick_reactions[fan.hover],
+				fan.group,
+			)
 			drag_moved = true // this release was a gesture, not a click
 		}
 		fan_cancel()
