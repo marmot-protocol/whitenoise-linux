@@ -309,6 +309,16 @@ handle_login :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		)
 		return
 	}
+	if submitted &&
+	   len(ui.login_input) > 0 &&
+	   (ui.login_method == .Pair || ui.login_method == .Bunker) {
+		input := string(ui.login_input[:])
+		if warning := signer_relay_warning(client, ui.login_method, input); warning != "" {
+			delete(ui.login_error)
+			ui.login_error = strings.clone(warning)
+			return
+		}
+	}
 
 	// Reject anything but a well-formed nsec before the runtime sees it:
 	// it reads other input as a public identity, and either way answers
