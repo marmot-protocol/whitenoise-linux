@@ -170,7 +170,7 @@ quick_reaction_from_history :: proc(t: ^testing.T) {
 		rl.TakeScreenshot(strings.clone_to_cstring(path, context.temp_allocator))
 		rl.EndDrawing()
 	}
-	send_composer(&ui, nil, false)
+	send_composer(&ui, nil)
 	if !testing.expect_value(t, len(ui.react_pending), 1) {return}
 	testing.expect_value(t, ui.react_pending[0].msg_id, old)
 
@@ -179,7 +179,7 @@ quick_reaction_from_history :: proc(t: ^testing.T) {
 	target = quick_react_message(&ui)
 	if !testing.expect(t, target != nil) {return}
 	target.deleted = true
-	send_composer(&ui, nil, false)
+	send_composer(&ui, nil)
 	testing.expect_value(t, len(ui.react_pending), 1)
 	testing.expect_value(t, string(ui.compose[:]), "+:👍:")
 	testing.expect(t, strings.contains(ui.client_status, "Choose a message"))
@@ -191,7 +191,18 @@ quick_reaction_from_history :: proc(t: ^testing.T) {
 	rl.PushKey(.ENTER, true)
 	handle_ctx_menu(&ui, nil)
 	rl.PushKey(.ENTER, false)
-	send_composer(&ui, nil, false)
+	send_composer(&ui, nil)
 	if !testing.expect_value(t, len(ui.react_pending), 2) {return}
 	testing.expect_value(t, ui.react_pending[1].msg_id, ui.messages[0].id)
+
+	ui.notes_primary = "history"
+	append(&ui.notes_groups, "history", "older-notes")
+	append(&ui.notes_reinitialized, "older-notes")
+	defer {delete(ui.notes_groups); delete(ui.notes_reinitialized)}
+	ui.messages[0].group = strings.clone("older-notes")
+	ed_set(&ui, &ui.compose, "+:👍:")
+	quick_react_pin(&ui, ui.messages[0].id, ui.messages[0].group)
+	send_composer(&ui, nil)
+	testing.expect_value(t, len(ui.react_pending), 2)
+	testing.expect_value(t, string(ui.compose[:]), "+:👍:")
 }

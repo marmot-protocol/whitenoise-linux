@@ -64,7 +64,7 @@ thread_send_uses_native_placement :: proc(t: ^testing.T) {
 		timeline_drain(&ui, nil)
 		testing.expect_value(t, thread_placement_state(&ui), state)
 		testing.expect(t, !thread_can_send(&ui))
-		send_composer(&ui, nil, false)
+		send_composer(&ui, nil)
 		queue_send(&ui, nil, "shortcut send")
 		queue_staged(&ui, nil)
 		perform_composer_action(&ui, .Poll)
