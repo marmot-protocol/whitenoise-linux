@@ -123,3 +123,79 @@ def rel(path: Path) -> str:
     return path.relative_to(ROOT).as_posix()
 
 
+def check_copy_and_i18n(errors: list[str]) -> None:
+    app_dir = ROOT / "app"
+    if app_dir.is_dir():
+        for path in sorted(app_dir.glob("*.odin")):
+            rpath = rel(path)
+            src = strip_odin_comments(path.read_text(encoding="utf-8", errors="replace"))
+
+            for m in TR_RAW_RE.finditer(src):
+                line = src[: m.start()].count("\n") + 1
+                errors.append(
+                    f"{rpath}:{line}: {m.group(1)}() must not use backtick raw strings "
+                    "(scripts/update-translations.sh blanks raw strings before xgettext)."
+                )
+
+            for m in TR_LITERAL_RE.finditer(src):
+                line = src[: m.start()].count("\n") + 1
+                fn, literal = m.group(1), m.group(2)
+
+                if "\u2014" in literal or "\\u2014" in literal:
+                    errors.append(
+                        f"{rpath}:{line}: em dash in {fn}() copy; use a period, comma, or parentheses."
+                    )
+                if "!" in literal:
+                    errors.append(
+                        f"{rpath}:{line}: exclamation point in {fn}() copy ({literal!r}); keep copy plain and calm."
+                    )
+                if WE_VOICE_RE.search(literal):
+                    errors.append(
+                        f"{rpath}:{line}: first-person plural ('we'/'our'/'us') in {fn}() copy ({literal!r})."
+                    )
+                if PLEASE_RE.search(literal) and "Please try again." not in literal:
+                    errors.append(
+                        f"{rpath}:{line}: 'Please' in {fn}() copy outside 'Please try again.' ({literal!r})."
+                    )
+                if (
+                    rpath not in FIRST_PERSON_ALLOWLIST_FILES
+                    and literal not in FIRST_PERSON_ALLOWLIST
+                    and FIRST_PERSON_RE.search(literal)
+                ):
+                    errors.append(
+                        f"{rpath}:{line}: first-person singular in {fn}() copy ({literal!r}); address the user as 'you'."
+                    )
+                if not ASCII_ALPHA_RE.search(literal):
+                    errors.append(
+                        f"{rpath}:{line}: non-alphabetic string passed to {fn}() ({literal!r}); do not translate bare symbols or numbers."
+                    )
+
+    # Docs must not contain em dashes either.
+    doc_candidates: list[Path] = []
+    for name in ("AGENTS.md", "README.md", ".ngit/README.md"):
+        p = ROOT / name
+        if p.is_file():
+            doc_candidates.append(p)
+    for pattern in ("docs/*.md", ".agents/skills/*/SKILL.md"):
+        doc_candidates.extend(sorted(ROOT.glob(pattern)))
+
+    for path in doc_candidates:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for idx, line_text in enumerate(text.splitlines(), 1):
+            if "\u2014" in line_text:
+                errors.append(
+                    f"{rel(path)}:{idx}: em dash in documentation; use a period, comma, or parentheses."
+                )
+
+    # PO catalogs must not use msgctxt or msgid_plural (po_parse ignores them).
+    lang_dir = ROOT / "lang"
+    if lang_dir.is_dir():
+        for po in sorted(lang_dir.glob("*/LC_MESSAGES/wnl-ui.po")):
+            rpath = rel(po)
+            for idx, line_text in enumerate(po.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                if line_text.startswith("msgctxt "):
+                    errors.append(f"{rpath}:{idx}: msgctxt is unsupported by app/i18n.odin:po_parse.")
+                elif line_text.startswith("msgid_plural "):
+                    errors.append(f"{rpath}:{idx}: msgid_plural is unsupported by app/i18n.odin:po_parse.")
+
+
