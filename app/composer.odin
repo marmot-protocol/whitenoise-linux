@@ -151,6 +151,7 @@ Composer_Plan :: struct {
 	config:        ^Composer_Config,
 	pinned, menu:  Composer_Action_Set,
 	size:          f32,
+	tool_width:    f32,
 	gap:           u16,
 	has_text:      bool,
 	send_label:    string,
@@ -178,7 +179,7 @@ composer_plan :: proc(
 		size   = tap_size() ? tap_min() : 28,
 		gap    = tap_size() ? 2 : 4,
 	}
-	p.primary_width = p.size
+	p.primary_width, p.tool_width = p.size, p.size
 	if surface == .Chat {
 		p.has_text = composer_has_text(ui)
 		if !ui.poll_open && ui.editing == "" && (p.has_text || len(ui.staged) > 0) {
@@ -189,19 +190,30 @@ composer_plan :: proc(
 			)
 		}
 	}
-	pitch := p.size + f32(p.gap)
+	composer_fit_tools(ui, &p, width, surface)
+	return p
+}
+
+@(private)
+composer_fit_tools :: proc(
+	ui: ^Ui_State,
+	p: ^Composer_Plan,
+	width: f32,
+	surface: Composer_Surface = .Chat,
+) {
+	pitch := p.tool_width + f32(p.gap)
 	// More and Send always fit; any additional shortcuts spill back into More.
 	p.inline_width = width - p.primary_width - f32(p.gap) - pitch
 	draft_min: f32
 	if surface == .Chat &&
-	   config.layout == .Automatic &&
+	   p.config.layout == .Automatic &&
 	   !ui.poll_open &&
 	   single_pane() &&
 	   short_conversation(ui) &&
 	   p.inline_width >= COMPOSER_TEXT_MIN {
 		draft_min = COMPOSER_TEXT_MIN
 	}
-	p.pinned = {.More}
+	p.pinned, p.menu = {.More}, {}
 	for action in p.config.order[:COMPOSER_SHORTCUT_COUNT] {
 		if action == .More ||
 		   (p.has_text && action in Composer_Action_Set{.GM, .Voice}) ||
@@ -227,11 +239,53 @@ composer_plan :: proc(
 			}
 		}
 	}
-	return p
 }
 
 @(private)
 COMPOSER_TEXT_MIN :: f32(96)
+
+@(private = "file")
+COMPOSE_JUMP_IDS := [2]string{"ComposeStart", "ComposeEnd"}
+
+@(private = "file")
+COMPOSE_JUMP_FS :: 12
+
+@(private)
+Composer_Jumps :: struct {
+	labels: [2]string,
+	sizes:  [2]f32,
+	width:  f32,
+	icons:  bool,
+}
+
+@(private)
+composer_measure_jumps :: proc(plan: ^Composer_Plan, width: f32) -> (jumps: Composer_Jumps) {
+	jumps.labels = {tr("Start"), tr("End")}
+	label_w: [2]f32
+	for label, i in jumps.labels {
+		label_w[i] = rl.MeasureTextLine(FONT_BODY, COMPOSE_JUMP_FS, label, 0).x
+		jumps.sizes[i] = max(plan.size, 16 + label_w[i])
+	}
+	gaps := 4 * f32(plan.gap)
+	if jumps.sizes[0] + jumps.sizes[1] + plan.primary_width + plan.tool_width + gaps > width {
+		// At high zoom, keep a 44px physical touch target without adding a row.
+		plan.tool_width = min(plan.size, tap_size() ? 44 / UI_ZOOM : 24)
+		plan.primary_width = plan.tool_width
+		if plan.send_label != "" {
+			plan.primary_width = max(
+				plan.primary_width,
+				8 + rl.MeasureTextLine(FONT_TITLE, COMPOSER_SEND_FS, plan.send_label, 0).x,
+			)
+		}
+		available := max(1, (width - plan.primary_width - plan.tool_width - gaps) / 2)
+		for label_width, i in label_w {
+			jumps.sizes[i] = min(available, max(plan.tool_width, 4 + label_width))
+			jumps.icons ||= label_width + 4 > available
+		}
+	}
+	jumps.width = jumps.sizes[0] + jumps.sizes[1] + f32(plan.gap)
+	return
+}
 
 @(private)
 composer_action_id :: proc(action: Composer_Action, surface: Composer_Surface) -> nendo.Id {
@@ -249,7 +303,7 @@ composer_tools :: proc(
 ) {
 	for action in plan.config.order[:COMPOSER_SHORTCUT_COUNT] {
 		if action in plan.pinned && plan.config.slots[action] == side {
-			composer_button(ui, action, plan.size, surface)
+			composer_button(ui, action, plan.tool_width, plan.size, surface)
 		}
 	}
 }
@@ -258,7 +312,7 @@ composer_tools :: proc(
 composer_button :: proc(
 	ui: ^Ui_State,
 	action: Composer_Action,
-	size: f32,
+	width, height: f32,
 	surface: Composer_Surface,
 ) {
 	tool := COMPOSER_ACTIONS[action]
@@ -266,8 +320,8 @@ composer_button :: proc(
 	selected := action == .More && surface == .Chat && ui.compose_more
 	if nendo.box(composer_action_id(action, surface))(
 	{
-		width = nendo.fixed(size),
-		height = nendo.fixed(size),
+		width = nendo.fixed(width),
+		height = nendo.fixed(height),
 		align = {x = .Center, y = .Center},
 		color = selected ? SELECTED : (hovered() ? HOVER : {}),
 		radius = rr(6),
@@ -310,7 +364,7 @@ composer_primary :: proc(ui: ^Ui_State, plan: Composer_Plan, surface: Composer_S
 	if !poll &&
 	   plan.config.slots[.Voice] == .Send &&
 	   (preview || (!plan.has_text && len(ui.staged) == 0 && !editing)) {
-		composer_button(ui, .Voice, size, surface)
+		composer_button(ui, .Voice, plan.primary_width, size, surface)
 		return
 	}
 	ready :=
