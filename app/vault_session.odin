@@ -276,6 +276,7 @@ lock_scrub_ui :: proc(ui: ^Ui_State) {
 	delete(ui.gs_hits); ui.gs_hits = {}
 	gs_layout_free(&ui.gs_layout)
 	ui.gs_result = 0
+	ui.gs_sender_explicit = false
 	for chat in ui.gs_chats {chat_free(chat)}
 	delete(ui.gs_chats); ui.gs_chats = {}
 	for id in ui.gs_senders {delete(id)}

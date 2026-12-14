@@ -171,7 +171,7 @@ gs_check_account :: proc(ui: ^Ui_State) {
 	clear(&ui.gs_chats)
 	for id in ui.gs_senders {delete(id)}
 	clear(&ui.gs_senders)
-	ui.gs_filters_open = false
+	ui.gs_filters_open, ui.gs_sender_explicit = false, false
 	delete(ui.gs_flash_id); ui.gs_flash_id = ""
 	delete(ui.gs_flash_group); ui.gs_flash_group = ""
 	ui.gs_flash_until = 0
@@ -335,21 +335,37 @@ gs_add_sender :: proc(ui: ^Ui_State, key: string) {
 gs_sender_label :: proc(ui: ^Ui_State, key: string) -> string {
 	if key == ui.account_ref {return tr("You")}
 	for contact in ui.contacts {if contact.id_hex == key {return contact_label(ui, contact)}}
-	for member in ui.members {if member.id_hex == key {return member.name}}
+	for member in ui.members {if member.id_hex == key && member.name != "" {return member.name}}
 	return sender_label(key)
 }
 
-gs_sender_key :: proc(ui: ^Ui_State) -> (key: string, valid: bool) {
+@(private)
+Gs_Sender_Match :: enum {
+	Matched,
+	Public_Key,
+	Unmatched,
+	Ambiguous,
+}
+
+@(private)
+gs_sender_key :: proc(ui: ^Ui_State) -> (key: string, match: Gs_Sender_Match) {
+	if ui.gs_sender_explicit {return ui.gs_sender, .Matched}
 	text := strings.trim_space(string(ui.gs_sender_input[:]))
-	if text == "" {return "", true}
-	if key := deeplink_hex(text);
-	   key != "" {return strings.to_lower(key, context.temp_allocator), true}
-	if strings.equal_fold(text, tr("You")) && ui.account_ref != "" {return ui.account_ref, true}
-	if ui.gs_sender != "" && text == gs_sender_label(ui, ui.gs_sender) {return ui.gs_sender, true}
+	if text == "" {return "", .Matched}
+	if key := deeplink_hex(text); key != "" {
+		return strings.to_lower(key, context.temp_allocator), .Public_Key
+	}
+	if ui.account_ref != "" {
+		if strings.equal_fold(text, tr("You")) {return ui.account_ref, .Matched}
+		own := profile_cached(ui.account_ref).name
+		if own == "" {own = ui.profile.name}
+		if own == "" {own = alias_of(ui.account_ref)}
+		if strings.equal_fold(text, strings.trim_space(own)) {key = ui.account_ref}
+	}
 	for id in ui.gs_senders {
 		if strings.equal_fold(text, gs_sender_label(ui, id)) ||
 		   strings.equal_fold(text, sender_label(id)) {
-			if key != "" && key != id {return "", false}
+			if key != "" && key != id {return "", .Ambiguous}
 			key = id
 		}
 	}
@@ -357,17 +373,17 @@ gs_sender_key :: proc(ui: ^Ui_State) -> (key: string, valid: bool) {
 		if strings.equal_fold(text, contact_label(ui, contact)) ||
 		   strings.equal_fold(text, contact.name) ||
 		   text == contact.npub {
-			if key != "" && key != contact.id_hex {return "", false}
+			if key != "" && key != contact.id_hex {return "", .Ambiguous}
 			key = contact.id_hex
 		}
 	}
 	for member in ui.members {
 		if strings.equal_fold(text, member.name) || text == member.npub {
-			if key != "" && key != member.id_hex {return "", false}
+			if key != "" && key != member.id_hex {return "", .Ambiguous}
 			key = member.id_hex
 		}
 	}
-	return key, key != ""
+	return key, key == "" ? .Unmatched : .Matched
 }
 
 gs_remove_filter :: proc(ui: ^Ui_State, index: u32) {
@@ -377,6 +393,7 @@ gs_remove_filter :: proc(ui: ^Ui_State, index: u32) {
 	case 1:
 		delete(ui.gs_group); ui.gs_group = ""
 	case 2:
+		ui.gs_sender_explicit = false
 		delete(ui.gs_sender); ui.gs_sender = ""; clear(&ui.gs_sender_input)
 	case 3:
 		clear(&ui.gs_since)
@@ -401,17 +418,16 @@ gs_refresh :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	gs_reset_page(ui)
 	ui.gs_resume = false
 	delete(ui.gs_error); ui.gs_error = ""
-	key, sender_valid := gs_sender_key(ui)
+	key, match := gs_sender_key(ui)
 	sender := strings.clone(key)
 	delete(ui.gs_sender); ui.gs_sender = sender
-	if sender_valid &&
-	   sender != "" &&
-	   deeplink_hex(strings.trim_space(string(ui.gs_sender_input[:]))) != "" {
+	if match == .Public_Key {
 		ed_set(ui, &ui.gs_sender_input, gs_sender_label(ui, sender))
+		ui.gs_sender_explicit = true
 	}
 	_, _, dates_valid := gs_dates(ui)
 	ui.gs_loading = false
-	if !sender_valid {
+	if match != .Matched && match != .Public_Key {
 		ui.gs_error = strings.clone(tr("Choose a known sender or enter a public key."))
 		return
 	}
@@ -717,7 +733,8 @@ gs_field :: proc(ui: ^Ui_State, id: string, buf: ^[dynamic]u8, hint: string, foc
 }
 
 gsearch_modal :: proc(ui: ^Ui_State) {
-	_, sender_valid := gs_sender_key(ui)
+	_, match := gs_sender_key(ui)
+	sender_valid := match == .Matched || match == .Public_Key
 	_, _, dates_valid := gs_dates(ui)
 	modal_width := modal_w(nendo.id("GsModal"), 560)
 	if nendo.box(nendo.id("GsModal"))(
@@ -973,6 +990,7 @@ handle_gsearch :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 					delete(ui.gs_group); ui.gs_group = strings.clone(key)
 				case 2:
 					delete(ui.gs_sender); ui.gs_sender = strings.clone(key)
+					ui.gs_sender_explicit = key != ""
 					ed_set(ui, &ui.gs_sender_input, i == 0 ? "" : label)
 				case 3:
 					ui.gs_attachment = u32(i)
@@ -1034,6 +1052,7 @@ handle_gsearch :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		typed := edit_text(ui, buf)
 		changed = pasted || typed >= 0 || string(buf[:]) != before
 		if changed {
+			if buf == &ui.gs_sender_input {ui.gs_sender_explicit = false}
 			gs_refresh(ui, client)
 		}
 	}

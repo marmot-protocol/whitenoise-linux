@@ -158,20 +158,20 @@ gs_sender_identity_validation :: proc(t: ^testing.T) {
 	ui: Ui_State
 	defer {delete(ui.gs_sender_input); delete(ui.contacts)}
 	append(&ui.gs_sender_input, strings.to_upper(KEY, context.temp_allocator))
-	key, valid := gs_sender_key(&ui)
-	testing.expect(t, valid)
+	key, match := gs_sender_key(&ui)
+	testing.expect_value(t, match, Gs_Sender_Match.Public_Key)
 	testing.expect_value(t, key, KEY)
 	clear(&ui.gs_sender_input); append(&ui.gs_sender_input, "Alice")
 	append(&ui.contacts, Contact_Ui{id_hex = KEY, name = "Alice"})
-	key, valid = gs_sender_key(&ui)
-	testing.expect(t, valid)
+	key, match = gs_sender_key(&ui)
+	testing.expect_value(t, match, Gs_Sender_Match.Matched)
 	testing.expect_value(t, key, KEY)
 	append(&ui.contacts, Contact_Ui{id_hex = "other", name = "Alice"})
-	_, valid = gs_sender_key(&ui)
-	testing.expect(t, !valid, "A display-name collision must require choosing an identity")
+	_, match = gs_sender_key(&ui)
+	testing.expect_value(t, match, Gs_Sender_Match.Ambiguous)
 	clear(&ui.gs_sender_input); append(&ui.gs_sender_input, "not a public key")
-	_, valid = gs_sender_key(&ui)
-	testing.expect(t, !valid)
+	_, match = gs_sender_key(&ui)
+	testing.expect_value(t, match, Gs_Sender_Match.Unmatched)
 }
 
 // Choosing a Known senders entry fills the field with its name, never the
@@ -193,10 +193,10 @@ gs_known_sender_shows_name :: proc(t: ^testing.T) {
 	for i in 1 ..< len(ui.gs_senders) + 2 {
 		label, want := gs_option(&ui, i)
 		testing.expect(t, deeplink_hex(label) == "", "A known sender must be listed by name")
-		ui.gs_sender = want
+		ui.gs_sender, ui.gs_sender_explicit = want, true
 		clear(&ui.gs_sender_input); append(&ui.gs_sender_input, label)
-		key, valid := gs_sender_key(&ui)
-		testing.expect(t, valid)
+		key, match := gs_sender_key(&ui)
+		testing.expect_value(t, match, Gs_Sender_Match.Matched)
 		testing.expect_value(t, key, want)
 	}
 }
