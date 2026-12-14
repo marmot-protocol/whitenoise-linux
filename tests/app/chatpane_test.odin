@@ -94,7 +94,7 @@ bare_profile_reference_respects_link_preview_opt_in :: proc(t: ^testing.T) {
 // Run alone because nendo and SDL state are global.
 @(test)
 group_settings_permissions :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "group_settings_permissions" {return}
+	if !test_isolated("group_settings_permissions") {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1200, 1000, "Group settings permissions")
 	defer rl.CloseWindow()
@@ -125,7 +125,11 @@ group_settings_permissions :: proc(t: ^testing.T) {
 		&ui.chats,
 		Chat_Row_Ui{group_id = "test", title = "Shared group", conversation_kind = .GROUP},
 	)
-	append(&ui.members, Member_Ui{is_self = true})
+	append(
+		&ui.members,
+		Member_Ui{name = "Self", is_self = true},
+		Member_Ui{name = "Hazel", is_admin = true},
+	)
 	g_ui, g_prefs = &ui, &ui.prefs
 	defer {
 		g_ui, g_prefs = nil, nil
@@ -143,6 +147,18 @@ group_settings_permissions :: proc(t: ^testing.T) {
 	ui.chats[0].title = "Updated group"
 	open_group_info(&ui, nil, .Settings)
 	testing.expect_value(t, string(ui.rename_input[:]), "Updated group")
+	contains_text :: proc(commands: []nendo.Render_Command, text: string, exact := false) -> bool {
+		for cmd in commands {
+			if cmd.kind != .Text {continue}
+			if exact ? cmd.text.text == text : strings.contains(cmd.text.text, text) {return true}
+		}
+		return false
+	}
+	invite_note :: "Only admins can invite people."
+	rename_note :: "Only admins can change this name."
+	timer_note :: "Only admins can change the timer."
+	current_timer := retention_text(ui.group_retention)
+
 	// Include demotion with stale editor/menu state.
 	for admin, i in ([]bool{false, true, false}) {
 		ui.members[0].is_admin = admin
@@ -156,18 +172,22 @@ group_settings_permissions :: proc(t: ^testing.T) {
 			testing.expect(t, !nendo.element(nendo.id(id)).found, id)
 		}
 		testing.expect(t, nendo.element(nendo.id("InfoTimerCard")).found)
-		description_visible := false
-		for command in commands {
-			if command.kind != .Text {continue}
-			text := command.text.text
-			part := text
-			description_visible ||= part == ui.group_desc
-		}
-		testing.expect(t, description_visible)
-		rl.BeginDrawing()
-		draw_frame(commands)
-		rl.TakeScreenshot(fmt.ctprintf("/tmp/wn-group-settings-%d.png", i))
-		rl.EndDrawing()
+		testing.expect(t, contains_text(commands, ui.group_desc))
+		testing.expect_value(t, contains_text(commands, rename_note), !admin)
+		testing.expect_value(t, contains_text(commands, timer_note), !admin)
+		testing.expect_value(t, contains_text(commands, current_timer), !admin)
+		testing.expect_value(
+			t,
+			contains_text(commands, "Everyone in the group sees the new name."),
+			admin,
+		)
+		ui.info_tab = .Members
+		commands = build_layout(&ui, 0)
+		testing.expect_value(t, nendo.element(nendo.id("InviteBtn")).found, admin)
+		testing.expect_value(t, contains_text(commands, invite_note), !admin)
+		testing.expect(t, contains_text(commands, "YOU", exact = true))
+		testing.expect(t, contains_text(commands, "Admin", exact = true))
+		ui.info_tab = .Settings
 	}
 }
 
