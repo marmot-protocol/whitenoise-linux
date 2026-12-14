@@ -2268,6 +2268,7 @@ open_group_info :: proc(ui: ^Ui_State, client: ^marmot.Client, tab: Info_Tab) {
 
 // Back to the conversation from either group info page.
 close_group_info :: proc(ui: ^Ui_State) {
+	member_list_cancel()
 	activation_reset(ui)
 	group_relays_clear(ui)
 	ui.show_members = false
@@ -2967,6 +2968,10 @@ handle_members :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 	if clicked("ExportMdBtn") {
 		export_chat(ui, client, .Markdown)
+		return
+	}
+	if ui.prefs.dev_mode && clicked("CopyMembersBtn") {
+		copy_member_list(ui, client)
 		return
 	}
 

@@ -117,6 +117,7 @@ session_stop_worker :: proc(t: ^thread.Thread) {
 	clipboard_copy_stop()
 	timeline_stop()
 	members_stop()
+	member_list_stop()
 	contacts_stop()
 	fetch_stop()
 	group_files_stop()
