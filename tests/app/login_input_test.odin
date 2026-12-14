@@ -153,6 +153,48 @@ login_input_required :: proc(t: ^testing.T) {
 			t,
 			kb_focus == "LoginProxy" && fully_in_scroll_view(card_id, nendo.id("LoginProxy")),
 		)
+		pending := Backup_Work {
+			mode = .Import,
+		}
+		if size[0] == 1024 {
+			folder, err := os.make_directory_temp("", "wn-login-backup", context.temp_allocator)
+			if !testing.expect_value(t, err, nil) {return}
+			defer os.remove_all(folder)
+			path := strings.concatenate({folder, "/synthetic.wnbackup"}, context.temp_allocator)
+			if !testing.expect_value(
+				t,
+				os.write_entire_file(path, "synthetic backup"),
+				nil,
+			) {return}
+			press(&ui, &client, .TAB, true)
+			for _ in 0 ..< 2 {frame(&ui)}
+			for attempt in 0 ..< 3 {
+				press(&ui, &client, .ENTER)
+				testing.expect(t, ui.picking_backup)
+				kb_focus = ""
+				for _ in 0 ..< 3 {frame(&ui)}
+				if attempt > 0 {backup_stage(&ui, path)}
+				ui.picking_backup = false
+				rl.DiscardFileDialogResult()
+				for _ in 0 ..< 3 {frame(&ui)}
+				if attempt > 0 {
+					testing.expect_value(t, ui.backup_mode, Backup_Mode.Import)
+					if attempt == 2 {ui.backup_job = &pending}
+					kb_focus = ""
+					rl.PushKey(.ESCAPE, true)
+					handle_backup(&ui)
+					rl.PushKey(.ESCAPE, false)
+					for _ in 0 ..< 2 {frame(&ui)}
+				}
+				if ui.backup_job == nil {
+					testing.expect(
+						t,
+						kb_focus == "LoginBackup" &&
+						fully_in_scroll_view(card_id, nendo.id("LoginBackup")),
+					)
+				}
+			}
+		}
 		press(&ui, &client, .TAB, true)
 		press(&ui, &client, .TAB, true)
 		for _ in 0 ..< 2 {frame(&ui)}
@@ -169,6 +211,22 @@ login_input_required :: proc(t: ^testing.T) {
 			t,
 			len(ui.login_input) == 0 && fully_in_scroll_view(card_id, nendo.id("LoginPairBtn")),
 		)
+		if size[0] == 1024 {
+			ui.backup_job = &pending
+			frame(&ui)
+			press(&ui, &client, .TAB)
+			for _ in 0 ..< 2 {frame(&ui)}
+			press(&ui, &client, .ENTER)
+			for _ in 0 ..< 2 {frame(&ui)}
+			testing.expect(t, ui.socks5_login_open)
+			press(&ui, &client, .ESCAPE)
+			for _ in 0 ..< 2 {frame(&ui)}
+			testing.expect(
+				t,
+				kb_focus == "LoginProxy" && fully_in_scroll_view(card_id, nendo.id("LoginProxy")),
+			)
+			ui.backup_job = nil
+		}
 	}
 	kb_focus = ""
 	rl.SetWindowSize(1024, 700)
