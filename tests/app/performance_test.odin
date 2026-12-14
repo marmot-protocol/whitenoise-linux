@@ -99,22 +99,22 @@ message_reuse_guards :: proc(t: ^testing.T) {
 		day       = format_day(1000),
 	}
 	defer delete(msg.at); defer delete(msg.at_full); defer delete(msg.day)
-	testing.expect(t, message_matches(msg, &record, "Alice", "", false, .NOT_APPLICABLE, {}))
-	testing.expect(t, !message_matches(msg, &record, "Renamed", "", false, .NOT_APPLICABLE, {}))
-	testing.expect(t, !message_matches(msg, &record, "Alice", "", true, .NOT_APPLICABLE, {}))
-	testing.expect(t, !message_matches(msg, &record, "Alice", "", false, .DELIVERED, {}))
+	testing.expect(t, message_matches(msg, &record, "Alice", "", false, .NOT_APPLICABLE, .None, {}))
+	testing.expect(t, !message_matches(msg, &record, "Renamed", "", false, .NOT_APPLICABLE, .None, {}))
+	testing.expect(t, !message_matches(msg, &record, "Alice", "", true, .NOT_APPLICABLE, .None, {}))
+	testing.expect(t, !message_matches(msg, &record, "Alice", "", false, .DELIVERED, .None, {}))
 	testing.expect(
 		t,
-		!message_matches(msg, &record, "Alice", "", false, .NOT_APPLICABLE, {.Backup, "", ""}),
+		!message_matches(msg, &record, "Alice", "", false, .NOT_APPLICABLE, .None, {.Backup, "", ""}),
 	)
 	record.deleted = true
-	testing.expect(t, !message_matches(msg, &record, "Alice", "", false, .NOT_APPLICABLE, {}))
+	testing.expect(t, !message_matches(msg, &record, "Alice", "", false, .NOT_APPLICABLE, .None, {}))
 	record.deleted = false
 	record.reactions.by_emoji_len = 1
-	testing.expect(t, !message_matches(msg, &record, "Alice", "", false, .NOT_APPLICABLE, {}))
+	testing.expect(t, !message_matches(msg, &record, "Alice", "", false, .NOT_APPLICABLE, .None, {}))
 	record.reactions.by_emoji_len = 0
 	record.plaintext = "edited"
-	testing.expect(t, !message_matches(msg, &record, "Alice", "", false, .NOT_APPLICABLE, {}))
+	testing.expect(t, !message_matches(msg, &record, "Alice", "", false, .NOT_APPLICABLE, .None, {}))
 }
 
 @(test)

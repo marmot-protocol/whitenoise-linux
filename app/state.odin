@@ -479,6 +479,13 @@ Message_Origin :: struct {
 	slot, label: string,
 }
 
+@(private)
+Delivery_Detail :: enum u8 {
+	None,
+	Unknown,
+	Recipient_Confirmed,
+}
+
 Msg_Ui :: struct {
 	excerpt:             Excerpt,
 	sticker:             Sticker_Ref,
@@ -517,10 +524,13 @@ Msg_Ui :: struct {
 	at_full:             string, // full date + time, the stamp's hover tooltip
 	day:                 string, // "Today" or the date, for day markers
 	sort_at:             u64, // record timeline_at, the render order key
+	edited_at:           u64,
 	mls_order:           int, // position in the marmot page, the read cursor's order
 	read_markable:       bool, // row qualifies by kind and tags; system rows also need a group
 	mine:                bool,
-	delivery:            marmot.Delivery_State, // local projection versus published relay event
+	delivery:            marmot.Delivery_State,
+	delivery_detail:     Delivery_Detail,
+	sent_time_missing:   bool,
 	origin:              Message_Origin,
 	system:              bool, // kind-1210 group-system line; body holds the sentence
 	membership_change:   bool,
@@ -813,6 +823,7 @@ Ui_State :: struct {
 	ctx_keyboard:                          bool,
 	ctx_x:                                 f32, // panel anchor, layout coords
 	ctx_y:                                 f32,
+	message_details:                       Message_Details,
 	hist_versions:                         [dynamic]Edit_Version,
 	hist_ticket:                           int,
 	hist_original:                         bool,

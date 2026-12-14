@@ -135,6 +135,7 @@ timeline_apply :: proc(
 		sent := string(record.direction) == "sent"
 		mine := sent || message_is_mine(nil, record.sender, ui.account_ref)
 		delivery := marmot.Delivery_State.NOT_APPLICABLE
+		delivery_detail: Delivery_Detail
 		if sent {
 			delivery = .PENDING
 			if record.invalidation_status != nil &&
@@ -142,6 +143,11 @@ timeline_apply :: proc(
 				delivery = .FAILED
 			} else if record.source_message_id_hex != nil || record.recipient_confirmed {
 				delivery = .DELIVERED
+			}
+			if record.recipient_confirmed {
+				delivery_detail = .Recipient_Confirmed
+			} else if record.invalidation_status != nil && delivery != .FAILED {
+				delivery_detail = .Unknown
 			}
 		}
 
@@ -227,6 +233,7 @@ timeline_apply :: proc(
 					sort_at = record.timeline_at,
 					mine = mine,
 					delivery = delivery,
+					delivery_detail = delivery_detail,
 					origin = message_origin_clone(origin),
 				},
 			)
@@ -247,7 +254,7 @@ timeline_apply :: proc(
 
 		if old, found := previous_ids[key];
 		   found &&
-		   message_matches(previous[old], record, label, info.pic_url, mine, delivery, origin) {
+		   message_matches(previous[old], record, label, info.pic_url, mine, delivery, delivery_detail, origin) {
 			msg := previous[old]
 			msg.thread_replies = 0
 			append(&ui.messages, msg)
@@ -307,6 +314,8 @@ timeline_apply :: proc(
 			mine          = mine,
 			read_markable = timeline_record_markable(record),
 			delivery      = delivery,
+			delivery_detail = delivery_detail,
+			sent_time_missing = record.agent_item_first_event_missing,
 			origin        = message_origin_clone(origin),
 		}
 		if class == .Unsupported {
@@ -315,7 +324,7 @@ timeline_apply :: proc(
 		} else {
 			msg.sticker = sticker_from_record(record)
 			msg.body = strings.clone(body)
-			msg.edited = record.edit != nil
+			if record.edit != nil {msg.edited, msg.edited_at = true, record.edit.edited_at}
 			msg.effect = record_effect(record)
 		}
 		// An invitation shows text without admitting attachments, reactions,
