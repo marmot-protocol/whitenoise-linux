@@ -766,11 +766,17 @@ handle_chat :: proc(ui: ^Ui_State, client: ^marmot.Client, overview_captured := 
 	// A DM with someone you blocked has no composer to type into.
 	blocked_dm := blocked_peer(ui)
 	read_only := ui.chats[ui.selected].archived || hold_media
+	info_blocks_text :=
+		ui.show_members &&
+		(selected_chat_is_dm(ui) ||
+				ui.focus == .Compose ||
+				((ui.focus == .Invite || ui.focus == .Rename) &&
+						!self_is_admin(ui, require_current = true)))
 	typed_len := -1
 	if ui.focus != .Filter &&
 	   ui.focus != .Timestamp &&
 	   (!read_only || ui.focus == .Search || ui.show_members) &&
-	   !(ui.show_members && (selected_chat_is_dm(ui) || ui.focus == .Compose)) &&
+	   !info_blocks_text &&
 	   !web_modal.open &&
 	   (ui.stt.file == nil || ui.stt.message != "") &&
 	   blocked_dm == "" {
@@ -2740,7 +2746,7 @@ group_relay_seed :: proc(ui: ^Ui_State) -> u32 {
 // Member admin actions and the invite box.
 handle_members :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	dm := selected_chat_is_dm(ui)
-	admin := !dm && self_is_admin(ui)
+	admin := !dm && self_is_admin(ui, require_current = true)
 	if dm && handle_dm_details(ui, client) {return}
 	if dm || ui.info_tab == .Settings {
 		if ui.group_relays_status == .Failed && clicked("InfoRelaysRetry") {
