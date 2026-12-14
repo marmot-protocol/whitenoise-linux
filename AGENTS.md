@@ -1,6 +1,7 @@
 # AGENTS.md
 
-Guidance for AI coding agents working in this repository.
+White Noise Linux is an Odin desktop client for Marmot (MLS group messaging over
+Nostr relays), rendered via SDL3 (`app/sdlrl/`) and nendo (`app/nendo/`).
 
 ## Commands
 
