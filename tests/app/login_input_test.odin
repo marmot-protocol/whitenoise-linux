@@ -52,6 +52,7 @@ login_input_required :: proc(t: ^testing.T) {
 	frame :: proc(ui: ^Ui_State) -> []nendo.Render_Command {
 		nendo.set_pointer({-100, -100}, .Up)
 		anim_tick(1.0 / 60)
+		nendo.update_scroll(.Off, {}, 1.0 / 60)
 		return build_layout(ui, 0)
 	}
 	click :: proc(
@@ -76,6 +77,44 @@ login_input_required :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, nendo.element(nendo.id("LoginProxy")).found)
 	g_client = &client
+	resize :: proc(ui: ^Ui_State, size: [2]i32) {
+		rl.SetWindowSize(size[0], size[1])
+		apply_zoom(ui)
+		refresh_ui_scale()
+		nendo.reset_measure_cache()
+		nendo.set_dimensions({f32(size[0]) / UI_ZOOM, f32(size[1]) / UI_ZOOM})
+	}
+	resize(&ui, {1024, 700})
+	card_id := nendo.id("LoginCard")
+	choices := [?]string {
+		"LoginCreate",
+		"LoginImportBtn",
+		"LoginBunkerBtn",
+		"LoginPairBtn",
+		"LoginBackup",
+		"LoginProxy",
+	}
+	for signer in ([2]bool{false, true}) {
+		local_signer_found = signer
+		for _ in 0 ..< 3 {frame(&ui)}
+		for name in choices {
+			testing.expectf(
+				t,
+				fully_in_scroll_view(card_id, nendo.id(name)),
+				"%s must fit at 1024x700 (local signer: %v)",
+				name,
+				signer,
+			)
+		}
+		if signer {testing.expect(t, fully_in_scroll_view(card_id, nendo.id("LoginLocal")))}
+	}
+	local_signer_found = false
+	kb_focus = ""
+	rl.SetWindowSize(1024, 700)
+	UI_ZOOM = 1
+	refresh_ui_scale()
+	nendo.reset_measure_cache()
+	nendo.set_dimensions({1024, 700})
 	for _ in 0 ..< 3 {frame(&ui)}
 	click(t, &ui, &client, "LoginImportBtn")
 	testing.expect_value(t, ui.login_method, Login_Method.Import)
@@ -335,8 +374,11 @@ login_input_required :: proc(t: ^testing.T) {
 	handle_login(&ui, runtime_client)
 	rl.PushKey(.ENTER, false)
 	testing.expect(t, auth_job == nil && ui.account_ref == "")
-	frame(&ui)
-	testing.expect(t, nendo.element(nendo.id("LoginCreate")).found)
+	for _ in 0 ..< 2 {frame(&ui)}
+	testing.expect(
+		t,
+		kb_focus == "LoginCreate" && fully_in_scroll_view(card_id, nendo.id("LoginCreate")),
+	)
 	accounts: ^marmot.Account_Summary_List
 	if testing.expect_value(
 		   t,
