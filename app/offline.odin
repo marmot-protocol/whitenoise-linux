@@ -67,6 +67,7 @@ Offline_Item :: struct {
 	reply_to:           string,
 	thread:             string,
 	thread_unavailable: bool,
+	group_read_only:    bool,
 	attempts:           int,
 	atts:               [dynamic]Offline_Att,
 }
@@ -92,13 +93,29 @@ account_send_paused :: proc(ui: ^Ui_State, account: string) -> bool {
 	return account_departing(account) || (profile != nil && profile.unlink_check)
 }
 
-pending_send_allowed :: proc(ui: ^Ui_State, p: Pending_Send) -> bool {
+@(private)
+pending_send_owner_available :: proc(ui: ^Ui_State, p: Pending_Send) -> bool {
 	return(
 		!p.dismissed &&
 		!p.purged &&
-		!p.thread_unavailable &&
 		!account_departing(p.account_ref) &&
 		account_signed_in(ui, p.account_ref) \
+	)
+}
+
+@(private)
+pending_send_read_only :: proc(ui: ^Ui_State, p: Pending_Send) -> bool {
+	return(
+		p.group_read_only ||
+		(p.account_ref == ui.account_ref && chat_group_reinitialized(ui, p.group_id)) \
+	)
+}
+
+pending_send_allowed :: proc(ui: ^Ui_State, p: Pending_Send) -> bool {
+	return(
+		!p.thread_unavailable &&
+		pending_send_owner_available(ui, p) &&
+		!pending_send_read_only(ui, p) \
 	)
 }
 
@@ -142,6 +159,7 @@ save_offline :: proc(ui: ^Ui_State) {
 			reply_to           = p.reply_to,
 			thread             = p.thread,
 			thread_unavailable = p.thread_unavailable,
+			group_read_only    = p.group_read_only,
 			attempts           = p.attempts,
 		}
 		item.atts = make([dynamic]Offline_Att, context.temp_allocator)
@@ -216,8 +234,9 @@ load_offline :: proc(ui: ^Ui_State) {
 			reply_to           = item.reply_to,
 			thread             = item.thread,
 			thread_unavailable = item.thread_unavailable,
+			group_read_only    = item.group_read_only,
 			attempts           = item.attempts,
-			queued             = !item.thread_unavailable && !account_revoked(ui, item.account_ref),
+			queued             = !item.thread_unavailable && !item.group_read_only && !account_revoked(ui, item.account_ref),
 		}
 		p.failed = !p.queued
 		for att in item.atts {

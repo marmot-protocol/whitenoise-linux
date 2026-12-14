@@ -1,6 +1,7 @@
 package main
 
 import marmot "../marmot"
+import "core:slice"
 import "core:strings"
 
 @(private)
@@ -14,15 +15,29 @@ chat_holds_media :: proc(chat: Chat_Row_Ui) -> bool {
 }
 
 @(private)
+notes_group_reinitialized :: proc(ui: ^Ui_State, group: string) -> bool {
+	return slice.contains(ui.notes_reinitialized[:], group)
+}
+
+@(private)
+chat_group_reinitialized :: proc(ui: ^Ui_State, group: string) -> bool {
+	if group == "" {return false}
+	for &chat in ui.chats {
+		if chat.group_id == group {return chat.reinitialized}
+	}
+	if notes_group_reinitialized(ui, group) {return true}
+	for &chat in ui.archived {
+		if chat.group_id == group {return chat.reinitialized}
+	}
+	return false
+}
+
+@(private)
 message_group_reinitialized :: proc(ui: ^Ui_State, source := "") -> bool {
 	if ui == nil || ui.selected < 0 || ui.selected >= len(ui.chats) {return false}
 	chat := &ui.chats[ui.selected]
 	if source == "" || source == chat.group_id {return chat.reinitialized}
-	if chat.group_id != ui.notes_primary {return false}
-	for group in ui.notes_reinitialized {
-		if group == source {return true}
-	}
-	return false
+	return chat.group_id == ui.notes_primary && notes_group_reinitialized(ui, source)
 }
 
 @(private)
