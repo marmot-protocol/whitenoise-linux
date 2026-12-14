@@ -115,19 +115,19 @@ Stt_Purpose :: enum {
 
 @(private)
 Stt_State :: struct {
-	purpose:                                Stt_Purpose,
-	ready:                                  [len(STT_MODELS)]bool,
-	checked_at:                             f64,
-	child:                                  os.Process,
-	file:                                   ^Helper_Ipc,
-	audio:                                  ^Helper_Ipc,
-	status, model, percent:                 u8,
-	account, group, thread, editing, draft: string,
-	message:                                string,
+	purpose:                                    Stt_Purpose,
+	ready:                                      [len(STT_MODELS)]bool,
+	checked_at:                                 f64,
+	child:                                      os.Process,
+	file:                                       ^Helper_Ipc,
+	audio:                                      ^Helper_Ipc,
+	status, model, percent:                     u8,
+	account, group, thread, editing, draft:     string,
+	message:                                    string,
 	message_group, thread_group, editing_group: string,
-	attachment:                             int,
-	received:                               int,
-	selected_model:                         int,
+	attachment:                                 int,
+	received:                                   int,
+	selected_model:                             int,
 }
 
 @(private)
@@ -248,7 +248,7 @@ stt_start :: proc(
 			return
 		}
 	}
-	tts_stop(ui)
+	tts_stop(ui, keep_download = true)
 	file := wn_ipc_create(4 + 16384)
 	if file == nil {
 		toast(ui, tr("Couldn't start transcription. Please try again."))
