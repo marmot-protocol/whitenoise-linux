@@ -10,10 +10,14 @@ settings_speech :: proc(ui: ^Ui_State) {
 	// A completed download or read removes a row/bar. Do not let a finger
 	// aimed at that vanished action select the card that moved underneath.
 	stt_busy, tts_busy := ui.stt.file != nil, ui.tts.file != nil
-	if (speech_was_stt && !stt_busy) || (speech_was_tts && !tts_busy) {
+	if (speech_was_stt && !stt_busy) ||
+	   (speech_was_tts && !tts_busy) ||
+	   (speech_was_tts_download && !ui.tts.download_only) {
 		speech_shift_until = rl.GetTime() + 0.5
 	}
+	if rl.IsMouseButtonPressed(.LEFT) {speech_shift_until = 0}
 	speech_was_stt, speech_was_tts = stt_busy, tts_busy
+	speech_was_tts_download = ui.tts.download_only
 	settings_group(tr("On this device"))
 	if nendo.box(nendo.id("DictationGroup"))(settings_box()) {
 		if nendo.box(nendo.id("RowStt"))({width = nendo.grow()}) {
@@ -117,7 +121,7 @@ settings_speech :: proc(ui: ^Ui_State) {
 				tr("Shared by all ten voices and 31 languages. Downloads once."),
 				{font = FONT_BODY, size = 11, color = TEXT_DIM},
 			)
-			settings_tts_download(ui, 0)
+			settings_tts_download(ui)
 		}
 		settings_group(tr("Voices"))
 		if nendo.box(nendo.id("TtsVoices"))(settings_box()) {
@@ -153,6 +157,6 @@ settings_speech :: proc(ui: ^Ui_State) {
 }
 
 @(private)
-speech_was_stt, speech_was_tts: bool
+speech_was_stt, speech_was_tts, speech_was_tts_download: bool
 @(private)
 speech_shift_until: f64

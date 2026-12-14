@@ -668,7 +668,10 @@ status_bar :: proc(ui: ^Ui_State) {
 			color = STATUS_BAR,
 		},
 		) {
-			micro_button("TtsStopGlobal", tr("Stop reading"))
+			micro_button(
+				"TtsStopGlobal",
+				ui.tts.download_only ? tr("Cancel download") : tr("Stop reading"),
+			)
 			nendo.text(tts_status(ui), {font = FONT_BODY, size = 12, color = TEXT_DIM})
 		}
 	}

@@ -184,6 +184,9 @@ tts_tick :: proc(ui: ^Ui_State) {
 	   n == len(status) && int(status[1]) < len(TTS_MODEL_SIZES) && status[2] <= 100 {
 		ui.tts.status = status[0]
 		ui.tts.model, ui.tts.percent = status[1], status[2]
+		if status[0] == 'G' || status[0] == 'P' {
+			for &ready in ui.tts.ready {ready = true}
+		}
 	}
 	state, err := os.process_wait(ui.tts.child, timeout = 0)
 	if err == .Timeout {
@@ -209,7 +212,12 @@ tts_tick :: proc(ui: ^Ui_State) {
 		case 3:
 			toast(ui, tr("Couldn't play speech. Check your audio output and try again."))
 		case:
-			toast(ui, tr("Couldn't read this message aloud. Please try again."))
+			if download_only {
+				ui.tts.status = 'E'
+				toast(ui, tr("Couldn't start the speech model download. Please try again."))
+			} else {
+				toast(ui, tr("Couldn't read this message aloud. Please try again."))
+			}
 		}
 	} else if download_only {
 		for &ready in ui.tts.ready {ready = true}
