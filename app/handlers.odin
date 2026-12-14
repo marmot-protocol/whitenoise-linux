@@ -445,7 +445,15 @@ retry_pending :: proc(ui: ^Ui_State, client: ^marmot.Client, p: ^Pending_Send) {
 	spawn_send(ui, client, p)
 }
 
-handle_chat :: proc(ui: ^Ui_State, client: ^marmot.Client, overview_captured := false) {
+handle_chat :: proc(
+	ui: ^Ui_State,
+	client: ^marmot.Client,
+	overview_captured := false,
+	enter_owner: Maybe(Composer_Enter_Owner) = nil,
+) {
+	if owner, captured := enter_owner.?; captured && owner != composer_enter_owner(ui) {
+		rl.DiscardComposerEnter()
+	}
 	if slash_open(ui) &&
 	   mouse_pressed() &&
 	   !nendo.pointer_over(nendo.id("SlashMenu")) &&

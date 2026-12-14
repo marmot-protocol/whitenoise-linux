@@ -23,6 +23,7 @@ composer_enter_saves_nonempty_edit :: proc(t: ^testing.T) {
 	home, err := os.make_directory_temp("", "wn-composer-save-*", context.temp_allocator)
 	if !testing.expect_value(t, err, nil) {return}
 	defer os.remove_all(home)
+	settings_test_dir = home
 	deployment: ^marmot.Deployment
 	if !testing.expect_value(t, restore_test_deployment(&deployment), marmot.Status.OK) {return}
 	defer marmot.deployment_free(deployment)
@@ -58,9 +59,16 @@ composer_enter_saves_nonempty_edit :: proc(t: ^testing.T) {
 	append(&ui.chats, Chat_Row_Ui{group_id = "0123"})
 	edit.init(&ui.ed, context.allocator, context.allocator)
 	defer edit.destroy(&ui.ed)
-	defer {clear_edit_target(&ui); delete(ui.chats); delete(ui.compose); delete(ui.pending)}
+	defer {
+		clear_edit_target(&ui)
+		for &pending in ui.pending {free_pending(&pending)}
+		for key, draft in ui.drafts {delete(key); delete(draft)}
+		delete(ui.chats); delete(ui.compose); delete(ui.pending); delete(ui.drafts)
+	}
 	ui.prefs.enter_newline = true
 	ui.editing = strings.clone("edited-message")
+	draft := draft_key(ui.account_ref, ui.chats[0].group_id)
+	ui.drafts[strings.clone(draft)] = strings.clone("unsent draft before edit")
 	ed_insert(&ui, &ui.compose, "revised")
 	press_composer_enter(t)
 	handle_chat(&ui, client)
@@ -69,8 +77,8 @@ composer_enter_saves_nonempty_edit :: proc(t: ^testing.T) {
 	ed_insert(&ui, &ui.compose, "second line")
 
 	shortcut :: sdl.KMOD_LGUI when ODIN_OS == .Darwin else sdl.KMOD_LCTRL
-	press_composer_enter(t, shortcut)
-	handle_chat(&ui, client)
+	press_composer_enter(t, shortcut, .KP_ENTER)
+	handle_chat(&ui, client, enter_owner = capture_composer_enter(&ui))
 	testing.expect_value(t, len(ui.pending), 0)
 	if !testing.expect(t, ui.edit_ticket != 0 && len(send_threads) == 1) {return}
 	thread.join(send_threads[0])
@@ -80,4 +88,16 @@ composer_enter_saves_nonempty_edit :: proc(t: ^testing.T) {
 	testing.expect_value(t, result.target, "edited-message")
 	testing.expect_value(t, result.group, "0123")
 	testing.expect_value(t, result.content, "revised\nsecond line")
+
+	// A second Save was pressed before the successful acknowledgment drained.
+	press_composer_enter(t, shortcut, .KP_ENTER)
+	owner := capture_composer_enter(&ui)
+	delete(ops_done[0].err)
+	ops_done[0].err = ""
+	drain_ops(&ui, nil)
+	if !testing.expect_value(t, ui.editing, "") {return}
+	if !testing.expect_value(t, string(ui.compose[:]), "unsent draft before edit") {return}
+	handle_chat(&ui, client, enter_owner = owner)
+	testing.expect_value(t, len(ui.pending), 0)
+	testing.expect_value(t, string(ui.compose[:]), "unsent draft before edit")
 }

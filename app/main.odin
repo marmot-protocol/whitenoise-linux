@@ -1288,6 +1288,7 @@ app_main :: proc() {
 			if ui.lock_requested {lock_wait_frame(); break}
 			if dev_reload_poll(&ui) {break}
 			defer free_all(context.temp_allocator)
+			enter_owner := capture_composer_enter(&ui)
 			// A worker can close an overlay. Keep its closing frame from
 			// passing input to the page underneath.
 			photo_captured := photo_input_capture(&ui)
@@ -1986,6 +1987,7 @@ app_main :: proc() {
 						overview_captured = background_captured ||
 						child_captured ||
 						back_keys_captured,
+						enter_owner = enter_owner,
 					)
 				}
 			}
