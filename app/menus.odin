@@ -337,7 +337,7 @@ context_menu :: proc(ui: ^Ui_State, msg: Msg_Ui) {
 						ctx_item("CtxTranslate", ICON_COMMENTS, tr("Translate"), menu = ui)
 					}
 				}
-				if ui.prefs.tts_enabled {
+				if TTS_AVAILABLE && ui.prefs.tts_enabled {
 					ctx_item("CtxRead", ICON_COMMENTS, tr("Read aloud"), menu = ui)
 				}
 			}

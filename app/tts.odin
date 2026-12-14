@@ -6,20 +6,22 @@ import "core:strings"
 import rl "sdlrl"
 
 @(private)
-TTS_VOICES := [?]string{"F1", "F2", "F3", "F4", "F5", "M1", "M2", "M3", "M4", "M5"}
+TTS_AVAILABLE :: ODIN_OS != .OpenBSD && ODIN_PLATFORM_SUBTARGET != .Android
 
 @(private)
-TTS_DESCRIPTIONS := [?]string {
-	N_("Female voice. Supports all reading languages."),
-	N_("Female voice. Supports all reading languages."),
-	N_("Female voice. Supports all reading languages."),
-	N_("Female voice. Supports all reading languages."),
-	N_("Female voice. Supports all reading languages."),
-	N_("Male voice. Supports all reading languages."),
-	N_("Male voice. Supports all reading languages."),
-	N_("Male voice. Supports all reading languages."),
-	N_("Male voice. Supports all reading languages."),
-	N_("Male voice. Supports all reading languages."),
+TTS_VOICES := [?]struct {
+	id, name: string,
+} {
+	{"F1", N_("Calm and steady")},
+	{"F2", N_("Bright and cheerful")},
+	{"F3", N_("Clear announcer")},
+	{"F4", N_("Crisp and confident")},
+	{"F5", N_("Gentle and soothing")},
+	{"M1", N_("Lively and upbeat")},
+	{"M2", N_("Deep and composed")},
+	{"M3", N_("Polished and authoritative")},
+	{"M4", N_("Soft and friendly")},
+	{"M5", N_("Warm storyteller")},
 }
 
 @(private)
@@ -42,6 +44,12 @@ TTS_MODEL_FILES := [?]string {
 }
 
 @(private)
+Tts_Reading :: struct {
+	text:            string,
+	voice, language: int,
+}
+
+@(private)
 Tts_State :: struct {
 	child:          os.Process,
 	file:           ^Helper_Ipc,
@@ -50,13 +58,18 @@ Tts_State :: struct {
 	model, percent: u8,
 	ready:          [len(TTS_MODEL_SIZES)]bool,
 	checked_at:     f64,
+	download_only:  bool,
+	pending:        Tts_Reading,
 }
 
 @(private)
-tts_stop :: proc(ui: ^Ui_State) {
+tts_stop :: proc(ui: ^Ui_State, keep_download := false) {
 	if ui.tts.file == nil {
 		return
 	}
+	delete(ui.tts.pending.text)
+	ui.tts.pending = {}
+	if keep_download && ui.tts.download_only {return}
 	_ = os.process_kill(ui.tts.child)
 	_, _ = os.process_wait(ui.tts.child)
 	wn_ipc_close(ui.tts.file)
@@ -68,54 +81,80 @@ tts_stop :: proc(ui: ^Ui_State) {
 
 @(private)
 tts_read :: proc(ui: ^Ui_State, text: string) {
-	if !ui.prefs.tts_enabled || strings.trim_space(text) == "" {
+	if !TTS_AVAILABLE || !ui.prefs.tts_enabled || strings.trim_space(text) == "" {
 		return
 	}
-	tts_stop(ui)
-	stt_stop(ui)
 	if len(text) > 1024 * 1024 || strings.contains(text, "\x00") {
 		toast(ui, tr("Couldn't read this message aloud. Choose a shorter text message."))
 		return
 	}
-	// The helper sees only a random mapping token, never message text in argv or files.
-	file := wn_ipc_create(uint(len(text) + 3))
-	if file == nil {
-		toast(ui, tr("Couldn't start reading aloud. Please try again."))
+	reading := Tts_Reading {
+		text     = text,
+		voice    = clamp(ui.prefs.tts_voice, 0, len(TTS_VOICES) - 1),
+		language = tts_language(ui, text),
+	}
+	if ui.tts.download_only {
+		delete(ui.tts.pending.text)
+		reading.text = strings.clone(text)
+		ui.tts.pending = reading
 		return
 	}
+	tts_stop(ui)
+	tts_play(ui, reading)
+}
+
+@(private)
+tts_download :: proc(ui: ^Ui_State) {
+	if !TTS_AVAILABLE || !ui.prefs.tts_enabled || ui.tts.file != nil {return}
+	if !tts_start(ui, {}) {ui.tts.status = 'E'}
+}
+
+@(private = "file")
+tts_play :: proc(ui: ^Ui_State, reading: Tts_Reading) {
+	stt_stop(ui)
+	if !tts_start(ui, reading) {
+		toast(ui, tr("Couldn't start reading aloud. Please try again."))
+	}
+}
+
+@(private = "file")
+tts_start :: proc(ui: ^Ui_State, reading: Tts_Reading) -> bool {
+	// The helper sees only a random mapping token, never message text in argv or files.
+	download_only := reading.text == ""
+	payload := transmute([]u8)reading.text
+	file := wn_ipc_create(uint(3 + max(1, len(payload))))
+	if file == nil {return false}
 	ok := false
 	defer if !ok {
 		wn_ipc_close(file)
 	}
-	if helper_write_string(file, fmt.tprintf("G\x00\x00%s", text)) != len(text) + 3 {
-		toast(ui, tr("Couldn't start reading aloud. Please try again."))
-		return
-	}
+	if helper_write_string(file, "W\x00\x00") != 3 ||
+	   (!download_only && helper_write_at(file, payload, 3) != len(payload)) {return false}
 	child, start_err := os.process_start(
 		{
 			command = {
 				helper_path("wn-tts"),
 				fmt.tprintf("%s/tts/%s", data_home, TTS_MODEL_REV),
-				TTS_VOICES[clamp(ui.prefs.tts_voice, 0, len(TTS_VOICES) - 1)],
+				download_only ? "download" : TTS_VOICES[reading.voice].id,
 				fmt.tprintf("%d", os.get_pid()),
-				TTS_LANGUAGES[tts_language(ui, text)].code,
+				TTS_LANGUAGES[reading.language].code,
 				string(wn_ipc_name(file)),
 				fmt.tprintf("%d", wn_ipc_size(file)),
 			},
 		},
 	)
-	if start_err != nil {
-		toast(ui, tr("Couldn't start reading aloud. Please try again."))
-		return
-	}
+	if start_err != nil {return false}
 	ok = true
 	ui.tts = {
-		child   = child,
-		file    = file,
-		status  = 'G',
-		account = strings.clone(ui.account_ref),
-		ready   = ui.tts.ready,
+		child         = child,
+		file          = file,
+		status        = 'W',
+		account       = strings.clone(ui.account_ref),
+		ready         = ui.tts.ready,
+		checked_at    = ui.tts.checked_at,
+		download_only = download_only,
 	}
+	return true
 }
 
 @(private)
@@ -145,6 +184,9 @@ tts_tick :: proc(ui: ^Ui_State) {
 	   n == len(status) && int(status[1]) < len(TTS_MODEL_SIZES) && status[2] <= 100 {
 		ui.tts.status = status[0]
 		ui.tts.model, ui.tts.percent = status[1], status[2]
+		if status[0] == 'G' || status[0] == 'P' {
+			for &ready in ui.tts.ready {ready = true}
+		}
 	}
 	state, err := os.process_wait(ui.tts.child, timeout = 0)
 	if err == .Timeout {
@@ -152,16 +194,15 @@ tts_tick :: proc(ui: ^Ui_State) {
 	}
 	wn_ipc_close(ui.tts.file)
 	delete(ui.tts.account)
-	model := ui.tts.model
+	pending, download_only := ui.tts.pending, ui.tts.download_only
+	defer delete(pending.text)
 	ui.tts = {
 		ready = ui.tts.ready,
 	}
 	if err != nil || state.exit_code != 0 {
-		if state.exit_code == 1 {
-			ui.tts.status, ui.tts.model = 'F', model
-		}
 		switch state.exit_code {
 		case 1:
+			ui.tts.status = 'F'
 			toast(
 				ui,
 				tr(
@@ -171,13 +212,22 @@ tts_tick :: proc(ui: ^Ui_State) {
 		case 3:
 			toast(ui, tr("Couldn't play speech. Check your audio output and try again."))
 		case:
-			toast(ui, tr("Couldn't read this message aloud. Please try again."))
+			if download_only {
+				ui.tts.status = 'E'
+				toast(ui, tr("Couldn't start the speech model download. Please try again."))
+			} else {
+				toast(ui, tr("Couldn't read this message aloud. Please try again."))
+			}
 		}
+	} else if download_only {
+		for &ready in ui.tts.ready {ready = true}
+		if pending.text != "" {tts_play(ui, pending)}
 	}
 }
 
 @(private)
 tts_status :: proc(ui: ^Ui_State) -> string {
+	if ui.tts.download_only && ui.tts.status != 'D' {return tr("Preparing download...")}
 	switch ui.tts.status {
 	case 'D':
 		return tr("Downloading speech model...")

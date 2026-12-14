@@ -752,34 +752,34 @@ settings_folders :: proc(ui: ^Ui_State, width: f32) {
 }
 
 @(private)
-settings_tts_download :: proc(ui: ^Ui_State, model: int) {
-	ready := ui.tts.ready[model]
-	size := TTS_MODEL_SIZES[model]
-	active := int(ui.tts.model) == model
-	if model == 0 {
-		ready = true
-		size = 0
-		for bytes, i in TTS_MODEL_SIZES {
-			size += bytes
-			ready = ready && ui.tts.ready[i]
-		}
-		active = true
+settings_tts_download :: proc(ui: ^Ui_State) {
+	ready := true
+	size: i64
+	for bytes, i in TTS_MODEL_SIZES {
+		size += bytes
+		ready = ready && ui.tts.ready[i]
 	}
+	active :=
+		ui.tts.file != nil &&
+		(ui.tts.download_only || ui.tts.status == 'D' || (!ready && ui.tts.status == 'W'))
+	failed := ui.tts.status == 'F' || ui.tts.status == 'E'
 	label := ready ? tr("Downloaded") : tr("Not downloaded")
-	fraction := f32(ui.tts.percent) / 100
+	fraction: f32
 	if active && ui.tts.status == 'D' {
-		if model == 0 {
-			bytes := f32(TTS_MODEL_SIZES[ui.tts.model]) * fraction
-			for i in 0 ..< int(ui.tts.model) {
-				bytes += f32(TTS_MODEL_SIZES[i])
-			}
-			fraction = bytes / f32(size)
+		bytes := f32(TTS_MODEL_SIZES[ui.tts.model]) * f32(ui.tts.percent) / 100
+		for i in 0 ..< int(ui.tts.model) {
+			bytes += f32(TTS_MODEL_SIZES[i])
 		}
+		fraction = bytes / f32(size)
 		label = fmt.tprintf(tr("Downloading: %d%%"), int(fraction * 100))
 		if ui.tts.percent == 100 {
 			label = tr("Verifying download...")
 		}
-	} else if active && ui.tts.status == 'F' {
+	} else if active {
+		label = tr("Preparing download...")
+	} else if ui.tts.status == 'E' {
+		label = tr("Couldn't start the speech model download. Please try again.")
+	} else if failed {
 		label = tr("Couldn't download speech files. Please try again.")
 	}
 	if nendo.box(nendo.id_local("DownloadStatus"))(
@@ -804,6 +804,25 @@ settings_tts_download :: proc(ui: ^Ui_State, model: int) {
 					) {}
 				}
 			}
+		} else if active {
+			busy_bar("TtsDownloadBusy")
+		} else if ui.tts.file == nil && (!ready || failed) {
+			settings_register("TtsDownload")
+			settings_button(
+				"TtsDownload",
+				failed ? tr("Retry download") : tr("Download model"),
+				ACCENT,
+			)
+		}
+		if active && ui.tts.download_only {
+			settings_register("TtsCancelDownload")
+			settings_button("TtsCancelDownload", tr("Cancel download"))
+		}
+		if ui.tts.pending.text != "" {
+			nendo.text(
+				tr("Speech will play after the download."),
+				{font = FONT_BODY, size = 11, color = TEXT_DIM},
+			)
 		}
 	}
 }
@@ -2203,6 +2222,10 @@ settings_flip :: proc(ui: ^Ui_State, client: ^marmot.Client, id: string) {
 		if !ui.prefs.tts_enabled {
 			tts_stop(ui)
 		}
+	case "TtsDownload":
+		tts_download(ui)
+	case "TtsCancelDownload":
+		if ui.tts.download_only {tts_stop(ui)}
 	case "TgLaunch":
 		when ODIN_OS != .OpenBSD && ODIN_PLATFORM_SUBTARGET != .Android {
 			flip(ui, &ui.prefs.launch_at_login)
@@ -2525,6 +2548,8 @@ handle_settings :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if !mouse_released() {
 		return
 	}
+	model_press := speech_model_press
+	speech_model_press = ""
 	// A click that does not arm or fire a danger control disarms whatever
 	// was waiting. confirm_touch advances the serial when the arm changes.
 	serial := confirm_serial
@@ -2535,6 +2560,7 @@ handle_settings :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 
 	for id in settings_check_ids[:settings_check_count] {
+		if (id == "TtsDownload" || id == "TtsCancelDownload") && model_press != id {continue}
 		if clicked(id) {
 			settings_flip(ui, client, id)
 			return
@@ -2577,7 +2603,7 @@ handle_settings :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				}
 			}
 		}
-		if ui.prefs.tts_enabled {
+		if TTS_AVAILABLE && ui.prefs.tts_enabled {
 			for _, i in TTS_VOICES {
 				if clicked(fmt.tprintf("TtsPreview%d", i)) {
 					ui.prefs.tts_voice = i
@@ -2586,7 +2612,7 @@ handle_settings :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 					return
 				}
 				if nendo.pointer_over(nendo.id("TtsVoice", u32(i))) {
-					tts_stop(ui)
+					tts_stop(ui, keep_download = true)
 					ui.prefs.tts_voice = i
 					save_settings(ui)
 					return

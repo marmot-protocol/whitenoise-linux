@@ -52,6 +52,7 @@ mobile_settings_viewport :: proc(t: ^testing.T) {
 				section: Settings_Section,
 				id:      string,
 			}{{.Advanced, "TgRestore"}, {.Language, "DateFmtCol"}, {.Chats, "QuickReset"}, {.Folders, "SettingsFolderNew"}, {.Language, "SttModel"}, {.Language, "TtsPreview0"}, {.Connection, "AddInboxBtn"}, {.Connection, "GitClientChoices"}, {.Account, "SettingsCopyNpub"}, {.Account, "KpRefresh"}, {.Account, "VaultPwBtn"}, {.Appearance, "ThemeEditBtn"}, {.Notifications, "NotifyTest"}, {.Privacy, "ImportBtn"}, {.Connection, "MapBrowserChoices"}, {.Advanced, "AuditRefresh"}, {.Advanced, "TgDevMode"}, {.Help, "AboutCredits"}, {.Help, "SupportChat"}, {.Agents, "AgentDocs"}, {.Debug, "DebugSnapshotGroup"}, {.KP, "KpMineRefresh"}}) {
+			if !TTS_AVAILABLE && target.id == "TtsPreview0" {continue}
 			ui.prefs.dev_mode = target.section == .Debug || target.section == .KP
 			settings_open(&ui, nil, target.section)
 			for _ in 0 ..< 3 {settings_test_frame(&ui)}
