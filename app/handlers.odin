@@ -21,6 +21,9 @@ auth_cancel :: proc(ui: ^Ui_State) -> bool {
 	delete(ui.login_error); ui.login_error = ""
 	login_input_error = false
 	if auth_job == nil {return true}
+	if ui.login_method == .Menu && (starter || auth_job.method == .Local) && login_first_run(ui) {
+		login_menu_return = starter ? "LoginCreate" : "LoginLocal"
+	}
 	if auth_job.reviewing || (starter && auth_job.starter_phase != .Prepare) {
 		if starter {
 			kb_focus = ""
@@ -143,10 +146,21 @@ login_back :: proc(ui: ^Ui_State) {
 	case .Existing, .Create, .Local:
 		ui.login_method = .Menu
 	case .Import, .Bunker, .Pair:
-		ui.login_method = .Existing
+		if login_first_run(ui) {
+			kb_focus =
+				ui.login_method == .Import ? "LoginImportBtn" : ui.login_method == .Bunker ? "LoginBunkerBtn" : "LoginPairBtn"
+			ui.login_method = .Menu
+		} else {
+			ui.login_method = .Existing
+		}
 	}
 	login_clear_form(ui)
 	login_pair_clear(ui)
+}
+
+@(private = "file")
+login_activated :: proc(id: string, key: Control_Key) -> bool {
+	return (key == .Pressed && kb_focus == id) || clicked(id)
 }
 
 handle_login :: proc(ui: ^Ui_State, client: ^marmot.Client) {
@@ -160,9 +174,31 @@ handle_login :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if ui.account_ref != "" && !ui.add_account_open {
 		return
 	}
+	first_menu := ui.login_method == .Menu && auth_job == nil && login_first_run(ui)
+	key: Control_Key
+	if first_menu && !ui.socks5_login_open && !ui.picking_backup {
+		order := [?]string {
+			"LoginLocal",
+			"LoginCreate",
+			"LoginImportBtn",
+			"LoginBunkerBtn",
+			"LoginPairBtn",
+			"LoginBackup",
+			"LoginProxy",
+		}
+		count := 0
+		for id in order {
+			if !nendo.element(nendo.id(id)).found {continue}
+			order[count] = id
+			count += 1
+		}
+		key = control_keys(order[:count])
+		if key == .Moved {login_reveal_frames = 2}
+	}
 	// Proxy setup remains available if runtime construction failed, and before
 	// creating or connecting an identity.
-	if clicked("LoginProxy") {
+	if login_activated("LoginProxy", key) {
+		if scroll := nendo.scroll(nendo.id("LoginCard")); scroll.found {scroll.position.y = 0}
 		ui.socks5_login_open = true
 		return
 	}
@@ -170,6 +206,7 @@ handle_login :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		if clicked("LoginProxyBack") || rl.IsKeyPressed(.ESCAPE) {
 			ui.socks5_login_open = false
 			ui.focus = .Compose
+			if first_menu {login_menu_return = "LoginProxy"}
 			return
 		}
 		if clicked("TgSocks5") {settings_flip(ui, client, "TgSocks5")}
@@ -186,7 +223,8 @@ handle_login :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if auth_job == nil &&
 	   ui.backup_job == nil &&
 	   ui.login_method == .Menu &&
-	   clicked("LoginBackup") {
+	   login_activated("LoginBackup", key) {
+		if first_menu {login_menu_return = "LoginBackup"}
 		ui.picking_backup = true
 		rl.OpenFileDialog(false)
 		return
@@ -259,18 +297,25 @@ handle_login :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 
 	if ui.login_method == .Menu {
-		if clicked("LoginLocal") && local_signer_found {
+		if login_activated("LoginLocal", key) && local_signer_found {
+			kb_focus = ""
 			login_input_error = false
 			start_auth(ui, client, "", .Local)
-		} else if clicked("LoginCreate") {
+			return
+		}
+		if login_activated("LoginCreate", key) {
+			kb_focus = ""
 			login_input_error = false
 			start_auth(ui, client, "", .Create)
-		} else if clicked("LoginExisting") {
+			return
+		}
+		if clicked("LoginExisting") {
 			ui.login_method = .Existing
 			delete(ui.login_error)
 			ui.login_error = ""
+			return
 		}
-		return
+		if !first_menu {return}
 	}
 	if ui.login_method == .Existing {
 		if account_signing_in() == nil {
@@ -281,13 +326,20 @@ handle_login :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				return
 			}
 		}
-		if clicked("LoginImportBtn") {
+	}
+	if ui.login_method == .Existing || first_menu {
+		if login_activated("LoginImportBtn", key) {
 			ui.login_method = .Import
-		} else if clicked("LoginBunkerBtn") {
+		} else if login_activated("LoginBunkerBtn", key) {
 			ui.login_method = .Bunker
-		} else if clicked("LoginPairBtn") {
+		} else if login_activated("LoginPairBtn", key) {
 			ui.login_method = .Pair
 			append(&ui.login_input, ..transmute([]u8)string(DEFAULT_RELAYS[0]))
+		}
+		if first_menu && ui.login_method != .Menu {
+			delete(ui.login_error)
+			ui.login_error = ""
+			login_input_error = false
 		}
 		return
 	}
