@@ -135,6 +135,8 @@ group_settings_permissions :: proc(t: ^testing.T) {
 		g_ui, g_prefs = nil, nil
 		delete(ui.accounts); delete(ui.chats); delete(ui.members)
 		delete(ui.compose); delete(ui.mention_cands); delete(ui.rename_input)
+		delete(ui.client_status); delete(ui.confirm.arg); delete(ui.confirm.name)
+		confirm_shown = .None
 	}
 	ui.info_tab = .Members
 	ed_set(&ui, &ui.rename_input, "Previous group")
@@ -157,6 +159,8 @@ group_settings_permissions :: proc(t: ^testing.T) {
 	invite_note :: "Only admins can invite people."
 	rename_note :: "Only admins can change this name."
 	timer_note :: "Only admins can change the timer."
+	checking :: "Checking your group role…"
+	unavailable :: "Your group role is unavailable."
 	current_timer := retention_text(ui.group_retention)
 
 	// Include demotion with stale editor/menu state.
@@ -189,6 +193,70 @@ group_settings_permissions :: proc(t: ^testing.T) {
 		testing.expect(t, contains_text(commands, "Admin", exact = true))
 		ui.info_tab = .Settings
 	}
+
+	ui.desc_editing, ui.gpic_menu_open = false, false
+	job := Members_Work {
+		account = "offline-fixture",
+		group   = "test",
+	}
+	previous_job := members_job
+	defer {members_job = previous_job}
+	for loading in ([]bool{true, false}) {
+		// Cached membership is still useful for the roster but can't grant actions.
+		ui.members[0].is_admin = loading
+		ui.group_relays_status = loading ? .Loading : .Failed
+		members_job = loading ? &job : nil
+		for tab in Info_Tab {
+			ui.info_tab = tab
+			commands := build_layout(&ui, 0)
+			testing.expect_value(t, contains_text(commands, checking), loading)
+			testing.expect_value(t, contains_text(commands, unavailable), !loading)
+			testing.expect_value(t, contains_text(commands, current_timer), tab == .Settings)
+			for note in ([]string{invite_note, rename_note, timer_note}) {
+				testing.expect(t, !contains_text(commands, note), note)
+			}
+			for id in ([]string{"InviteBtn", "RenameBtn", "RetentionRow"}) {
+				testing.expect(t, !nendo.element(nendo.id(id)).found, id)
+			}
+		}
+	}
+
+	ui.info_tab = .Settings
+	ui.group_relays_status = .Ready
+	ui.members[0].is_admin = true
+	confirm_ask(&ui, .Retention, "test", "1 day", 86400)
+	ui.group_relays_status = .Failed
+	ticket := op_ticket
+	run_confirm(&ui, nil)
+	testing.expect_value(t, ui.group_retention, u64(7776000))
+	testing.expect_value(t, op_ticket, ticket)
+
+	ui.group_relays_status = .Ready
+	ui.members[0].is_self = false
+	testing.expect(t, contains_text(build_layout(&ui, 0), unavailable))
+
+	ui.chats[0].conversation_kind = .DIRECT
+	ui.info_tab = .Members
+	ui.members[0].is_self = true
+	commands := build_layout(&ui, 0)
+	for note in ([]string{invite_note, rename_note, timer_note, checking, unavailable}) {
+		testing.expect(t, !contains_text(commands, note), note)
+	}
+	testing.expect(t, !nendo.element(nendo.id("InfoNameCard")).found)
+	testing.expect(t, !nendo.element(nendo.id("InfoInviteCard")).found)
+	testing.expect(t, contains_text(commands, current_timer))
+	column := nendo.element(nendo.id("InfoColumn"))
+	timer := nendo.element(nendo.id("InfoTimerCard"))
+	testing.expect(
+		t,
+		column.found &&
+		timer.found &&
+		timer.rect.x == column.rect.x &&
+		timer.rect.width == column.rect.width &&
+		timer.rect.y > column.rect.y &&
+		timer.rect.y + timer.rect.height <= column.rect.y + column.rect.height,
+		"DM timer must stay inside the info column",
+	)
 }
 
 // SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=thread_reply_count_layout
