@@ -104,14 +104,15 @@ gs_local_date_boundaries :: proc(t: ^testing.T) {
 @(test)
 gs_preserves_request_and_removes_each_filter :: proc(t: ^testing.T) {
 	ui := Ui_State {
-		gs_group        = strings.clone("group"),
-		gs_sender       = strings.clone("sender"),
-		gs_attachment   = 2,
-		gs_cursor_at    = 50,
-		gs_cursor_id    = strings.clone("cursor"),
-		gs_cursor_group = strings.clone("group"),
-		gs_more         = true,
-		gs_append       = true,
+		gs_group           = strings.clone("group"),
+		gs_sender_explicit = true,
+		gs_sender          = strings.clone("sender"),
+		gs_attachment      = 2,
+		gs_cursor_at       = 50,
+		gs_cursor_id       = strings.clone("cursor"),
+		gs_cursor_group    = strings.clone("group"),
+		gs_more            = true,
+		gs_append          = true,
 	}
 	append(&ui.gs_input, "literal %_\\")
 	append(&ui.gs_sender_input, "Alice")
@@ -129,7 +130,9 @@ gs_preserves_request_and_removes_each_filter :: proc(t: ^testing.T) {
 	gs_close(&ui)
 	gs_open_modal(&ui)
 	testing.expect_value(t, string(ui.gs_input[:]), "literal %_\\")
-	testing.expect_value(t, ui.gs_hits[0].msg_id, "message")
+	if testing.expect_value(t, len(ui.gs_hits), 1) {
+		testing.expect_value(t, ui.gs_hits[0].msg_id, "message")
+	}
 	testing.expect_value(t, ui.gs_cursor_id, "cursor")
 	testing.expect(t, ui.gs_more && ui.gs_append)
 	gs_remove_filter(&ui, 3)

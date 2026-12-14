@@ -1175,7 +1175,7 @@ app_main :: proc() {
 			case "accounts":
 				ui.accounts_open = true
 			case "gsearch":
-				gs_open_modal(&ui)
+				gs_open_modal(&ui, client)
 			case "peer":
 				test_peer_pending = true
 				if len(ui.chats) > 0 {
@@ -1931,7 +1931,7 @@ app_main :: proc() {
 			   !ui.add_account_open &&
 			   !settings_modal(&ui) &&
 			   ((ctrl_down() && rl.IsKeyPressed(.K)) || clicked("GSearchBtn")) {
-				gs_open_modal(&ui)
+				gs_open_modal(&ui, client)
 			} else if ui.account_ref != "" &&
 			   ui.page == .Chats &&
 			   !ui.add_account_open &&

@@ -871,6 +871,7 @@ Ui_State :: struct {
 	gs_account:                            string, // request and catalog owner
 	gs_group, gs_sender:                   string, // stable group id and validated sender hex
 	gs_sender_explicit:                    bool, // chosen from the picker or entered as a public key
+	gs_sender_match:                       Gs_Sender_Match,
 	gs_sender_input, gs_since, gs_until:   [dynamic]u8,
 	gs_attachment:                         u32, // 0 any, 1 image, 2 video, 3 audio, 4 file, 5 attachment
 	gs_more, gs_loading, gs_append:        bool,

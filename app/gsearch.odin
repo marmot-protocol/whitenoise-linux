@@ -172,6 +172,7 @@ gs_check_account :: proc(ui: ^Ui_State) {
 	for id in ui.gs_senders {delete(id)}
 	clear(&ui.gs_senders)
 	ui.gs_filters_open, ui.gs_sender_explicit = false, false
+	ui.gs_sender_match = .Matched
 	delete(ui.gs_flash_id); ui.gs_flash_id = ""
 	delete(ui.gs_flash_group); ui.gs_flash_group = ""
 	ui.gs_flash_until = 0
@@ -186,14 +187,14 @@ gs_check_account :: proc(ui: ^Ui_State) {
 	ui.gs_account = strings.clone(ui.account_ref)
 }
 
-gs_open_modal :: proc(ui: ^Ui_State) {
+gs_open_modal :: proc(ui: ^Ui_State, client: ^marmot.Client = nil) {
 	gs_check_account(ui)
 	ui.gs_open = true
 	ui.focus = .GSearch
 	ui.gs_picker, ui.gs_result = 0, 0
 	for contact in ui.contacts {gs_add_sender(ui, contact.id_hex)}
 	for member in ui.members {gs_add_sender(ui, member.id_hex)}
-	if len(ui.gs_chats) == 0 {ui.gs_resume = true}
+	if !gs_recheck_sender(ui, client) && len(ui.gs_chats) == 0 {ui.gs_resume = true}
 }
 
 gs_close :: proc(ui: ^Ui_State) {
@@ -412,26 +413,61 @@ gs_reset_page :: proc(ui: ^Ui_State) {
 	delete(ui.gs_cursor_group); ui.gs_cursor_group = ""
 }
 
+@(private = "file")
+gs_update_sender :: proc(ui: ^Ui_State) -> bool {
+	key, match := gs_sender_key(ui)
+	if match == .Public_Key {
+		ed_set(ui, &ui.gs_sender_input, gs_sender_label(ui, key))
+		ui.gs_sender_explicit = true
+		match = .Matched
+	}
+	if key != ui.gs_sender {
+		sender := strings.clone(key)
+		delete(ui.gs_sender); ui.gs_sender = sender
+	} else if match == ui.gs_sender_match {return false}
+	ui.gs_sender_match = match
+	return true
+}
+
 gs_refresh :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	gs_check_account(ui)
+	gs_update_sender(ui)
+	gs_refresh_results(ui, client)
+}
+
+@(private)
+gs_recheck_sender :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
+	if !ui.gs_open ||
+	   ui.gs_sender_explicit ||
+	   len(ui.gs_sender_input) == 0 ||
+	   !gs_update_sender(ui) {return false}
+	gs_refresh_results(ui, client)
+	return true
+}
+
+@(private = "file")
+gs_refresh_results :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	gs_clear_hits(ui)
 	gs_reset_page(ui)
 	ui.gs_resume = false
 	delete(ui.gs_error); ui.gs_error = ""
-	key, match := gs_sender_key(ui)
-	sender := strings.clone(key)
-	delete(ui.gs_sender); ui.gs_sender = sender
-	if match == .Public_Key {
-		ed_set(ui, &ui.gs_sender_input, gs_sender_label(ui, sender))
-		ui.gs_sender_explicit = true
-	}
-	_, _, dates_valid := gs_dates(ui)
 	ui.gs_loading = false
-	if match != .Matched && match != .Public_Key {
-		ui.gs_error = strings.clone(tr("Choose a known sender or enter a public key."))
+	switch ui.gs_sender_match {
+	case .Unmatched:
+		ui.gs_error = strings.clone(
+			tr(
+				"Couldn't find a sender with that name. Check the name or choose from Known senders.",
+			),
+		)
 		return
+	case .Ambiguous:
+		ui.gs_error = strings.clone(
+			tr("Several senders have that name. Choose a person from Known senders."),
+		)
+		return
+	case .Matched, .Public_Key:
 	}
-	if !dates_valid {
+	if _, _, valid := gs_dates(ui); !valid {
 		ui.gs_error = fmt.aprintf(
 			tr("Enter dates like %s, with the start on or before the end."),
 			gs_date_example(),
@@ -733,8 +769,7 @@ gs_field :: proc(ui: ^Ui_State, id: string, buf: ^[dynamic]u8, hint: string, foc
 }
 
 gsearch_modal :: proc(ui: ^Ui_State) {
-	_, match := gs_sender_key(ui)
-	sender_valid := match == .Matched || match == .Public_Key
+	sender_valid := ui.gs_sender_match == .Matched
 	_, _, dates_valid := gs_dates(ui)
 	modal_width := modal_w(nendo.id("GsModal"), 560)
 	if nendo.box(nendo.id("GsModal"))(
@@ -975,8 +1010,7 @@ handle_gsearch :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 	if ui.gs_resume {
 		ui.gs_resume = false
-		ui.gs_loading = true
-		search_request(ui, client, .Global)
+		if ui.gs_error == "" {search_request(ui, client, .Global)}
 	}
 	if ui.gs_picker != 0 {
 		if mouse_released() {
