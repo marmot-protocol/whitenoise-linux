@@ -17,6 +17,12 @@ Search_Kind :: enum {
 	Mentions,
 }
 @(private)
+Search_Catalog :: struct {
+	profiles:    map[string]Profile_Info, // keys borrow the roster
+	ready, only: bool,
+}
+
+@(private)
 Search_Job :: struct {
 	worker:         ^thread.Thread,
 	client:         ^marmot.Client,
@@ -42,6 +48,7 @@ Search_Job :: struct {
 	chats:          ^marmot.Presented_Chat_List,
 	members:        map[string][]string, // current rosters for legacy conversation classification
 	read_chats:     bool,
+	catalog:        Search_Catalog,
 	err:            string,
 	ready:          bool,
 }
@@ -64,6 +71,8 @@ search_free :: proc(job: ^Search_Job) {
 	for page in job.pages {marmot.timeline_page_free(page)}
 	delete(job.pages)
 	if job.chats != nil {marmot.presented_chat_list_free(job.chats)}
+	for _, info in job.catalog.profiles {profile_info_free(info)}
+	delete(job.catalog.profiles)
 	chat_members_free(&job.members)
 	delete(job.account); delete(job.input); delete(job.err)
 	delete(job.group); delete(job.sender); delete(job.cursor_id); delete(job.next_id)
@@ -371,13 +380,23 @@ search_global_page :: proc(job: ^Search_Job, account: cstring) {
 			marmot.app_group_member_record_list_free(list)
 			job.members[strings.clone(group)] = ids
 		}
+		for _, ids in job.members {
+			for id in ids {
+				if sync.atomic_load(&job.cancel) {return}
+				if id == job.account || id in job.catalog.profiles {continue}
+				info, _ := read_profile(job.client, id, name_only = true)
+				job.catalog.profiles[id] = info
+			}
+		}
+		job.catalog.ready = true
 	}
-	if job.input == "" &&
-	   job.group == "" &&
-	   job.sender == "" &&
-	   job.since == 0 &&
-	   job.until == 0 &&
-	   job.attachment == 0 {return}
+	if job.catalog.only ||
+	   (job.input == "" &&
+			   job.group == "" &&
+			   job.sender == "" &&
+			   job.since == 0 &&
+			   job.until == 0 &&
+			   job.attachment == 0) {return}
 	query := marmot.Timeline_Message_Query {
 		search            = strings.clone_to_cstring(job.input, context.temp_allocator),
 		has_limit         = true,
@@ -455,6 +474,7 @@ search_current :: proc(job: ^Search_Job, ui: ^Ui_State) -> bool {
 	input :=
 		job.kind == .Mentions ? "" : job.kind == .Global ? string(ui.gs_input[:]) : string(ui.sidebar_filter[:])
 	if job.kind == .Global {
+		if job.catalog.only {return false}
 		since, until, valid := gs_dates(ui)
 		if !valid ||
 		   ui.gs_error != "" ||
@@ -488,6 +508,30 @@ search_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		}
 		if job != nil && job.worker == nil && job.ready {
 			job.ready = false
+			catalog_current :=
+				kind == .Global &&
+				ui.gs_open &&
+				job.account == ui.account_ref &&
+				job.revision == search_revision &&
+				!sync.atomic_load(&job.cancel)
+			if catalog_current && job.catalog.only {ui.gs_loading = false}
+			if catalog_current && job.catalog.ready {
+				job.read_chats, job.catalog.ready = false, false
+				for id, info in job.catalog.profiles {
+					profile_info(client, id)
+					profile_adopt_name(ui, id, info.name, info.name_at)
+					gs_add_sender(ui, id)
+				}
+				delete(job.catalog.profiles); job.catalog.profiles = nil
+				fresh := make([dynamic]Chat_Row_Ui, 0, int(job.chats.rows_len))
+				for &row in job.chats.rows[:job.chats.rows_len] {
+					group := string(row.row.group_id_hex)
+					if notes_destination(ui, group) != group {continue}
+					append(&fresh, row_to_ui(client, &row, ui.account_ref, members = job.members))
+				}
+				chats_replace(&ui.gs_chats, fresh)
+				if gs_recheck_sender(ui, client) {continue}
+			}
 			if search_current(job, ui) {
 				if job.err != "" {
 					if kind == .Global {
@@ -511,29 +555,6 @@ search_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 					if kind != .Sidebar {
 						if kind == .Global {
 							if !job.append_page {gs_clear_hits(ui)}
-							if job.chats != nil {
-								fresh := make([dynamic]Chat_Row_Ui, 0, int(job.chats.rows_len))
-								for &row in job.chats.rows[:job.chats.rows_len] {
-									group := string(row.row.group_id_hex)
-									if notes_destination(ui, group) != group {continue}
-									append(
-										&fresh,
-										row_to_ui(
-											client,
-											&row,
-											ui.account_ref,
-											members = job.members,
-										),
-									)
-								}
-								chats_replace(&ui.gs_chats, fresh)
-								for _, ids in job.members {
-									for id in ids {
-										profile_label(client, id)
-										gs_add_sender(ui, id)
-									}
-								}
-							}
 							for chat in ui.gs_chats {titles[chat.group_id] = chat.title}
 							ui.gs_loading, ui.gs_more = false, job.more
 							ui.gs_cursor_at = job.next_at
