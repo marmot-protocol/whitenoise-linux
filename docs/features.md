@@ -321,7 +321,7 @@ PDFs:
 
 M4A files use the audio card and its Transcribe button, including attachments labeled `video/mp4` by another client.
 
-SVG attachments show as images in the album; click one to open it larger in the lightbox. The drawing never runs scripts or loads anything outside the file: images embedded as `data:` URLs draw, while links to other files or addresses are left out. Text uses the bundled Liberation faces, so a font the drawing names falls back to them, and characters they lack (Chinese, Japanese or Korean, for example) do not draw.
+SVG attachments show as images in the album. Open one in the lightbox to see it larger or choose **Copy image** to copy it as a PNG. The drawing never runs scripts or loads anything outside the file: images embedded as `data:` URLs draw, while links to other files or addresses are left out. Text uses the bundled Liberation faces, so a font the drawing names falls back to them, and characters they lack (Chinese, Japanese or Korean, for example) do not draw.
 
 GLB attachments open as static 3D scenes with orbit, zoom, and the model inspector:
 

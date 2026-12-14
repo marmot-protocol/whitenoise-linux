@@ -109,7 +109,7 @@ Individual callers can impose smaller limits than the table.
 <details>
 <summary><b>Per-helper details, from pixels to cartridges</b></summary>
 
-**`wn-image`.** The app sends compressed bytes and accepts only bounded RGBA pixels. The parent checks the response dimensions, byte count, end of stream and exit status, and kills the helper after ten seconds. SVG is drawn by resvg, linked into this helper only, and only when the request names an edge to draw at: attachment tiles and the lightbox do, while profile pictures, group images, emoji and link cards refuse SVG. resvg runs no scripts and makes no network requests; `<image>` draws only `data:` URLs, never file paths, and text uses the embedded Liberation faces rather than host fonts.
+**`wn-image`.** The app sends compressed bytes and accepts only bounded RGBA pixels. The parent checks the response dimensions, byte count, end of stream and exit status, and kills the helper after ten seconds. Only attachment tiles, the lightbox, and its **Copy image** action request SVG rendering. Profile pictures, group images, emoji, and link cards refuse SVG. resvg is linked only into this helper. It runs no scripts and makes no network requests. `<image>` draws only `data:` URLs, and text uses the embedded Liberation faces rather than host fonts.
 
 **`wn-archive`.** The parent validates every metadata record before publishing it. Neither side writes extracted files to disk. Links and libarchive filters requiring external programs are rejected.
 
