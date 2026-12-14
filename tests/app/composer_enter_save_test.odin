@@ -28,7 +28,9 @@ composer_enter_saves_nonempty_edit :: proc(t: ^testing.T) {
 	if !testing.expect_value(t, restore_test_deployment(&deployment), marmot.Status.OK) {return}
 	defer marmot.deployment_free(deployment)
 	client: ^marmot.Client
+	store := vault_secret_store()
 	options := marmot.Client_Options {
+		store        = &store,
 		relay_policy = 1,
 	}
 	relays := []cstring{"wss://127.0.0.1:9"}
