@@ -171,6 +171,30 @@ relay_onion_policy :: proc(client: ^marmot.Client, url: string) -> Relay_Onion_P
 	return .Other
 }
 
+@(private = "file")
+fetch_onion_warning :: proc(ui: ^Ui_State) -> string {
+	// Curl may inherit another proxy. Even a configured proxy may not support Tor.
+	active := os.get_env("WN_SOCKS5_PROXY", context.temp_allocator)
+	if socks5_proxy_valid(active) {
+		if active != ui.prefs.socks5_proxy {
+			return tr(
+				"Your saved SOCKS5 changes won't apply until you restart White Noise. This onion relay needs a proxy that can reach Tor.",
+			)
+		}
+		return tr(
+			"The SOCKS5 proxy from startup is active. Saved changes take effect after you restart White Noise. This onion relay needs a proxy that can reach Tor.",
+		)
+	}
+	if socks5_proxy_valid(ui.prefs.socks5_proxy) {
+		return tr(
+			"Your saved SOCKS5 proxy isn't active yet. Restart White Noise to apply it. This onion relay needs a proxy that can reach Tor.",
+		)
+	}
+	return tr(
+		"White Noise has no active SOCKS5 proxy configured. This onion relay needs a proxy that can reach Tor.",
+	)
+}
+
 // ── Render ──────────────────────────────────────────────────────────
 
 settings_network :: proc(ui: ^Ui_State) {
@@ -899,12 +923,8 @@ relay_list_contains :: proc(relays: []string, input: []u8) -> bool {
 // relays, ports and paths, but reject malformed authorities before saving.
 @(private)
 fetch_relay_valid :: proc(url: string) -> bool {
-	rest: string
-	if len(url) >= 6 &&
-	   strings.equal_fold(
-		   url[:6],
-		   "wss://",
-	   ) {rest = url[6:]} else if len(url) >= 5 && strings.equal_fold(url[:5], "ws://") {rest = url[5:]} else {return false}
+	authority := relay_authority(url)
+	if authority == "" {return false}
 	for ch, i in url {
 		if unicode.is_space(ch) ||
 		   unicode.is_control(ch) ||
@@ -918,11 +938,6 @@ fetch_relay_valid :: proc(url: string) -> bool {
 			}
 		}
 	}
-	end := len(rest)
-	for ch, i in rest {
-		if ch == '/' || ch == '?' || ch == '#' {end = i; break}
-	}
-	authority := rest[:end]
 	if at := strings.index_byte(authority, '@'); at >= 0 {
 		if strings.count(authority, "@") != 1 {return false}
 		authority = authority[at + 1:]
@@ -1069,9 +1084,13 @@ handle_network :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		}
 		// The websocket shim selects TLS using the lowercase scheme.
 		scheme := relay[2] == ':' ? "ws://" : "wss://"
+		// Only classify the authority. Event-fetch paths aren't subject to SDK relay rules.
+		host_url := relay[:len(scheme) + len(relay_authority(relay))]
+		onion := relay_onion_policy(client, host_url) == .Onion
 		append(&ui.prefs.fetch_relays, strings.concatenate({scheme, relay[len(scheme):]}))
 		clear(&ui.fetch_input)
 		save_settings(ui)
+		if onion {set_status(ui, fetch_onion_warning(ui), .Info)}
 		return
 	}
 	for i in 0 ..< len(ui.prefs.fetch_relays) {
