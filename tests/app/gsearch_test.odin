@@ -903,6 +903,7 @@ gs_reopens_sender_filter :: proc(t: ^testing.T) {
 	ui := Ui_State {
 		account_ref = "own",
 		gs_account = strings.clone("own"),
+		gs_catalog_revision = search_revision,
 		profile = {name = "Alice"},
 		gs_sender = strings.clone("own"),
 		gs_cursor_id = strings.clone("old page"),
@@ -952,6 +953,61 @@ gs_reopens_sender_filter :: proc(t: ^testing.T) {
 	testing.expect_value(t, ui.gs_sender_match, Gs_Sender_Match.Ambiguous)
 	testing.expect(t, ui.gs_error != "" && ui.gs_sender == "")
 	testing.expect(t, slice.contains(ui.gs_senders[:], "new contact"))
+}
+
+@(test)
+gs_reloads_stale_sender_catalog :: proc(t: ^testing.T) {
+	if !test_isolated("gs_reloads_stale_sender_catalog") {return}
+	context.allocator = runtime.default_context().allocator
+	dir, err := os.make_directory_temp("", "wn-search-catalog-*", context.temp_allocator)
+	if !testing.expect_value(t, err, nil) {return}
+	defer os.remove_all(dir)
+	deployment: ^marmot.Deployment
+	if !testing.expect_value(t, marmot.deployment_white_noise(&deployment), .OK) {return}
+	defer marmot.deployment_free(deployment)
+	client: ^marmot.Client
+	if !testing.expect_value(
+		t,
+		marmot.client_new(
+			strings.clone_to_cstring(dir, context.temp_allocator),
+			nil,
+			0,
+			deployment,
+			&client,
+		),
+		.OK,
+	) {return}
+	defer marmot.client_free(client)
+	defer search_stop()
+
+	memory: []u8
+	previous := nendo.current_context()
+	init_layout(&memory, 512, {390, 470})
+	defer {nendo.set_context(previous); delete(memory)}
+	ui := Ui_State {
+		account_ref         = "account",
+		gs_account          = strings.clone("account"),
+		gs_open             = true,
+		gs_catalog_revision = search_revision,
+	}
+	append(&ui.gs_chats, Chat_Row_Ui{group_id = "existing"})
+	append(&ui.gs_sender_input, "Unknown sender")
+	defer {
+		delete(ui.gs_account); delete(ui.gs_chats); delete(ui.gs_sender_input); delete(ui.gs_error)
+	}
+	gs_refresh(&ui, client)
+	testing.expect(t, ui.gs_error != "" && !ui.gs_loading)
+
+	search_revision += 1
+	search_drain(&ui, client)
+	testing.expect(t, ui.gs_error != "" && ui.gs_loading && len(ui.gs_hits) == 0)
+	search_stop()
+	ui.gs_loading = false
+
+	gs_close(&ui)
+	gs_open_modal(&ui, client)
+	handle_gsearch(&ui, client)
+	testing.expect(t, ui.gs_error != "" && ui.gs_loading && len(ui.gs_hits) == 0)
 }
 
 @(test)
