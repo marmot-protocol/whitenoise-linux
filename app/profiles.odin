@@ -32,6 +32,7 @@ import rl "sdlrl"
 // One account's cached kind-0 essentials; empty strings when unknown.
 Profile_Info :: struct {
 	name:    string,
+	name_at: time.Tick,
 	pic_url: string,
 	nip05:   string,
 	about:   string,
@@ -135,8 +136,15 @@ profile_info :: proc(client: ^marmot.Client, hex: string) -> Profile_Info {
 }
 
 // One kind-0 read straight out of marmot's cache, no memo.
-@(private = "file")
-read_profile :: proc(client: ^marmot.Client, hex: string) -> (Profile_Info, bool) {
+@(private)
+read_profile :: proc(
+	client: ^marmot.Client,
+	hex: string,
+	name_only := false,
+) -> (
+	Profile_Info,
+	bool,
+) {
 	timing_start := time.tick_now()
 	defer local_timing_end(.profile_read, timing_start)
 	info: Profile_Info
@@ -151,14 +159,15 @@ read_profile :: proc(client: ^marmot.Client, hex: string) -> (Profile_Info, bool
 		} else if meta.name != nil && len(string(meta.name)) > 0 {
 			info.name = strings.clone(string(meta.name))
 		}
-		if meta.picture != nil {
-			info.pic_url = strings.clone(string(meta.picture))
+		if !name_only {
+			if meta.picture != nil {info.pic_url = strings.clone(string(meta.picture))}
+			if meta.nip05 != nil {info.nip05 = strings.clone(string(meta.nip05))}
+			if meta.about != nil {info.about = strings.clone(string(meta.about))}
+			if meta.banner != nil {info.banner = strings.clone(string(meta.banner))}
 		}
-		if meta.nip05 != nil {info.nip05 = strings.clone(string(meta.nip05))}
-		if meta.about != nil {info.about = strings.clone(string(meta.about))}
-		if meta.banner != nil {info.banner = strings.clone(string(meta.banner))}
 		marmot.user_profile_metadata_free(meta)
 	}
+	info.name_at = timing_start
 	return info, true
 }
 
@@ -235,12 +244,14 @@ register_starter_pic :: proc(hex: string, name: string, url: string, image: rl.I
 		profile_info_free(old)
 		profile_cache[hex] = {
 			name    = strings.clone(name),
+			name_at = time.tick_now(),
 			pic_url = pic_url,
 		}
 	} else {
 		key := strings.clone(hex)
 		profile_cache[key] = {
 			name    = strings.clone(name),
+			name_at = time.tick_now(),
 			pic_url = pic_url,
 		}
 		append(&profile_order, key)
@@ -388,7 +399,9 @@ drain_refresh :: proc(client: ^marmot.Client, ui: ^Ui_State) {
 			delete_key(&profile_pending_ids, hex)
 			if batch.ok[i] {
 				changed = update_profile(ui, hex, batch.infos[i]) || changed
-				if batch.infos[i] == (Profile_Info{}) {queue_refresh(client, hex)}
+				if batch.infos[i] == (Profile_Info{name_at = batch.infos[i].name_at}) {
+					queue_refresh(client, hex)
+				}
 			}
 			delete(hex)
 		}
@@ -424,15 +437,46 @@ drain_refresh :: proc(client: ^marmot.Client, ui: ^Ui_State) {
 	thread.start(batch.worker)
 }
 
+@(private)
+profile_adopt_name :: proc(ui: ^Ui_State, hex, name: string, at: time.Tick) {
+	if at == {} || time.tick_diff(at, profile_cache[hex].name_at) > 0 {
+		delete(name)
+		return
+	}
+	info := profile_info(nil, hex)
+	old_name := info.name
+	info.name, info.name_at = name, at
+	profile_cache[hex] = info
+	if old_name != name {profile_apply_labels(ui, hex, info, name_only = true)}
+	delete(old_name)
+}
+
 // Takes ownership of info. Keep unchanged strings and UI editor indices stable.
 @(private)
-update_profile :: proc(ui: ^Ui_State, hex: string, info: Profile_Info) -> bool {
+update_profile :: proc(ui: ^Ui_State, hex: string, snapshot: Profile_Info) -> bool {
 	old := profile_cache[hex]
+	info := snapshot
+	keep_name := time.tick_diff(info.name_at, old.name_at) > 0
+	if keep_name {
+		delete(info.name)
+		info.name, info.name_at = old.name, old.name_at
+	}
+	old.name_at = info.name_at
 	if old == info {
+		profile_cache[hex] = old
+		if keep_name {info.name = ""}
 		profile_info_free(info)
 		return false
 	}
 	profile_cache[hex] = info
+	profile_apply_labels(ui, hex, info)
+	if keep_name {old.name = ""}
+	profile_info_free(old)
+	return true
+}
+
+@(private = "file")
+profile_apply_labels :: proc(ui: ^Ui_State, hex: string, info: Profile_Info, name_only := false) {
 	wrap_flush = true
 	name := profile_label(nil, hex)
 	for &member in ui.members {
@@ -444,32 +488,40 @@ update_profile :: proc(ui: ^Ui_State, hex: string, info: Profile_Info) -> bool {
 			label = nick
 		}
 		delete(member.name)
-		delete(member.pic_url)
 		member.name = strings.clone(label)
-		member.pic_url = strings.clone(info.pic_url)
+		if !name_only {
+			delete(member.pic_url)
+			member.pic_url = strings.clone(info.pic_url)
+		}
 	}
 	for &contact in ui.contacts {
 		if contact.id_hex != hex {
 			continue
 		}
 		delete(contact.name)
-		delete(contact.pic_url)
 		contact.name = strings.clone(name)
-		contact.pic_url = strings.clone(info.pic_url)
+		if !name_only {
+			delete(contact.pic_url)
+			contact.pic_url = strings.clone(info.pic_url)
+		}
 	}
 	if ui.profile_contact.id_hex == hex {
 		delete(ui.profile_contact.name)
-		delete(ui.profile_contact.pic_url)
 		ui.profile_contact.name = strings.clone(name)
-		ui.profile_contact.pic_url = strings.clone(info.pic_url)
+		if !name_only {
+			delete(ui.profile_contact.pic_url)
+			ui.profile_contact.pic_url = strings.clone(info.pic_url)
+		}
 	}
 	if ui.peer_hex == hex {
 		delete(ui.peer_name)
-		delete(ui.peer_pic)
 		ui.peer_name = strings.clone(len(ui.nicknames[hex]) > 0 ? ui.nicknames[hex] : name)
-		ui.peer_pic = strings.clone(info.pic_url)
+		if !name_only {
+			delete(ui.peer_pic)
+			ui.peer_pic = strings.clone(info.pic_url)
+		}
 	}
-	if ui.account_ref == hex {
+	if ui.account_ref == hex && !name_only {
 		// my_pic_url can borrow the old memo; replace it before freeing that memo.
 		ui.my_pic_url = info.pic_url
 	}
@@ -478,12 +530,12 @@ update_profile :: proc(ui: ^Ui_State, hex: string, info: Profile_Info) -> bool {
 			continue
 		}
 		delete(account.name)
-		delete(account.pic_url)
 		account.name = strings.clone(name)
-		account.pic_url = strings.clone(info.pic_url)
+		if !name_only {
+			delete(account.pic_url)
+			account.pic_url = strings.clone(info.pic_url)
+		}
 	}
-	profile_info_free(old)
-	return true
 }
 
 // ── Picture fetch pipeline ──────────────────────────────────────────
