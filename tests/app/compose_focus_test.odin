@@ -75,6 +75,21 @@ compose_up_edits_latest_own :: proc(t: ^testing.T) {
 	press_up(&ui, &client)
 	testing.expect_value(t, ui.editing, "e")
 	testing.expect_value(t, string(ui.compose[:]), "in thread")
+
+	clear_edit_target(&ui)
+	clear(&ui.compose)
+	clear(&ui.thread_stack)
+	ui.notes_primary = "g"
+	append(&ui.notes_groups, "g", "older-notes")
+	append(&ui.notes_reinitialized, "older-notes")
+	defer {delete(ui.notes_groups); delete(ui.notes_reinitialized)}
+	append(
+		&ui.messages,
+		Msg_Ui{id = "closed", group = "older-notes", body = "Read only", mine = true},
+	)
+	press_up(&ui, &client)
+	testing.expect_value(t, ui.editing, "b")
+	testing.expect_value(t, string(ui.compose[:]), "latest")
 }
 
 // Reply and Edit from the context menu hand the keyboard to the composer.

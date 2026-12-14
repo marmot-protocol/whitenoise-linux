@@ -2102,6 +2102,7 @@ row_to_ui :: proc(
 		archived            = row.archived,
 		pending             = row.pending_confirmation,
 		departed            = row.self_membership != .MEMBER,
+		reinitialized       = row.lifecycle_state == .REINITIALIZED,
 		accepted            = !row.pending_confirmation && row.self_membership == .MEMBER && !row.leave_request_pending,
 		stable              = row.lifecycle_state == .STABLE,
 		tick                = tick,
@@ -2286,6 +2287,7 @@ chat_list_apply :: proc(ui: ^Ui_State, job: ^Chat_List_Work) {
 		gs_keep_open_chat(ui, selected_group)
 		if len(ui.chats) > count {ui.selected = count}
 	}
+	if ui.selected >= 0 {close_reinitialized_composer(ui)}
 	if ui.notes_open_pending {
 		ui.notes_open_pending = false
 		if ui.page == .Chats && !notes_open_selected(ui, job.client) {
