@@ -279,7 +279,11 @@ thread_offline_retry_preflights_destination :: proc(t: ^testing.T) {
 		account_ref = account,
 	}
 	append(&ui.accounts, Account_Row_Ui{id_hex = account})
-	append(&ui.chats, Chat_Row_Ui{group_id = "not-a-group-id"})
+	append(
+		&ui.chats,
+		Chat_Row_Ui{group_id = "not-a-group-id"},
+		Chat_Row_Ui{group_id = group, reinitialized = true},
+	)
 	previous_flush, previous_ticket := next_flush, send_ticket
 	next_flush = {}
 	defer {
@@ -309,6 +313,21 @@ thread_offline_retry_preflights_destination :: proc(t: ^testing.T) {
 	)
 	append(&ui.pending, pending)
 	flush_queued(&ui, client)
+	if !testing.expect_value(t, len(send_threads), 0) {
+		for worker in send_threads {thread.join(worker); thread.destroy(worker)}
+		for done in sends_done {
+			delete(done.err)
+			for id in done.ids {delete(id)}
+			delete(done.ids)
+		}
+		delete(sends_done)
+		sends_done = {}
+		return
+	}
+	testing.expect(t, ui.pending[0].queued && ui.pending[0].attempts == 1)
+	pop(&ui.chats)
+	next_flush = {}
+	flush_queued(&ui, client)
 	if !testing.expect_value(t, len(send_threads), 1) {return}
 	thread.join(send_threads[0])
 	thread.destroy(send_threads[0])
@@ -333,4 +352,28 @@ thread_offline_retry_preflights_destination :: proc(t: ^testing.T) {
 	next_flush = {}
 	flush_queued(&ui, client)
 	testing.expect_value(t, len(send_threads), 0)
+
+	p := &ui.pending[0]
+	p.failed, p.thread_unavailable = false, false
+	append(
+		&sends_done,
+		Send_Done {
+			ticket = p.ticket,
+			group_read_only = true,
+			err = strings.clone("Chat is read-only"),
+		},
+	)
+	drain_sends(&ui, client)
+	if !testing.expect_value(t, len(ui.pending), 1) {return}
+	free_pending(&ui.pending[0])
+	clear(&ui.pending)
+	load_offline(&ui)
+	if !testing.expect_value(t, len(ui.pending), 1) {return}
+	restored := &ui.pending[0]
+	testing.expect(t, restored.failed && !restored.queued)
+	testing.expect(t, !pending_send_allowed(&ui, restored^))
+	testing.expect_value(t, restored.body, "old caption")
+	if testing.expect_value(t, len(restored.atts), 1) {
+		testing.expect_value(t, restored.atts[0].name, "file.txt")
+	}
 }
