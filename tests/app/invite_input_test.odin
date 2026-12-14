@@ -26,13 +26,14 @@ invite_input_dispatch :: proc(t: ^testing.T) {
 	init_layout(&memory, 32768, {1024, 700})
 	defer {nendo.set_context(previous); delete(memory)}
 	ui := Ui_State {
-		show_members     = true,
-		info_tab         = .Members,
-		row_menu         = -1,
-		member_menu      = -1,
-		member_nick      = -1,
-		selected_contact = -1,
-		audit_scanned    = true,
+		show_members        = true,
+		info_tab            = .Members,
+		row_menu            = -1,
+		member_menu         = -1,
+		member_nick         = -1,
+		selected_contact    = -1,
+		audit_scanned       = true,
+		group_relays_status = .Ready,
 	}
 	edit.init(&ui.ed, context.allocator, context.allocator)
 	ui.prefs = default_prefs()
