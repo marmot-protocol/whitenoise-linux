@@ -82,8 +82,23 @@ build_module() {
 
 launch() {
 	: > "$WN_DEV_CMD"
-	local host_stdout; exec {host_stdout}>&1
-	coproc HOST { exec "$HERE/build/dev-host" --watcher "$DEV_DIR/module" "$@" >&"$host_stdout" {host_stdout}>&- {watch_fd}<&-; }
+	local host_stdout socket display=""; exec {host_stdout}>&1
+	coproc HOST {
+		# A noninteractive shell can inherit XDG_RUNTIME_DIR without WAYLAND_DISPLAY.
+		if [[ -n ${XDG_RUNTIME_DIR:-} && -z ${WAYLAND_DISPLAY+x}${WAYLAND_SOCKET+x}${DISPLAY:-} &&
+		      -z ${SDL_VIDEO_DRIVER:-}${SDL_VIDEODRIVER:-}${WN_DEV_AWAIT_DISPLAY:-} ]]; then
+			for socket in "$XDG_RUNTIME_DIR"/wayland-*; do
+				[[ -S $socket && -O $socket && ${socket##*/} =~ ^wayland-[0-9]+$ ]] || continue
+				if [[ -n $display ]]; then
+					display=""
+					break
+				fi
+				display=${socket##*/}
+			done
+			if [[ -n $display ]]; then export WAYLAND_DISPLAY="$display"; fi
+		fi
+		exec "$HERE/build/dev-host" --watcher "$DEV_DIR/module" "$@" >&"$host_stdout" {host_stdout}>&- {watch_fd}<&-
+	}
 	pid=$! host_fd=${HOST[1]-}
 	exec {host_stdout}>&-
 }
@@ -111,7 +126,9 @@ while :; do
 			fi
 			env "${ODIN_ROOT_ARG[@]}" "$HERE/scripts/vet-imports.sh" {WN_DEV_VAULT_FD}>&- || true
 		else
-			echo "==> build failed, keeping the running app"
+			status=$?
+			if [ -z "$last_source" ]; then exit "$status"; fi
+			echo "==> build failed, waiting for source changes"
 		fi
 	fi
 	while :; do
@@ -121,13 +138,16 @@ while :; do
 			esac
 		elif (($? <= 128)); then
 			exit 1
-		elif [ -n "$pid" ] && [ -z "${HOST_PID:-}" ]; then
+		fi
+		if [ -n "$pid" ] && [ -z "${HOST_PID:-}" ]; then
 			# 75: the host lost its X display (dev-host.c display_lost).
 			wait "$pid"
 			status=$?
 			pid="" host_fd=""
 			if [ "$status" -eq 75 ]; then
 				WN_DEV_AWAIT_DISPLAY=1 launch "$@"
+			elif [ "$status" -ne 0 ]; then
+				exit "$status"
 			fi
 		fi
 	done
