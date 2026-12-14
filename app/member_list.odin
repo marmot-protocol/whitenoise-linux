@@ -2,8 +2,10 @@ package main
 
 import "core:strings"
 import "core:thread"
+import "core:unicode"
 
 import marmot "../marmot"
+import sdl "vendor:sdl3"
 
 @(private)
 Member_List_Row :: struct {
@@ -39,6 +41,12 @@ member_list_field :: proc(b: ^strings.Builder, value: string) {
 @(private = "file")
 member_list_name :: proc(value: string) -> string {
 	b := strings.builder_make(context.temp_allocator)
+	for r in value {
+		if !member_list_significant(r) {continue}
+		if strings.contains_rune("=+-@", r) {strings.write_byte(&b, '\'')}
+		break
+	}
+	prefix_len := strings.builder_len(b)
 	space := false
 	for r in value {
 		switch {
@@ -49,16 +57,35 @@ member_list_name :: proc(value: string) -> string {
 		     (r >= 0x202a && r <= 0x202e) ||
 		     (r >= 0x2066 && r <= 0x2069):
 		case:
-			if strings.builder_len(b) == 0 {
-				if strings.contains_rune("=+-@", r) {strings.write_byte(&b, '\'')}
-			} else if space {
-				strings.write_byte(&b, ' ')
-			}
+			if space && strings.builder_len(b) > prefix_len {strings.write_byte(&b, ' ')}
 			space = false
 			strings.write_rune(&b, r)
 		}
 	}
 	return strings.to_string(b)
+}
+
+// Non-graphic characters and graphic default ignorables do not hide a marker.
+@(private = "file")
+member_list_significant :: proc(r: rune) -> bool {
+	switch r {
+	case 0x034f,
+	     0x115f ..=
+	     0x1160,
+	     0x17b4 ..=
+	     0x17b5,
+	     0x180b ..=
+	     0x180d,
+	     0x180f,
+	     0x3164,
+	     0xfe00 ..=
+	     0xfe0f,
+	     0xffa0,
+	     0xe0100 ..=
+	     0xe01ef:
+		return false
+	}
+	return unicode.is_graphic(r) && !member_list_space(r)
 }
 
 // Match Android's Kotlin separators. Unlike unicode.is_space, these leave
@@ -154,10 +181,11 @@ member_list_drain :: proc(ui: ^Ui_State) {
 	if !thread.is_done(job.worker) {return}
 	defer member_list_stop()
 	if job.cancelled {return}
-	if job.csv == "" {
+	if job.csv == "" ||
+	   !sdl.SetClipboardText(strings.clone_to_cstring(job.csv, context.temp_allocator)) {
 		toast(ui, tr("Couldn't copy the member list. Please try again."))
 	} else {
-		copy_text(ui, job.csv, tr("Member list copied"))
+		toast(ui, tr("Member list copied"))
 	}
 }
 

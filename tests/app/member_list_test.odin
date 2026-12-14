@@ -94,7 +94,7 @@ member_list_keeps_zero_width_and_drops_direction_marks_like_android :: proc(t: ^
 		{
 			{npub = "npub1a", name = "Ali\u200Fce", display_name = "a\u200Eb"},
 			{npub = "npub1b", name = "x\u200By", display_name = "\uFEFFalice"},
-			{npub = "npub1c", name = "\u200B=1+1"},
+			{npub = "npub1c", name = " \u200B = ", display_name = "\uFEFF\uFE0F@"},
 		},
 		context.temp_allocator,
 	)
@@ -104,6 +104,6 @@ member_list_keeps_zero_width_and_drops_direction_marks_like_android :: proc(t: ^
 		"npub,name,display_name,admin\n" +
 		"npub1a,Alice,ab,false\n" +
 		"npub1b,x\u200By,\uFEFFalice,false\n" +
-		"npub1c,\u200B=1+1,,false\n",
+		"npub1c,'\u200B =,'\uFEFF\uFE0F@,false\n",
 	)
 }
