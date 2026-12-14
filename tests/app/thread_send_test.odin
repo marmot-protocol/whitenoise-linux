@@ -267,7 +267,10 @@ thread_offline_retry_preflights_destination :: proc(t: ^testing.T) {
 		account = account_c,
 		group   = group,
 	}
-	request := Timeline_Thread_Request{group = group, parent = parent}
+	request := Timeline_Thread_Request {
+		group  = group,
+		parent = parent,
+	}
 	testing.expect_value(t, timeline_check_thread(&job, request), Thread_Placement.Unavailable)
 	request.group = "not-a-group-id"
 	testing.expect_value(t, timeline_check_thread(&job, request), Thread_Placement.Error)
