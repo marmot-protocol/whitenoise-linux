@@ -28,12 +28,12 @@ There is no OS keyring and no plaintext key on disk. Every secret lives in a sin
 
 ## How strong the password has to be
 
-Creating or changing a vault password requires at least 40 bits of estimated strength. Use unrelated words or a password-manager password.
+Creating or changing a vault password targets at least 40 bits of estimated strength. Use unrelated words or a password-manager password.
 
 - **Diversity counts, patterns do not.** The Odin check counts character diversity and discounts repeated blocks and alphabet or keyboard sequences.
-- **Common passwords are rejected whole.** Any password found in the [SecLists common-password file](https://github.com/danielmiessler/SecLists/blob/master/Passwords/Common-Credentials/10k-most-common.txt) fails, including case changes and simple letter substitutions.
+- **Common passwords are flagged whole.** Any password found in the [SecLists common-password file](https://github.com/danielmiessler/SecLists/blob/master/Passwords/Common-Credentials/10k-most-common.txt) is flagged, including case changes and simple letter substitutions.
 - **Passphrases are not punished.** The check does not penalize individual words inside a passphrase or require particular character classes.
-- **The form speaks in words.** It shows "Too easy to guess" or "Strong enough" rather than a numeric bit count. Correcting a weak password clears its strength error without another submission; unrelated errors remain until addressed.
+- **The form speaks in words.** It shows "Enter a password", "This is a common password", "Too easy to guess", or "Strong enough" rather than a numeric bit count. A vault password below 40 bits is accepted only from the warning's "Use this password anyway" button once the confirmation matches; any edit withdraws that override. Backup and key-export passwords still require 40 bits.
 - **Old passwords still work.** Existing passwords unlock regardless of strength.
 
 <details>
