@@ -6,6 +6,7 @@ import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "core:text/edit"
 
 import marmot "../marmot"
 import "nendo"
@@ -311,6 +312,8 @@ status_bar_viewports :: proc(t: ^testing.T) {
 		member_menu = -1,
 		prefs       = default_prefs(),
 	}
+	edit.init(&ui.ed, context.allocator, context.allocator)
+	defer edit.destroy(&ui.ed)
 	ui.prefs.reduce_motion = true
 	ui.account_ref = "viewport"
 	append(&ui.accounts, Account_Row_Ui{id_hex = "viewport", name = "Viewport"})
@@ -552,7 +555,94 @@ status_bar_viewports :: proc(t: ^testing.T) {
 			}
 		}
 	}
+	profile_account_routes(t, &ui)
 	settings_modal_reflow(t, &ui)
+}
+
+@(private)
+profile_account_routes :: proc(t: ^testing.T, ui: ^Ui_State) {
+	frame :: proc(ui: ^Ui_State) {
+		for _ in 0 ..< 3 {anim_tick(1.0 / 60); build_layout(ui, 0)}
+	}
+	defer {
+		delete(ui.pal_input); delete(ui.pal_hits)
+		delete(ui.confirm.arg); delete(ui.confirm.name)
+		ui.pal_input, ui.pal_hits, ui.confirm = {}, {}, {}
+	}
+	ui.page = .Profile
+	UI_ZOOM = 3
+	rl.SetWindowSize(1024, 480)
+	refresh_ui_scale()
+	nendo.set_dimensions({1024 / UI_ZOOM, 480 / UI_ZOOM})
+	frame(ui)
+	page, accounts := nendo.id("ProfilePage"), nendo.id("ProfileAccounts")
+	if scroll := nendo.scroll(page); scroll.found {scroll.position.y = 0}
+	frame(ui)
+	settings_test_point(accounts)
+	testing.expectf(
+		t,
+		single_pane() && nendo.pointer_over(accounts),
+		"Accounts %v must receive input in Profile %v at 200%% zoom (single pane: %v)",
+		nendo.element(accounts),
+		nendo.element(page),
+		single_pane(),
+	)
+	UI_ZOOM = 1.5
+	for width in ([]i32{780, 1024}) {
+		rl.SetWindowSize(width, 480)
+		refresh_ui_scale()
+		nendo.set_dimensions({f32(width) / UI_ZOOM, 480 / UI_ZOOM})
+		if scroll := nendo.scroll(nendo.id("ProfilePage")); scroll.found {scroll.position.y = 0}
+		frame(ui)
+		if width == 780 {
+			testing.expect(t, single_pane())
+			settings_test_point(accounts)
+			if testing.expect(
+				t,
+				nendo.pointer_over(accounts),
+				"Accounts is visible without scrolling",
+			) {
+				forced_release = true
+				handle_profile(ui, nil)
+				forced_release = false
+			}
+			for action in ([]struct {
+					id:   string,
+					kind: Confirm_Kind,
+				}{{"SignOutBtn", .Sign_Out}, {"SignOutWipeBtn", .Wipe_Account}}) {
+				frame(ui)
+				id := nendo.id(action.id)
+				settings_test_point(id)
+				if testing.expectf(t, nendo.pointer_over(id), "Accounts exposes %s", action.id) {
+					forced_release = true
+					handle_accounts(ui, nil)
+					forced_release = false
+				}
+				testing.expect_value(t, ui.confirm.kind, action.kind)
+				testing.expect_value(t, ui.confirm.arg, ui.account_ref)
+				confirm_close(ui)
+			}
+			ui.accounts_open = false
+		}
+		for query in ([]string{"delete account", "remove account"}) {
+			pal_open_modal(ui)
+			for ch in query {rl.PushChar(ch)}
+			handle_palette(ui, nil)
+			frame(ui)
+			first := nendo.id("PalRow", 0)
+			settings_test_point(first)
+			testing.expectf(t, nendo.pointer_over(first), "Palette shows a result for %q", query)
+			forced_release = true
+			handle_palette(ui, nil)
+			forced_release = false
+			frame(ui)
+			testing.expect(t, nendo.element(nendo.id("ConfirmModal")).found)
+			testing.expect_value(t, ui.confirm.kind, Confirm_Kind.Wipe_Account)
+			testing.expect_value(t, ui.confirm.arg, ui.account_ref)
+			confirm_close(ui)
+			pal_close(ui)
+		}
+	}
 }
 
 @(private)
