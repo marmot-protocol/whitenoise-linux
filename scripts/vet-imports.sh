@@ -9,7 +9,10 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 
 command -v odin >/dev/null 2>&1 || exit 0
-[ -d vendor/crop-circles ] || exit 0
+[ -d vendor/crop-circles ] && [ -f vendor/common-passwords.txt ] || exit 0
+if [ -z "${ODIN_ROOT:-}" ] && [ -d build/odin-root ]; then
+  export ODIN_ROOT="$PWD/build/odin-root"
+fi
 
 out="$(odin check app -vet-unused-imports -max-error-count:5000 2>&1)" && exit 0
 printf '%s\n' "$out" >&2

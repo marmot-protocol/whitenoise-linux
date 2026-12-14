@@ -39,7 +39,27 @@ else
   done
 fi
 export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-dummy}"
-bash "$HERE/scripts/observability.sh"
+# WN_TARGET redirects the foreign imports to cross-build archives. Check
+# the native archive paths only when Odin will use them.
+artifacts=()
+target=""
+for flag in "$@"; do
+  case "$flag" in -define:WN_TARGET=*) target="${flag#*=}" ;; esac
+done
+if [ "$package" = app ]; then artifacts+=(vendor/common-passwords.txt); fi
+if [ -z "$target" ] || [ "$target" = '""' ]; then
+  artifacts+=(build/libwndecoder.a)
+  if [ "$package" = app ]; then
+    artifacts+=(vendor/mdk/crates/marmot-c/output/lib/libmarmot_c.a build/libwnipc.a)
+  fi
+fi
+for artifact in "${artifacts[@]}"; do
+  if [ ! -f "$HERE/$artifact" ]; then
+    printf 'Missing %s. Run `just stage` in %s before running Odin tests.\n' "$artifact" "$HERE" >&2
+    exit 1
+  fi
+done
+if [ "$package" = app ]; then bash "$HERE/scripts/observability.sh"; fi
 
 if [ -d "$HERE/build/odin-root" ]; then
   export ODIN_ROOT="$HERE/build/odin-root"
@@ -176,7 +196,8 @@ done
 # production imports while retaining the test's sync/testing imports.
 sed '/^package main$/d; /import "base:runtime"/d; /import "core:os"/d; /import "nendo"/d; /import rl /d' "$fixture/app/mobile_onboard_test.odin" >>"$fixture/app/vault_gate.odin"
 rm "$fixture/app/mobile_onboard_test.odin"
-for entry in vendor marmot themes lang build; do
+cp -a "$HERE/marmot" "$fixture/marmot"
+for entry in themes lang vendor build; do
   ln -s "$HERE/$entry" "$fixture/$entry"
 done
 for helper in wn-archive wn-pdf wn-mesh wn-fbx wn-math wn-font wn-image; do
