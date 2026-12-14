@@ -1019,6 +1019,25 @@ info_settings_page :: proc(ui: ^Ui_State, col_w: f32) {
 				micro_button("ExportMdBtn", "Markdown")
 			}
 		}
+		if ui.prefs.dev_mode {
+			if nendo.box(nendo.id("CopyMembersRow"))(
+			{
+				width = nendo.grow(),
+				direction = single_pane() ? .Column : .Row,
+				gap = 8,
+				align = {y = .Center},
+			},
+			) {
+				row_labels(
+					tr("Copy member list"),
+					tr("Copy each member's npub, profile names and admin status as CSV."),
+				)
+				micro_button(
+					"CopyMembersBtn",
+					member_list_copying() ? tr("Copying…") : tr("Copy"),
+				)
+			}
+		}
 	}
 
 	shared_media_grid(ui, col_w - 32) // the card's side padding

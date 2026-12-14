@@ -80,6 +80,7 @@ Member_List_Copy :: struct {
 	ids:            [dynamic]cstring,
 	rows:           [dynamic]Member_List_Row,
 	csv:            string,
+	cancelled:      bool,
 }
 
 @(private = "file")
@@ -136,6 +137,33 @@ member_list_worker :: proc(t: ^thread.Thread) {
 		marmot.user_profile_metadata_free(meta)
 	}
 	job.csv = member_list_csv(job.rows[:])
+}
+
+@(private)
+member_list_drain :: proc(ui: ^Ui_State) {
+	job := member_list_job
+	if job == nil {return}
+	if !ui.show_members ||
+	   ui.new_chat_open ||
+	   ui.add_account_open ||
+	   shell_page(ui) != .Chats ||
+	   ui.selected < 0 ||
+	   ui.selected >= len(ui.chats) ||
+	   ui.account_ref != job.account ||
+	   ui.chats[ui.selected].group_id != job.group {job.cancelled = true}
+	if !thread.is_done(job.worker) {return}
+	defer member_list_stop()
+	if job.cancelled {return}
+	if job.csv == "" {
+		toast(ui, tr("Couldn't copy the member list. Please try again."))
+	} else {
+		copy_text(ui, job.csv, tr("Member list copied"))
+	}
+}
+
+@(private)
+member_list_cancel :: proc() {
+	if member_list_job != nil {member_list_job.cancelled = true}
 }
 
 @(private)

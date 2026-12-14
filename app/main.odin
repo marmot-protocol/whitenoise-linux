@@ -1358,6 +1358,7 @@ app_main :: proc() {
 			drain_live(&live, &ui, client)
 			timeline_drain(&ui, client)
 			members_drain(&ui, client)
+			member_list_drain(&ui)
 			group_files_tick(&ui, client)
 			if ui.account_ref != "" && !ui.timeline_loading && test_peer_pending {
 				test_peer_pending = false
