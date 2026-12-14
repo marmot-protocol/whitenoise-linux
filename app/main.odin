@@ -165,6 +165,26 @@ shell_child_open :: proc(ui: ^Ui_State) -> bool {
 }
 
 @(private)
+composer_owns_enter :: proc(ui: ^Ui_State) -> bool {
+	return(
+		ui.page == .Chats &&
+		ui.selected >= 0 &&
+		ui.focus == .Compose &&
+		!ui.show_members &&
+		!ui.search_open &&
+		!ui.poll_open &&
+		!ui.timestamp.open &&
+		!ui.new_chat_open &&
+		!ui.add_account_open &&
+		!ui.ctx_open &&
+		!ui.mi_open &&
+		!ui.group_files_open &&
+		!voice_active() &&
+		!shell_child_open(ui) \
+	)
+}
+
+@(private)
 shell_back_keys_open :: proc(ui: ^Ui_State) -> bool {
 	return ui.new_chat_open || ui.row_menu >= 0
 }
@@ -1261,13 +1281,14 @@ app_main :: proc() {
 		strict_ui := os.get_env("WN_STRICT_UI", context.temp_allocator) != ""
 		if strict_ui {marmot.strict_ui_begin()}
 		frame_input: bool
-		for !rl.WindowShouldClose(&frame_input) {
+		for !rl.WindowShouldClose(&frame_input, composer_enter = composer_owns_enter(&ui)) {
 			frame_start := time.tick_now()
 			reaction_was_open := ui.reaction_details_id != ""
 			when ODIN_OS == .Darwin {macos_update_tick()}
 			if ui.lock_requested {lock_wait_frame(); break}
 			if dev_reload_poll(&ui) {break}
 			defer free_all(context.temp_allocator)
+			enter_owner := capture_composer_enter(&ui)
 			// A worker can close an overlay. Keep its closing frame from
 			// passing input to the page underneath.
 			photo_captured := photo_input_capture(&ui)
@@ -1967,6 +1988,7 @@ app_main :: proc() {
 						overview_captured = background_captured ||
 						child_captured ||
 						back_keys_captured,
+						enter_owner = enter_owner,
 					)
 				}
 			}

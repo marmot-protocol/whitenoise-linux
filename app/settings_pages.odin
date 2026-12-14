@@ -923,6 +923,17 @@ settings_language :: proc(ui: ^Ui_State) {
 @(private)
 settings_chats :: proc(ui: ^Ui_State) {
 	if nendo.box(nendo.id("RowComposer"))(settings_box()) {
+		settings_group(tr("Composer"))
+		settings_check(
+			"TgEnterNewline",
+			ui.prefs.enter_inserts_newline,
+			tr("Use Enter for new lines"),
+			fmt.tprintf(
+				tr("When on, use %s to send messages or save edits."),
+				tr(composer_submit_chord()),
+			),
+		)
+		settings_divider()
 		settings_nav_row(
 			"SettingsComposer",
 			tr("Customize composer"),
@@ -1889,7 +1900,7 @@ lang_modal :: proc(ui: ^Ui_State) {
 }
 
 SHORTCUTS := [][2]string {
-	{"Enter", N_("Send the message")},
+	{"Enter", N_("Send the message or save the edit")},
 	{"Shift + Enter", N_("Insert a new line")},
 	{"↑", N_("Edit your last message (empty composer)")},
 	{"Esc", N_("Cancel edit / reply, close panels")},
@@ -1957,8 +1968,18 @@ shortcuts_modal :: proc(ui: ^Ui_State) {
 			clip = {y = true, scroll = true},
 		},
 		) {
-			for pair, i in SHORTCUTS {
+			for entry, i in SHORTCUTS {
+				pair := entry
 				if rl.HasTouch() && pair[0] == N_("Right click") {continue}
+				if i == 0 {
+					if ui.prefs.enter_inserts_newline {
+						pair[0] = composer_submit_chord()
+					} else if rl.HasTouch() {
+						continue
+					}
+				} else if i == 1 && (ui.prefs.enter_inserts_newline || rl.HasTouch()) {
+					pair[0] = "Enter"
+				}
 				if nendo.box(nendo.id("ShortRow", u32(i)))(
 				{
 					width = nendo.grow(),
@@ -2176,6 +2197,9 @@ settings_flip :: proc(ui: ^Ui_State, client: ^marmot.Client, id: string) {
 	switch id {
 	case "SettingsComposer":
 		settings_open(ui, client, .Composer, anchor = "ComposerSettings", jump = .Keep_Search)
+	case "TgEnterNewline":
+		ui.prefs.enter_inserts_newline = !ui.prefs.enter_inserts_newline
+		save_settings(ui, background = true)
 	case "SettingsFolderNew":
 		folder_board_create(ui)
 	case "SettingsFolderRestore":

@@ -1,5 +1,6 @@
 package main
 
+import "core:fmt"
 import "core:strings"
 
 import marmot "../marmot"
@@ -167,6 +168,37 @@ composer_has_text :: proc(ui: ^Ui_State) -> bool {
 }
 
 @(private)
+Composer_Enter_Owner :: struct {
+	account, chat, thread, edit, source_group: string,
+}
+
+@(private)
+composer_enter_owner :: proc(ui: ^Ui_State) -> Composer_Enter_Owner {
+	if ui.selected < 0 || ui.selected >= len(ui.chats) {return {}}
+	thread := thread_cur(ui)
+	source_group := ui.replying_group
+	if ui.editing != "" {
+		source_group = ui.editing_group
+	} else if thread != "" {
+		source_group = thread_source(ui)
+	}
+	return {ui.account_ref, ui.chats[ui.selected].group_id, thread, ui.editing, source_group}
+}
+
+@(private)
+capture_composer_enter :: proc(ui: ^Ui_State) -> Maybe(Composer_Enter_Owner) {
+	if !rl.IsEnterPressed() && !rl.IsEnterPressed(.Shift) && !rl.IsEnterPressed(.Shortcut) {
+		return nil
+	}
+	// A drain can finish the edit, free its IDs, and restore the borrowed draft.
+	owner := composer_enter_owner(ui)
+	for field in ([]^string{&owner.account, &owner.chat, &owner.thread, &owner.edit, &owner.source_group}) {
+		field^ = strings.clone(field^, context.temp_allocator)
+	}
+	return owner
+}
+
+@(private)
 composer_plan :: proc(
 	ui: ^Ui_State,
 	config: ^Composer_Config,
@@ -298,6 +330,11 @@ composer_button :: proc(
 }
 
 @(private)
+composer_submit_chord :: proc() -> string {
+	return N_("Cmd+Enter") when ODIN_OS == .Darwin else N_("Ctrl+Enter")
+}
+
+@(private)
 composer_primary :: proc(ui: ^Ui_State, plan: Composer_Plan, surface: Composer_Surface = .Chat) {
 	size := plan.size
 	if surface == .Chat && (ui.search_open || ui.stt.file != nil && ui.stt.message == "") {
@@ -327,10 +364,16 @@ composer_primary :: proc(ui: ^Ui_State, plan: Composer_Plan, surface: Composer_S
 		if ui.composer_editor.drag.source == .None && hovered() {
 			if poll {
 				tooltip(tr("Create poll"))
-			} else if editing {
-				tooltip(tap_size() ? tr("Save") : tr("Enter to save. Shift+Enter for a new line."))
+			} else if ui.prefs.enter_inserts_newline {
+				msg :=
+					editing ? N_("%s to save. Enter for a new line.") : N_("%s to send. Enter for a new line.")
+				tooltip(fmt.tprintf(tr(msg), tr(composer_submit_chord())))
+			} else if rl.HasTouch() {
+				tooltip(editing ? tr("Save") : tr("Send"))
 			} else {
-				tooltip(tap_size() ? tr("Send") : tr("Enter to send. Shift+Enter for a new line."))
+				tooltip(
+					editing ? tr("Enter to save. Shift+Enter for a new line.") : tr("Enter to send. Shift+Enter for a new line."),
+				)
 			}
 		}
 		color := ready ? ON_ACCENT : TEXT_LO

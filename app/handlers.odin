@@ -445,7 +445,15 @@ retry_pending :: proc(ui: ^Ui_State, client: ^marmot.Client, p: ^Pending_Send) {
 	spawn_send(ui, client, p)
 }
 
-handle_chat :: proc(ui: ^Ui_State, client: ^marmot.Client, overview_captured := false) {
+handle_chat :: proc(
+	ui: ^Ui_State,
+	client: ^marmot.Client,
+	overview_captured := false,
+	enter_owner: Maybe(Composer_Enter_Owner) = nil,
+) {
+	if owner, captured := enter_owner.?; captured && owner != composer_enter_owner(ui) {
+		rl.DiscardComposerEnter()
+	}
 	if slash_open(ui) &&
 	   mouse_pressed() &&
 	   !nendo.pointer_over(nendo.id("SlashMenu")) &&
@@ -1112,22 +1120,21 @@ handle_chat :: proc(ui: ^Ui_State, client: ^marmot.Client, overview_captured := 
 		}
 	}
 
-	// A phone keyboard's Enter is a line break; sending has its own button.
-	if ui.focus == .Compose &&
-	   blocked_dm == "" &&
-	   rl.IsKeyPressed(.ENTER) &&
-	   (rl.HasTouch() || shift_down()) {
-		ed_begin(ui, &ui.compose)
-		emoticon_swap(&ui.ed)
-		edit.input_text(&ui.ed, "\n")
-		ed_end(ui, &ui.compose)
+	submit_key := false
+	if ui.focus == .Compose && !read_only && blocked_dm == "" && !web_modal.open {
+		plain := rl.IsEnterPressed()
+		newline := ui.prefs.enter_inserts_newline || rl.HasTouch()
+		submit_key =
+			ui.prefs.enter_inserts_newline ? rl.IsEnterPressed(.Shortcut) : plain && !newline
+		if rl.IsEnterPressed(.Shift) || (plain && newline) {
+			ed_begin(ui, &ui.compose)
+			emoticon_swap(&ui.ed)
+			edit.input_text(&ui.ed, "\n")
+			ed_end(ui, &ui.compose)
+		}
 	}
 
-	send :=
-		blocked_dm == "" &&
-		((rl.IsKeyPressed(.ENTER) && !rl.HasTouch() && !shift_down()) ||
-				composer_clicked("SendBtn") ||
-				test_send_now)
+	send := blocked_dm == "" && (submit_key || composer_clicked("SendBtn") || test_send_now)
 	test_send_now = false
 	if send {send_composer(ui, client, read_only)}
 }
