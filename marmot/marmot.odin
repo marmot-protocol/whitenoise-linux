@@ -939,6 +939,28 @@ Account_Relay_Lists :: struct {
 #assert(offset_of(Account_Relay_Lists, inbox) == 80)
 #assert(size_of(Account_Relay_Lists) == 104)
 
+Relay_Endpoint_Policy :: enum i32 {
+	Allowed,
+	Retired,
+	Invalid,
+	Unsafe,
+}
+
+Relay_Endpoint_Classification :: struct {
+	endpoint:            cstring,
+	normalized_endpoint: cstring,
+	policy:              Relay_Endpoint_Policy,
+}
+
+Relay_Endpoint_Classification_List :: struct {
+	items: [^]Relay_Endpoint_Classification,
+	len:   uint,
+}
+
+#assert(offset_of(Relay_Endpoint_Classification, normalized_endpoint) == 8)
+#assert(offset_of(Relay_Endpoint_Classification, policy) == 16)
+#assert(size_of(Relay_Endpoint_Classification_List) == 16)
+
 // Aggregate relay-pool counters (no per-relay identities).
 Relay_Health :: struct {
 	sdk_backed:                                  bool,
@@ -1134,7 +1156,10 @@ Timeline_Message_Query :: struct {
 // system row (member/admin/rename/avatar/retention change). Reached by
 // pointer only; freed by timeline_page_free.
 Group_System_Event :: struct {
-	provenance:                               enum i32 { Authenticated_Group_State, Member_Authored },
+	provenance:                               enum i32 {
+		Authenticated_Group_State,
+		Member_Authored,
+	},
 	actor_display_name, subject_display_name: cstring,
 	system_type:                              cstring,
 	text:                                     cstring, // human-readable fallback
@@ -2019,6 +2044,9 @@ foreign lib {
 	publish_relay_lists :: proc(client: ^Client, account_ref: cstring, default_relays: [^]cstring, default_relays_len: uint, bootstrap_relays: [^]cstring, bootstrap_relays_len: uint, inbox_relays: [^]cstring, inbox_relays_len: uint) -> Status ---
 	account_relay_lists_free :: proc(ptr: ^Account_Relay_Lists) ---
 
+	classify_relay_endpoints :: proc(client: ^Client, endpoints: [^]cstring, endpoints_len: uint, out: ^^Relay_Endpoint_Classification_List) -> Status ---
+	relay_endpoint_classification_list_free :: proc(list: ^Relay_Endpoint_Classification_List) ---
+
 	relay_health :: proc(client: ^Client, out: ^^Relay_Health) -> Status ---
 	relay_health_free :: proc(ptr: ^Relay_Health) ---
 
@@ -2413,7 +2441,12 @@ foreign lib {
 
 // An in-memory counter update, made from the frame loop by design, so
 // strict_observe lets it through.
-record_host_performance :: proc(client: ^Client, operation: Host_Performance, duration_ms: u64, outcome: Performance_Outcome) -> Status {
+record_host_performance :: proc(
+	client: ^Client,
+	operation: Host_Performance,
+	duration_ms: u64,
+	outcome: Performance_Outcome,
+) -> Status {
 	strict_quiet = true
 	defer strict_quiet = false
 	return record_host_performance_c(client, operation, duration_ms, outcome)
@@ -2546,7 +2579,7 @@ strict_thread: int // 0 while unbound
 @(private = "file")
 strict_allocator: runtime.Allocator
 @(private = "file")
-strict_seen: map[u64]struct {}
+strict_seen: map[u64]struct{}
 // Set around a call known not to block, on the calling thread only.
 @(private = "file", thread_local)
 strict_quiet: bool
