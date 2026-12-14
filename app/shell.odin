@@ -905,6 +905,7 @@ modal_open :: proc(ui: ^Ui_State) -> bool {
 		photo_input_capture(ui) ||
 		ui.hist_open ||
 		ui.raw_open ||
+		ui.message_details.id != "" ||
 		ui.event_data.id != "" ||
 		ui.reaction_details_id != "" ||
 		ui.enc_open ||

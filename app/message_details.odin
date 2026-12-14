@@ -1,11 +1,31 @@
 package main
 
 import "nendo"
+import rl "sdlrl"
 
 @(private)
 Message_Details :: struct {
 	id, group: string,
 	return_to: Timeline_Control,
+}
+
+@(private)
+message_details_clear :: proc(ui: ^Ui_State) {
+	session_string_forget(&ui.message_details.id)
+	session_string_forget(&ui.message_details.group)
+	ui.message_details = {}
+	if kb_focus == "MessageDetailsClose" {kb_focus = ""}
+}
+
+@(private)
+handle_message_details :: proc(ui: ^Ui_State) {
+	key := control_keys({"MessageDetailsClose"})
+	if rl.IsKeyPressed(.ESCAPE) || key == .Pressed || clicked("MessageDetailsClose") ||
+	   (mouse_released() && !nendo.pointer_over(nendo.id("MessageDetailsModal"))) {
+		return_to := ui.message_details.return_to
+		message_details_clear(ui)
+		restore_timeline_focus(ui, return_to)
+	}
 }
 
 @(private = "file")
