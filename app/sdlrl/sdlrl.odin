@@ -129,6 +129,7 @@ State :: struct {
 	m_clicks:        u8, // click count of this frame's LEFT press (2 = double)
 	left_press:      Vector2,
 	left_release:    Vector2,
+	left_travel:     f32,
 	m_click_at:      Maybe(Vector2), // stationary LEFT press and release in one poll
 	wheel:           Vector2,
 	dragged:         bool, // the pointer moved with a button held
@@ -1049,6 +1050,7 @@ WindowShouldClose :: proc(changed: ^bool = nil) -> bool {
 				if button == .LEFT {
 					state.m_clicks = event.button.clicks
 					state.left_press = at
+					state.left_travel = 0
 					state.m_click_at = nil
 					left_stationary =
 						!state.m_pressed[button] &&
@@ -1061,6 +1063,7 @@ WindowShouldClose :: proc(changed: ^bool = nil) -> bool {
 			} else {
 				if button == .LEFT {
 					state.left_release = at
+					if state.m_down[.LEFT] {record_left_travel(at)}
 					state.m_click_at = nil
 					if left_stationary &&
 					   left_device == event.button.which &&
@@ -1075,6 +1078,7 @@ WindowShouldClose :: proc(changed: ^bool = nil) -> bool {
 			}
 		case .MOUSE_MOTION:
 			at := Vector2{event.motion.x, event.motion.y}
+			if state.m_down[.LEFT] {record_left_travel(at)}
 			if left_stationary &&
 			   left_device == event.motion.which &&
 			   left_window == event.motion.windowID &&
@@ -1349,7 +1353,10 @@ PushKey :: proc(key: KeyboardKey, down: bool) {
 
 PushMouseButton :: proc(button: MouseButton, down: bool) {
 	UseMouse()
-	if button == .LEFT {state.m_click_at = nil}
+	if button == .LEFT {
+		state.m_click_at = nil
+		if down {state.left_travel = 0}
+	}
 	state.m_pressed[button] = down
 	state.m_released[button] = !down
 	state.m_down[button] = down
@@ -1416,6 +1423,22 @@ IsMouseButtonDown :: proc(button: MouseButton) -> bool {
 // Actual event coordinates, even if both events arrive in one poll.
 GetLeftClickPoints :: proc() -> (press, release: Vector2) {
 	return state.left_press, state.left_release
+}
+
+@(private = "file")
+record_left_travel :: proc(at: Vector2) {
+	state.left_travel = max(
+		state.left_travel,
+		abs(at.x - state.left_press.x),
+		abs(at.y - state.left_press.y),
+	)
+}
+
+// Travel in window pixels for a release that ends this poll's gesture.
+// A newer press supersedes the earlier release and starts its own travel.
+GetLeftReleaseTravel :: proc() -> (f32, bool) {
+	if !state.m_released[.LEFT] || state.m_down[.LEFT] {return 0, false}
+	return state.left_travel, true
 }
 
 GetMousePosition :: proc() -> Vector2 {
