@@ -1,6 +1,7 @@
 package main
 
 import "base:runtime"
+import "core:fmt"
 import "core:strings"
 import "core:testing"
 import "core:text/edit"
@@ -233,6 +234,49 @@ mobile_chat_layout_boundaries :: proc(t: ^testing.T) {
 		forced_press = true
 		build_layout(ui, 0)
 		forced_press = false
+	}
+	for text in ([]string{"", "Short draft", "Two\nlines"}) {
+		ed_set(&ui, &ui.compose, text)
+		for _ in 0 ..< 3 {build_layout(&ui, 0)}
+		testing.expect(t, !nendo.element(nendo.id("ComposeJumps")).found, text)
+	}
+	draft_text := strings.repeat("Line of draft text 🔥\nabcd\n", 15, context.temp_allocator)
+	ed_set(&ui, &ui.compose, draft_text)
+	ed_begin(&ui, &ui.compose)
+	middle := 7 * len("Line of draft text 🔥\nabcd\n")
+	selection := [2]int{middle, middle + 8}
+	ui.ed.selection = selection
+	ed_end(&ui, &ui.compose)
+	for _ in 0 ..< 3 {build_layout(&ui, 0)}
+	view := nendo.scroll(nendo.id("ComposeClip"))
+	testing.expect(t, view.content.height > view.viewport.height)
+	tap_jump :: proc(ui: ^Ui_State, client: ^marmot.Client, rect: nendo.Rect) {
+		x, y := rect.x + rect.width / 2, rect.y + rect.height / 2
+		rl.InjectFinger(.Down, x, y)
+		_ = rl.WindowShouldClose()
+		nendo.set_pointer(transmute(nendo.Vector2)rl.GetMousePosition(), .Down)
+		build_layout(ui, 0)
+		rl.InjectFinger(.Up, x, y)
+		_ = rl.WindowShouldClose()
+		nendo.set_pointer(transmute(nendo.Vector2)rl.GetMousePosition(), .Up)
+		handle_chat(ui, client)
+		rl.ClearFrameInput()
+		rl.UseMouse()
+	}
+	for id, i in ([2]string{"ComposeStart", "ComposeEnd"}) {
+		button := nendo.element(nendo.id(id))
+		tools := nendo.element(nendo.id("ComposeTools")).rect
+		if !testing.expect(t, button.found && inside(button.rect, tools), id) {return}
+		testing.expect(t, button.rect.width >= 44 && button.rect.height >= 44, id)
+		tap_jump(&ui, &client, button.rect)
+		testing.expect_value(t, ui.focus, Focus.Compose)
+		testing.expect_value(t, string(ui.compose[:]), draft_text)
+		testing.expect_value(t, ui.ed.selection, selection)
+		build_layout(&ui, 0)
+		line := i == 0 ? 0 : len(compose_lines(draft_text)) - 1
+		clip := nendo.element(nendo.id("ComposeClip")).rect
+		row := nendo.element(nendo.id("ComposeLine", u32(line))).rect
+		testing.expect(t, inside(row, clip), "the requested draft edge is visible after the jump")
 	}
 	config := ui.prefs.composer
 	ui.prefs.composer = composer_config(&ui.prefs)^
