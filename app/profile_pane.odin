@@ -156,6 +156,7 @@ profile_pane :: proc(ui: ^Ui_State) {
 	defer profile_palette(old)
 	background := profile_background(style)
 	text_pending := profile_text_pending(ui)
+	defer scrollbar(nendo.id("ProfilePage"), prominent = true)
 	if nendo.box(nendo.id("ProfilePage"))(
 	{
 		width = nendo.grow(),
@@ -182,6 +183,7 @@ profile_pane :: proc(ui: ^Ui_State) {
 			align = {y = .Center},
 		},
 		) {
+			if single_pane() {micro_button("ProfileAccounts", tr("Accounts"))}
 			if nendo.box(nendo.id("ProfileHeadCol"))(
 			{width = nendo.grow(), direction = .Column, gap = 3},
 			) {
@@ -569,11 +571,10 @@ profile_pane :: proc(ui: ^Ui_State) {
 			}
 		}
 
-		if single_pane() {micro_button("ProfileAccounts", tr("Accounts"))}
-		if nendo.box(nendo.id("SignOutPad"))({padding = {top = 6}}) {
-			login_button("SignOutBtn", tr("Sign out"))
+		if !single_pane() {
+			eyebrow(tr("ACCOUNT"))
+			profile_account_actions()
 		}
-		micro_button("SignOutWipeBtn", tr("Sign out and wipe"), DANGER)
 		if open_now(nendo.id("QrModal"), ui.qr_open) && ui.qr_tex != nil {
 			qr_modal(
 				ui,
@@ -585,5 +586,14 @@ profile_pane :: proc(ui: ^Ui_State) {
 			)
 		}
 	}
-	scrollbar(nendo.id("ProfilePage"))
+}
+
+@(private)
+profile_account_actions :: proc() {
+	if nendo.box(nendo.id("ProfileAccountActions"))(
+	{width = nendo.grow(), direction = .Column, gap = 6},
+	) {
+		login_button("SignOutBtn", tr("Sign out"))
+		micro_button("SignOutWipeBtn", tr("Remove account from this device"), DANGER)
+	}
 }

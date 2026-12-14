@@ -748,6 +748,7 @@ accounts_modal :: proc(ui: ^Ui_State) {
 			tr("All accounts stay connected. Switching only changes which one you're looking at."),
 			{font = FONT_BODY, size = 12, color = TEXT_DIM},
 		)
+		if single_pane() && ui.account_ref != "" {profile_account_actions()}
 
 		// Stable alphabetical display order, independent of runtime store order.
 		order := make([]int, len(ui.accounts), context.temp_allocator)
@@ -796,7 +797,7 @@ accounts_modal :: proc(ui: ^Ui_State) {
 			}
 		}
 	}
-	scrollbar(nendo.id("AccountsModal"), 14)
+	scrollbar(nendo.id("AccountsModal"), 14, prominent = single_pane())
 }
 
 @(private)

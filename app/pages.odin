@@ -933,29 +933,8 @@ handle_profile :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		}
 	}
 
-	if clicked("SignOutBtn") {
-		confirm_ask(
-			ui,
-			.Sign_Out,
-			ui.account_ref,
-			account_label(ui, ui.account_ref),
-			account_local(ui) ? 0 : 1,
-		)
-	}
-	if clicked("SignOutWipeBtn") {
-		profile := device_current(ui)
-		linked :=
-			profile == nil ||
-			.Roster not_in profile.known ||
-			(profile.view.roster != nil && profile.view.roster.len != 0)
-		confirm_ask(
-			ui,
-			.Wipe_Account,
-			ui.account_ref,
-			account_label(ui, ui.account_ref),
-			int(linked),
-		)
-	}
+	if clicked("SignOutBtn") {account_ask_sign_out(ui)}
+	if clicked("SignOutWipeBtn") {account_ask_sign_out(ui, wipe = true)}
 }
 
 set_relays :: proc(ui: ^Ui_State, client: ^marmot.Client, relays: []cstring) {
@@ -1268,6 +1247,10 @@ handle_accounts :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			account_job_start(account_job_new(ui, client, .Sign_In, row.id_hex))
 		}
 		return
+	}
+	if single_pane() {
+		if clicked("SignOutBtn") {account_ask_sign_out(ui); return}
+		if clicked("SignOutWipeBtn") {account_ask_sign_out(ui, wipe = true); return}
 	}
 	if clicked("AddAccountBtn") {
 		ui.accounts_open = false

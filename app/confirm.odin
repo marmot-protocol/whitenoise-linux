@@ -153,12 +153,12 @@ confirm_copy :: proc(c: Confirm) -> (title, body, action: string) {
 	case .Wipe_Account:
 		if c.idx == 1 {
 			return N_(
-				"Sign out and wipe your profile?",
-			), N_("Your keys and chats are deleted from this device. Other linked devices keep their chats. Asking them to help with cleanup can take about 30 seconds. This can't be undone."), N_("Sign out and wipe")
+				"Remove account from this device?",
+			), N_("Your keys and chats are deleted from this device. Other linked devices keep their chats. Asking them to help with cleanup can take about 30 seconds. This can't be undone."), N_("Remove from this device")
 		}
 		return N_(
-			"Sign out and wipe your profile?",
-		), N_("This device tries to leave its chats, then deletes its local copy of the profile, including its keys and chats. This can't be undone."), N_("Sign out and wipe")
+			"Remove account from this device?",
+		), N_("This device tries to leave its chats, then deletes its local copy of the profile, including its keys and chats. This can't be undone."), N_("Remove from this device")
 	case .Wipe_Unlinked:
 		return N_(
 			"Remove this unlinked profile?",
@@ -210,6 +210,22 @@ msg_preview :: proc(msg: Msg_Ui) -> string {
 		return fmt.tprintf("%s…", line[:rune_snap(line, 70)])
 	}
 	return line
+}
+
+@(private)
+account_ask_sign_out :: proc(ui: ^Ui_State, wipe: bool = false) {
+	account := ui.account_ref
+	name := account_label(ui, account)
+	if !wipe {
+		confirm_ask(ui, .Sign_Out, account, name, account_local(ui) ? 0 : 1)
+		return
+	}
+	profile := device_current(ui)
+	linked :=
+		profile == nil ||
+		.Roster not_in profile.known ||
+		(profile.view.roster != nil && profile.view.roster.len != 0)
+	confirm_ask(ui, .Wipe_Account, account, name, int(linked))
 }
 
 confirm_ask :: proc(
@@ -337,7 +353,10 @@ confirm_modal :: proc(ui: ^Ui_State) {
 		}
 		nendo.text(tr(body), {font = FONT_BODY, size = 12, color = TEXT_DIM})
 		if shown.kind in UNDO_KINDS {
-			nendo.text(tr("You'll have a few seconds to undo this."), {font = FONT_BODY, size = 12, color = TEXT_DIM})
+			nendo.text(
+				tr("You'll have a few seconds to undo this."),
+				{font = FONT_BODY, size = 12, color = TEXT_DIM},
+			)
 		}
 
 		if nendo.box(nendo.id("ConfirmActions"))(
@@ -455,8 +474,11 @@ run_confirm :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	case .Remove_Contact:
 		remove_contact(ui, client, c.arg)
 	case .Remove_Member:
-		if c.account != ui.account_ref || c.group == "" || c.group != message_group(ui) ||
-		   selected_chat_is_dm(ui) || !self_is_admin(ui) {return}
+		if c.account != ui.account_ref ||
+		   c.group == "" ||
+		   c.group != message_group(ui) ||
+		   selected_chat_is_dm(ui) ||
+		   !self_is_admin(ui) {return}
 		for member in ui.members {
 			if member.id_hex == c.arg && !member.is_self {undo_queue(ui, c); break}
 		}
@@ -475,7 +497,8 @@ run_confirm :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		relays := c.kind == .Remove_Relay ? ui.profile.nip65[:] : ui.profile.inbox[:]
 		if !slice.contains(relays, c.arg) {return}
 		updated := relays_without(relays, c.arg)
-		if c.kind == .Remove_Relay {set_relays(ui, client, updated)} else {set_inbox_relays(ui, client, updated)}
+		if c.kind ==
+		   .Remove_Relay {set_relays(ui, client, updated)} else {set_inbox_relays(ui, client, updated)}
 	case .Sign_Out:
 		account_job_start(account_job_new(ui, client, .Sign_Out, c.arg))
 	case .Wipe_Account:
