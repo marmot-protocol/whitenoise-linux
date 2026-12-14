@@ -23,6 +23,12 @@ GIF_WEBP_FIXTURE :: "UklGRsoAAABXRUJQVlA4WAoAAAACAAAAAQAAAQAAQU5JTQYAAAD/////AAB
 gif_ios_message :: proc(t: ^testing.T) {
 	sync.lock(&nendo_test_mutex)
 	defer sync.unlock(&nendo_test_mutex)
+	ui := Ui_State {
+		prefs = {link_previews = true},
+	}
+	old_ui, old_prefs := g_ui, g_prefs
+	g_ui, g_prefs = &ui, &ui.prefs
+	defer {g_ui, g_prefs = old_ui, old_prefs}
 	old_lines, old_deleted, old_moving := sel_lines, del_seen, anim_moving
 	sel_lines, del_seen = {}, {}
 	defer {
