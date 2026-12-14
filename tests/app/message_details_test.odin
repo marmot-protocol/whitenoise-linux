@@ -54,6 +54,23 @@ message_details_menu_and_observed_status :: proc(t: ^testing.T) {
 		}
 		return false
 	}
+	key :: proc(ui: ^Ui_State, k: rl.KeyboardKey) {
+		rl.WindowShouldClose()
+		rl.PushKey(k, true)
+		if ui.ctx_open {handle_ctx_menu(ui, nil)} else {handle_message_details(ui)}
+		rl.PushKey(k, false)
+	}
+	open_details :: proc(ui: ^Ui_State, id: string) {
+		ui.timeline_focus = {id = message_more_id(id, "group")}
+		open_msg_menu(ui, id, .Keyboard, "group")
+		layout(ui)
+		for _ in 0 ..< len(ui.ctx_items) {
+			if ui.ctx_focus == nendo.id("CtxDetails").id {break}
+			key(ui, .DOWN)
+			layout(ui)
+		}
+		key(ui, .ENTER)
+	}
 
 	rows := [?]marmot.Timeline_Message_Record {
 		{
@@ -76,4 +93,67 @@ message_details_menu_and_observed_status :: proc(t: ^testing.T) {
 	ui.prefs.dev_mode = true
 	commands = layout(&ui)
 	testing.expect(t, shows(commands, "Message details") && shows(commands, "View raw event"), "developer mode has both choices")
+	ui.prefs.dev_mode = false
+
+	open_details(&ui, "incoming")
+	commands = layout(&ui)
+	sent := date_clock_text(local_time(rows[0].timeline_at), .Show, context.temp_allocator)
+	testing.expect(t, shows(commands, "Sent", true) && shows(commands, sent, true), "uses send time, not the observation time")
+	testing.expect(t, !shows(commands, "Last edited", true), "an unedited message has no edit time")
+	testing.expect(t, !shows(commands, "Delivery status", true), "a received event is not an outgoing receipt")
+	panel := nendo.element(nendo.id("MessageDetailsModal")).rect
+	testing.expect(t, panel.x >= 0 && panel.x + panel.width <= 360 && panel.y >= 0 && panel.y + panel.height <= 640)
+	key(&ui, .ESCAPE)
+	testing.expect(t, !modal_open(&ui), "Escape closes the details")
+	testing.expect_value(t, ui.timeline_focus.id.id, message_more_id("incoming", "group").id)
+
+	item := marmot.Agent_Item{version = 2, title = "An agent item"}
+	rows[0].kind, rows[0].agent_item, rows[0].agent_item_first_event_missing =
+		KIND_AGENT_ITEM, &item, true
+	timeline_apply(nil, &ui, &page)
+	layout(&ui)
+	open_details(&ui, "incoming")
+	commands = layout(&ui)
+	testing.expect(t, shows(commands, "The original send time is unknown.", true))
+	testing.expect(t, !shows(commands, sent, true), "the first held edit is not the send time")
+	key(&ui, .ENTER)
+	testing.expect(t, !modal_open(&ui), "the focused Close control also responds to Enter")
+
+	open_details(&ui, "outgoing")
+	commands = layout(&ui)
+	testing.expect(t, shows(commands, "Relay delivery pending", true), "a local send with no publication is pending")
+	latest := marmot.Timeline_Edit_Summary{edit_count = 2, edited_at = rows[1].timeline_at + 10}
+	rows[1].edit = &latest
+	rows[1].source_message_id_hex = "published-event"
+	timeline_apply(nil, &ui, &page)
+	commands = layout(&ui)
+	original := date_clock_text(local_time(rows[1].timeline_at), .Show, context.temp_allocator)
+	edited := date_clock_text(local_time(latest.edited_at), .Show, context.temp_allocator)
+	testing.expect(t, shows(commands, original, true), "editing preserves the original send time")
+	testing.expect(t, shows(commands, "Last edited", true) && shows(commands, edited, true))
+	testing.expect(t, shows(commands, "Accepted by a relay", true) && !shows(commands, "Received by a recipient", true))
+
+	rows[1].source_message_id_hex = nil
+	rows[1].invalidation_status = "local_publish_failed"
+	timeline_apply(nil, &ui, &page)
+	testing.expect(t, shows(layout(&ui), "Relay publication failed", true), "a failed publish is shown as a failure")
+	rows[1].invalidation_status = nil
+	rows[1].recipient_confirmed = true
+	timeline_apply(nil, &ui, &page)
+	testing.expect(t, shows(layout(&ui), "Received by a recipient", true), "peer confirmation does not require a relay ID")
+	rows[1].recipient_confirmed = false
+	rows[1].invalidation_status = "LosingBranch"
+	timeline_apply(nil, &ui, &page)
+	commands = layout(&ui)
+	testing.expect(t, shows(commands, "Unknown", true) && !shows(commands, "Relay delivery pending", true))
+
+	rows[1].group_id_hex = "other-group"
+	timeline_apply(nil, &ui, &page)
+	commands = layout(&ui)
+	testing.expect(t, shows(commands, "This message is no longer available.", true), "another group's matching ID cannot replace the target")
+	testing.expect(t, !shows(commands, edited, true), "an evicted message leaves no stale edit time")
+
+	ui.selected = -1
+	timeline_drain(&ui, nil)
+	testing.expect(t, !modal_open(&ui), "a leave result closes details even when the timeline rows remain")
 }
