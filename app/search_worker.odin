@@ -60,6 +60,12 @@ search_pending: [Search_Kind]^Search_Job
 search_revision: u64
 
 @(private)
+gs_catalog_stale :: proc(ui: ^Ui_State) -> bool {
+	revision, loaded := ui.gs_catalog_revision.?
+	return ui.gs_account != ui.account_ref || !loaded || revision != search_revision
+}
+
+@(private)
 search_free :: proc(job: ^Search_Job) {
 	if job == nil {return}
 	for group in job.groups {delete(group)}
@@ -121,7 +127,6 @@ search_request :: proc(
 		}
 	}
 	active, pending := search_active[kind], search_pending[kind]
-	read_chats := (active != nil && active.read_chats) || (pending != nil && pending.read_chats)
 	if active != nil {sync.atomic_store(&active.cancel, true)}
 	search_free(pending)
 	search_pending[kind] = nil
@@ -148,12 +153,7 @@ search_request :: proc(
 		job.append_page = ui.gs_append
 		job.cursor_at, job.cursor_id = ui.gs_cursor_at, strings.clone(ui.gs_cursor_id)
 		job.cursor_group = strings.clone(ui.gs_cursor_group)
-		job.read_chats =
-			read_chats ||
-			len(ui.gs_chats) == 0 ||
-			active == nil ||
-			active.account != ui.account_ref ||
-			active.revision != search_revision
+		job.read_chats = gs_catalog_stale(ui)
 		ui.gs_loading = true
 	}
 	for chat in ui.chats {
@@ -398,10 +398,12 @@ search_global_page :: proc(job: ^Search_Job, account: cstring) {
 			marmot.app_group_member_record_list_free(list)
 			job.members[strings.clone(group)] = ids
 		}
+		own, _ := read_profile(job.client, job.account, name_only = true)
+		job.catalog.profiles[job.account] = own
 		for _, ids in job.members {
 			for id in ids {
 				if sync.atomic_load(&job.cancel) {return}
-				if id == job.account || id in job.catalog.profiles {continue}
+				if id in job.catalog.profiles {continue}
 				info, _ := read_profile(job.client, id, name_only = true)
 				job.catalog.profiles[id] = info
 			}
@@ -512,12 +514,18 @@ search_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	for kind in Search_Kind {
 		job := search_active[kind]
 		if job != nil && kind == .Global && !ui.gs_open {sync.atomic_store(&job.cancel, true)}
-		if job != nil &&
-		   (job.account != ui.account_ref ||
-				   (kind != .Mentions && job.revision != search_revision)) &&
-		   (kind != .Global || ui.gs_open) &&
-		   search_pending[kind] == nil {
-			if kind == .Global {gs_refresh(ui, client)} else {search_request(ui, client, kind)}
+		if search_pending[kind] == nil {
+			obsolete :=
+				job != nil &&
+				(job.account != ui.account_ref ||
+						(kind != .Mentions && job.revision != search_revision))
+			if kind == .Global {
+				if ui.gs_open && (obsolete || (job == nil && gs_catalog_stale(ui))) {
+					gs_refresh(ui, client)
+				}
+			} else if obsolete {
+				search_request(ui, client, kind)
+			}
 		}
 		if job != nil && job.worker != nil && thread.is_done(job.worker) {
 			thread.join(job.worker); thread.destroy(job.worker)
@@ -534,7 +542,7 @@ search_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				!sync.atomic_load(&job.cancel)
 			if catalog_current && job.catalog.only {ui.gs_loading = false}
 			if catalog_current && job.catalog.ready {
-				job.read_chats, job.catalog.ready = false, false
+				job.catalog.ready = false
 				for id, info in job.catalog.profiles {
 					profile_info(client, id)
 					profile_adopt_name(ui, id, info.name, info.name_at)
@@ -548,6 +556,7 @@ search_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 					append(&fresh, row_to_ui(client, &row, ui.account_ref, members = job.members))
 				}
 				chats_replace(&ui.gs_chats, fresh)
+				ui.gs_catalog_revision = job.revision
 				if gs_recheck_sender(ui, client) {continue}
 			}
 			if search_current(job, ui) {

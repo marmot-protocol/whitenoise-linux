@@ -169,6 +169,7 @@ gs_check_account :: proc(ui: ^Ui_State) {
 	gs_clear_hits(ui)
 	for chat in ui.gs_chats {chat_free(chat)}
 	clear(&ui.gs_chats)
+	ui.gs_catalog_revision = nil
 	for id in ui.gs_senders {delete(id)}
 	clear(&ui.gs_senders)
 	ui.gs_filters_open, ui.gs_sender_explicit = false, false
@@ -194,7 +195,7 @@ gs_open_modal :: proc(ui: ^Ui_State, client: ^marmot.Client = nil) {
 	ui.gs_picker, ui.gs_result = 0, 0
 	for contact in ui.contacts {gs_add_sender(ui, contact.id_hex)}
 	for member in ui.members {gs_add_sender(ui, member.id_hex)}
-	if !gs_recheck_sender(ui, client) && len(ui.gs_chats) == 0 {ui.gs_resume = true}
+	if !gs_recheck_sender(ui, client) && gs_catalog_stale(ui) {ui.gs_resume = true}
 }
 
 gs_close :: proc(ui: ^Ui_State) {
@@ -473,10 +474,10 @@ gs_refresh_results :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			)
 		}
 	}
-	if ui.gs_error != "" {
-		if len(ui.gs_chats) == 0 {search_request(ui, client, .Global, catalog_only = true)}
-	} else if len(ui.gs_input) != 0 || gs_has_filters(ui) {
+	if ui.gs_error == "" && (len(ui.gs_input) != 0 || gs_has_filters(ui)) {
 		search_request(ui, client, .Global)
+	} else if gs_catalog_stale(ui) {
+		search_request(ui, client, .Global, catalog_only = true)
 	}
 }
 
@@ -1024,7 +1025,7 @@ handle_gsearch :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 	if ui.gs_resume {
 		ui.gs_resume = false
-		if ui.gs_error == "" || len(ui.gs_chats) == 0 {
+		if ui.gs_error == "" || gs_catalog_stale(ui) {
 			search_request(ui, client, .Global, catalog_only = ui.gs_error != "")
 		}
 	}

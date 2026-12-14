@@ -869,6 +869,7 @@ Ui_State :: struct {
 	gs_flash_group:                        string,
 	gs_flash_until:                        f64,
 	gs_account:                            string, // request and catalog owner
+	gs_catalog_revision:                   Maybe(u64), // nil until the catalog for gs_account has loaded
 	gs_group, gs_sender:                   string, // stable group id and validated sender hex
 	gs_sender_explicit:                    bool, // chosen from the picker or entered as a public key
 	gs_sender_match:                       Gs_Sender_Match,

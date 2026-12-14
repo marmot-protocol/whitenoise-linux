@@ -279,6 +279,7 @@ lock_scrub_ui :: proc(ui: ^Ui_State) {
 	ui.gs_sender_match, ui.gs_sender_explicit = .Matched, false
 	for chat in ui.gs_chats {chat_free(chat)}
 	delete(ui.gs_chats); ui.gs_chats = {}
+	ui.gs_catalog_revision = nil
 	for id in ui.gs_senders {delete(id)}
 	delete(ui.gs_senders); ui.gs_senders = {}
 	session_string_forget(&ui.gs_flash_id)
