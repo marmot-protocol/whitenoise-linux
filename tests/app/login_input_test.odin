@@ -192,6 +192,59 @@ login_input_required :: proc(t: ^testing.T) {
 	rl.PushKey(.ENTER, false)
 	testing.expect_value(t, ui.login_error, "")
 	testing.expect(t, auth_job == nil)
+	policy_home, policy_err := os.make_directory_temp(
+		"",
+		"wn-signer-relay-policy",
+		context.temp_allocator,
+	)
+	if !testing.expect(t, policy_err == nil) {return}
+	defer os.remove_all(policy_home)
+	policy_client := offline_relay_test_client(t, policy_home)
+	if policy_client == nil {return}
+	defer marmot.client_free(policy_client)
+	bunker :: "bunker://79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+	for attempt in ([]struct {
+			url, feedback: string,
+			keyboard:      bool,
+			method:        Login_Method,
+		}{{"WSS://signer.ONION:443/ws", "Remote signing doesn't support onion relays", true, .Pair}, {"wss://signer。onion:443/ws", "Remote signing doesn't support onion relays", true, .Pair}, {"wss://signer.onion:bad", "Enter a valid address", false, .Pair}, {bunker + "?relay=wss%3A%2F%2Frelay.example&relay=wss%3A%2F%2Fsigner.OnIoN%3A443", "Remote signing doesn't support onion relays", false, .Bunker}, {bunker + "?relay=wss%3A%2F%2Fsigner.onion&secret=%00", "Couldn't complete the signer request", true, .Bunker}, {bunker + "?relay=wss%3A%2F%2Frelay.example%3Abad&relay=wss%3A%2F%2Fsigner.onion", "Couldn't complete the signer request", true, .Bunker}}) {
+		ui.login_method = attempt.method
+		ed_set(&ui, &ui.login_input, attempt.url)
+		for _ in 0 ..< 3 {frame(&ui)}
+		if attempt.keyboard {
+			rl.PushKey(.ENTER, true)
+			handle_login(&ui, policy_client)
+			rl.PushKey(.ENTER, false)
+		} else {
+			click(t, &ui, policy_client, "LoginGo")
+		}
+		testing.expect_value(t, string(ui.login_input[:]), attempt.url)
+		testing.expect(t, auth_job == nil)
+		visible := false
+		for command in frame(&ui) {
+			if command.kind ==
+			   .Text {visible ||= strings.contains(command.text.text, attempt.feedback)}
+		}
+		testing.expect(t, visible, attempt.url)
+	}
+	testing.expect_value(
+		t,
+		signer_relay_warning(
+			policy_client,
+			.Bunker,
+			bunker + "?relay=wss%3A%2F%2Frelay.example%2Fpage.onion&secret=not-a-relay.onion",
+		),
+		"",
+	)
+	testing.expect_value(
+		t,
+		signer_relay_warning(
+			policy_client,
+			.Bunker,
+			"bunker://not-a-key?relay=wss%3A%2F%2Fsigner.onion",
+		),
+		"",
+	)
 	for expected in ([]Login_Method{.Existing, .Menu}) {
 		for _ in 0 ..< 3 {frame(&ui)}
 		click(t, &ui, &client, "LoginBack")
@@ -359,19 +412,10 @@ login_input_required :: proc(t: ^testing.T) {
 	auth_job = &job
 	defer {auth_job = nil}
 	for tc in ([]struct {
-		method: Login_Method,
-		stage: Auth_Stage,
-		heading, active: string,
-	}{
-		{.Import, .Check_Accounts, "Checking accounts on this device", "Check saved accounts"},
-		{.Import, .Sign_In, "Signing you in", "Sign in"},
-		{.Pair, .Prepare_Code, "Preparing your pairing code", "Connect signer"},
-		{.Pair, .Sign_In, "Signing you in", "Sign in"},
-		{.Local, .Save_Signer, "Saving your signer on this device", "Save signer"},
-		{.Create, .Create_Account, "Creating your account", "Create account"},
-		{.Create, .Upload_Photo, "Uploading your profile photo", "Upload photo"},
-		{.Create, .Publish_Profile, "Publishing your profile", "Publish profile"},
-	}) {
+			method:          Login_Method,
+			stage:           Auth_Stage,
+			heading, active: string,
+		}{{.Import, .Check_Accounts, "Checking accounts on this device", "Check saved accounts"}, {.Import, .Sign_In, "Signing you in", "Sign in"}, {.Pair, .Prepare_Code, "Preparing your pairing code", "Connect signer"}, {.Pair, .Sign_In, "Signing you in", "Sign in"}, {.Local, .Save_Signer, "Saving your signer on this device", "Save signer"}, {.Create, .Create_Account, "Creating your account", "Create account"}, {.Create, .Upload_Photo, "Uploading your profile photo", "Upload photo"}, {.Create, .Publish_Profile, "Publishing your profile", "Publish profile"}}) {
 		job.method, job.stage, job.starter_phase = tc.method, tc.stage, .Create
 		job.session = tc.method == .Pair ? &session : nil
 		commands := frame(&ui)
@@ -379,7 +423,10 @@ login_input_required :: proc(t: ^testing.T) {
 		for command in commands {
 			if command.kind != .Text {continue}
 			heading ||= command.text.text == tc.heading
-			active ||= command.text.text == tc.active && command.text.font == FONT_TITLE && command.text.size == 11
+			active ||=
+				command.text.text == tc.active &&
+				command.text.font == FONT_TITLE &&
+				command.text.size == 11
 		}
 		testing.expect(t, heading && active, tc.heading)
 		rl.BeginDrawing()
