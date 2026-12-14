@@ -993,6 +993,12 @@ nev_test_image :: proc(url: string, tex: ^rl.Texture2D) {
 	if tex == nil {delete_key(&nev_images, url)} else {nev_images[url] = tex}
 }
 
+@(private)
+nev_test_image_requested :: proc(url: string) -> bool {
+	_, seen := nev_images[url]
+	return seen
+}
+
 // Place /tmp/wn-robocoin.webp before running to include the real product photo.
 // SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=product_card_layout
 @(test)
