@@ -328,6 +328,8 @@ Gemoji_Job :: struct {
 gemoji_job: ^Gemoji_Job
 @(private = "file")
 gemoji_revision: u64
+@(private = "file")
+gemoji_waiting: bool
 
 @(private = "file")
 gemoji_worker :: proc(job: ^Gemoji_Job) {
@@ -349,6 +351,13 @@ gemoji_job_free :: proc(job: ^Gemoji_Job) {
 
 @(private = "file")
 gemoji_start :: proc(ui: ^Ui_State) {
+	if emoji_save_publishing(ui) {
+		for emoji in ui.gemoji {
+			code, custom := emoji_shortcode(emoji)
+			if custom && emoji_file_for(code) != "" {gemoji_waiting = true; return}
+		}
+	}
+	gemoji_waiting = false
 	sources, ok := emoji_mix_sources(ui.gemoji[:])
 	if !ok {
 		gemoji_failed(ui)
@@ -377,7 +386,14 @@ gemoji_failed :: proc(ui: ^Ui_State) {
 // True while the preview is being rendered; Use waits for it.
 @(private)
 gemoji_rendering :: proc() -> bool {
-	return gemoji_job != nil
+	return gemoji_job != nil || gemoji_waiting
+}
+
+@(private)
+gemoji_reads_emoji :: proc() -> bool {
+	if gemoji_job == nil {return false}
+	for source in gemoji_job.sources {if source.path != "" {return true}}
+	return false
 }
 
 // Take a finished render: the preview when it matches the chips,
@@ -385,7 +401,10 @@ gemoji_rendering :: proc() -> bool {
 @(private)
 gemoji_drain :: proc(ui: ^Ui_State) {
 	job := gemoji_job
-	if job == nil {return}
+	if job == nil {
+		if gemoji_waiting && !emoji_save_publishing(ui) {gemoji_start(ui)}
+		return
+	}
 	sync.lock(&job.mutex)
 	done := job.done
 	sync.unlock(&job.mutex)
@@ -409,6 +428,7 @@ gemoji_drain :: proc(ui: ^Ui_State) {
 gemoji_stop :: proc() {
 	if gemoji_job != nil {gemoji_job_free(gemoji_job)}
 	gemoji_job = nil
+	gemoji_waiting = false
 }
 
 // Open the picker to build a group image for `dest`.
@@ -421,6 +441,7 @@ open_emoji_mix :: proc(ui: ^Ui_State, dest: Gemoji_Dest) {
 // Drop the picked emoji and their render.
 @(private)
 gemoji_clear :: proc(ui: ^Ui_State) {
+	gemoji_waiting = false
 	for e in ui.gemoji {
 		delete(e)
 	}
@@ -444,6 +465,7 @@ gemoji_add :: proc(ui: ^Ui_State, emoji: string) {
 gemoji_render :: proc(ui: ^Ui_State) {
 	gemoji_revision += 1
 	if len(ui.gemoji) == 0 {
+		gemoji_waiting = false
 		pic_draft_free(&ui.gemoji_pic)
 		return
 	}

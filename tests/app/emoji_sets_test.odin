@@ -219,9 +219,30 @@ emoji_set_address_validation :: proc(t: ^testing.T) {
 		append(&ui.emoji_sets_query, input)
 		emoji_sets_job_start(&ui, .Browse)
 		testing.expect(t, ui.emoji_sets_job == nil)
-		testing.expect_value(t, ui.emoji_sets_error, "Enter a valid emoji set naddr.")
+		testing.expect(t, ui.emoji_sets_error != "", "invalid set references must show an error")
 		delete(ui.emoji_sets_query)
 	}
+}
+
+@(test)
+emoji_set_browse_address_forms :: proc(t: ^testing.T) {
+	author :: "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9"
+	identifier :: "pixel:fox "
+	token :: "naddr1qq98q6tcv4kr5en00qsqyg8exz9qryjccvgyjdz0shuf653fk5cus3vrd7vmppsp7yfmecpklypsgqqqw48q3wjfe6"
+	for input in ([]string{token, "  nostr:" + token + "  ", "https://njump.me/" + token}) {
+		ref := emoji_set_browse_ref(input)
+		testing.expectf(
+			t,
+			ref.kind == .Address &&
+			ref.event_kind == EMOJI_SET_KIND &&
+			ref.author == author &&
+			ref.identifier == identifier,
+			"%q must look up the same set without changing its identifier",
+			input,
+		)
+	}
+	broken := emoji_set_browse_ref("https://njump.me/naddr1invalid")
+	testing.expect_value(t, broken.kind, Nostr_Kind.Invalid)
 }
 
 @(test)

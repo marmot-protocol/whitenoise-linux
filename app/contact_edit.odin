@@ -143,10 +143,6 @@ handle_contact_edit :: proc(ui: ^Ui_State) -> bool {
 
 	record := contact_store_entry(draft.owner, draft.peer)
 	ids, count := contact_edit_actions(draft, record)
-	note_click :=
-		nendo.pointer_over(nendo.id("ComposeClip")) &&
-		(mouse_pressed() || rl.IsMouseButtonPressed(.MIDDLE))
-	if ui.focus == .Nick && (note_click || tab_step() != 0) {save_nickname(ui)}
 	compose_mouse(ui, &draft.note, .ContactNote)
 	if mouse_pressed() && nendo.pointer_over(nendo.id("ComposeClip")) {kb_focus = "ComposeBox"}
 	key := control_keys(ids[:count])

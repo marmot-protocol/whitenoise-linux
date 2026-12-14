@@ -245,7 +245,11 @@ settings_task_available :: proc(ui: ^Ui_State, task: Settings_Task) -> bool {
 }
 
 @(private)
-settings_task_rank :: proc(ui: ^Ui_State, task: Settings_Task, query: Local_Search) -> Search_Rank {
+settings_task_rank :: proc(
+	ui: ^Ui_State,
+	task: Settings_Task,
+	query: Local_Search,
+) -> Search_Rank {
 	if !settings_task_available(ui, task) {return .None}
 	if strings.contains(local_search_fold(tr(task.label)), query.phrase) {return .Title}
 	category := SETTINGS_SECTIONS[settings_category(task.section)]
@@ -715,7 +719,7 @@ settings_escape :: proc(ui: ^Ui_State) -> bool {
 		clear(&ui.settings_search)
 		settings_reset_results(ui)
 	case .EmojiName:
-		cancel_staged_emoji(ui)
+		if !emoji_save_publishing(ui) {cancel_staged_emoji(ui)}
 	}
 	ui.focus = .Compose
 	return true

@@ -7,7 +7,9 @@ package main
 // group too; see emoji_tags in workers.odin.
 
 import "core:fmt"
+import "core:mem"
 import "core:os"
+import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:thread"
@@ -31,6 +33,28 @@ Picker_Art :: struct {
 }
 
 @(private)
+Emoji_Save_Job :: struct {
+	worker:                  ^thread.Thread,
+	phase:                   enum {
+		Stage,
+		Publish,
+		Cleanup,
+		Done,
+	},
+	source, directory, name: string,
+	staging, error:          string,
+	previous_name:           string,
+	previous_bytes:          []u8,
+	worker_allocator:        mem.Allocator,
+	retired:                 [dynamic]string,
+	rescan:                  bool,
+	canceled:                bool, // owned by the UI thread
+}
+
+@(private)
+EMOJI_SAVE_INPUT_MAX :: 128 * 1024 * 1024 // decoder_ipc.h's WN_IMAGE_INPUT_MAX
+
+@(private)
 Emoji_Preview_Kind :: enum {
 	File,
 	Pack_Icon,
@@ -40,12 +64,12 @@ Emoji_Preview_Kind :: enum {
 
 @(private = "file")
 emoji_preview: struct {
-	worker:    ^thread.Thread,
-	directory: string,
-	revision:  u64,
-	set:       Emoji_Set,
-	count:     int,
-	items:     [8]struct {
+	worker:          ^thread.Thread,
+	directory:       string,
+	revision:        u64,
+	set:             Emoji_Set,
+	count:           int,
+	items:           [8]struct {
 		kind:    Emoji_Preview_Kind,
 		key:     string,
 		builtin: int,
@@ -107,11 +131,17 @@ emoji_basename :: proc(name: string) -> string {
 // First click arms this file. The second removes it. The arm is the
 // filename, so a rescan that reorders the chips cannot confirm another.
 emoji_remove :: proc(ui: ^Ui_State, name: string) {
-	if emoji_sets_writing(ui) {return}
+	if emoji_sets_writing(ui) || ui.emoji_save != nil {return}
 	if !owned_arm(ui, fmt.tprintf("EmojiDelete:%s", name)) {
 		return
 	}
 	os.remove(fmt.tprintf("%s/%s", emoji_dir(), name))
+	emoji_forget_file(name)
+	custom_emoji_scan()
+}
+
+@(private = "file")
+emoji_forget_file :: proc(name: string) {
 	for textures in ([2]^map[string]^rl.Texture2D{&custom_emoji_textures, &picker_pack_icons}) {
 		old, ok := textures^[name]
 		if !ok {continue}
@@ -122,12 +152,21 @@ emoji_remove :: proc(ui: ^Ui_State, name: string) {
 		key, _ := delete_key(textures, name)
 		delete(key)
 	}
-	custom_emoji_scan()
+	// A running decode has a revision. Queued work has not taken one yet.
+	if emoji_preview.worker == nil {
+		for i := emoji_preview.count - 1; i >= 0; i -= 1 {
+			item := emoji_preview.items[i]
+			if item.key != name || (item.kind != .File && item.kind != .Pack_Icon) {continue}
+			delete(item.key)
+			emoji_preview.count -= 1
+			copy(emoji_preview.items[i:], emoji_preview.items[i + 1:emoji_preview.count + 1])
+		}
+	}
 }
 
 custom_emoji_scan :: proc() {
-	// The worker owns disk publication until drain; never block a frame on IO.
-	if g_ui != nil && emoji_sets_writing(g_ui) {return}
+	// Neither writer's intermediate filenames belong in the catalog.
+	if g_ui != nil && (emoji_sets_writing(g_ui) || emoji_save_publishing(g_ui)) {return}
 	coordinate: string
 	if g_ui != nil {
 		if pack := picker_pack_at(g_ui.picker_pack, g_ui.picker_pack_revision); pack != nil {
@@ -322,10 +361,18 @@ emoji_preview_queue :: proc(kind: Emoji_Preview_Kind, key: string, builtin := 0)
 @(private)
 settings_emoji_tick :: proc(ui: ^Ui_State) {
 	picker_upload_tick()
-	if emoji_preview.worker != nil {
-		if !thread.is_done(emoji_preview.worker) {return}
+	if emoji_preview.worker != nil && thread.is_done(emoji_preview.worker) {
 		emoji_preview_finish(.Publish)
 	}
+	if job := ui.emoji_save; job != nil {
+		pause_previews := emoji_save_advance(ui, .Publish)
+		if job.phase == .Done {
+			emoji_save_finish(ui)
+		} else if pause_previews {
+			return
+		}
+	}
+	if emoji_preview.worker != nil {return}
 	if ui.picker_open {picker_pack_queue()}
 	if settings_workspace_visible(ui) && ui.settings_section == .Chats && !settings_index(ui) {
 		settings_emoji_queue(ui)
@@ -357,7 +404,8 @@ picker_pack_queue :: proc() {
 
 @(private)
 picker_pack_art :: proc(sample: string) -> Picker_Art {
-	if tex := custom_emoji_textures[sample]; tex != nil && !emoji_unfilled(tex) {return {tex = tex}}
+	if tex := custom_emoji_textures[sample];
+	   tex != nil && !emoji_unfilled(tex) {return {tex = tex}}
 	tex, cached := picker_pack_icons[sample]
 	return {tex, !cached}
 }
@@ -399,7 +447,8 @@ picker_shortcode_tex :: proc(code: string) -> Picker_Art {
 
 @(private = "file")
 picker_file_tex :: proc(name: string) -> Picker_Art {
-	if tex, loaded := custom_emoji_textures[name]; loaded && !emoji_unfilled(tex) {return {tex = tex}}
+	if tex, loaded := custom_emoji_textures[name];
+	   loaded && !emoji_unfilled(tex) {return {tex = tex}}
 	emoji_preview_queue(.File, name)
 	return {pending = true}
 }
@@ -568,15 +617,11 @@ picker_custom :: proc(
 
 // A picked file waits here until the user names its shortcode.
 stage_emoji :: proc(ui: ^Ui_State, path: string) {
-	delete(ui.emoji_staged)
+	cancel_staged_emoji(ui)
 	ui.emoji_staged = strings.clone(path)
 
 	// Prefill the shortcode box with the sanitized filename stem.
-	base := path
-	if slash := strings.last_index_byte(path, '/'); slash >= 0 {
-		base = path[slash + 1:]
-	}
-	clear(&ui.emoji_name)
+	base := filepath.base(path)
 	for c in transmute([]u8)emoji_code(base) {
 		switch {
 		case c >= 'A' && c <= 'Z':
@@ -591,17 +636,18 @@ stage_emoji :: proc(ui: ^Ui_State, path: string) {
 }
 
 cancel_staged_emoji :: proc(ui: ^Ui_State) {
+	if ui.emoji_save != nil {ui.emoji_save.canceled = true}
 	delete(ui.emoji_staged)
 	ui.emoji_staged = ""
 	clear(&ui.emoji_name)
-	ui.focus = .Compose
+	if ui.focus == .EmojiName {ui.focus = .Compose}
 }
 
 // Copy the staged image into the emoji dir as <code>.<ext>. The code
 // is sanitized to [a-z0-9_], NIP-30's shortcode alphabet, which is
 // also safe as a filename.
 save_staged_emoji :: proc(ui: ^Ui_State) {
-	if emoji_sets_writing(ui) {return}
+	if ui.emoji_save != nil || emoji_sets_writing(ui) {return}
 	code := strings.builder_make(context.temp_allocator)
 	for c in ui.emoji_name {
 		switch {
@@ -625,49 +671,227 @@ save_staged_emoji :: proc(ui: ^Ui_State) {
 		)
 		return
 	}
-	data, read_err := os.read_entire_file(ui.emoji_staged, context.temp_allocator)
-	if read_err != nil {
-		ui.banner_seen = ""
-		set_status(ui, tr("Couldn't save your emoji. Please try again."), .Error)
-		return
-	}
-
+	base := filepath.base(ui.emoji_staged)
 	ext := ".png"
-	if dot := strings.last_index_byte(ui.emoji_staged, '.');
-	   dot > strings.last_index_byte(ui.emoji_staged, '/') {
-		ext = ui.emoji_staged[dot:]
+	if dot := strings.last_index_byte(base, '.'); dot >= 0 {ext = base[dot:]}
+	job := new(Emoji_Save_Job)
+	job.source = strings.clone(ui.emoji_staged)
+	job.directory = strings.clone(emoji_dir())
+	shortcode := strings.to_string(code)
+	job.name = fmt.aprintf("%s%s", shortcode, ext)
+	if old := emoji_file_for(shortcode); old != "" && strings.index_byte(old, '/') < 0 {
+		job.previous_name = strings.clone(old)
 	}
-	name := fmt.tprintf("%s%s", strings.to_string(code), ext)
-	os.make_directory(emoji_dir())
-	// Publish only a complete copy, so a failed write cannot truncate an
-	// existing emoji. The private staging directory is removed on every exit.
-	staging, staging_err := os.make_directory_temp(emoji_dir(), ".save-*", context.temp_allocator)
-	if staging_err != nil {
-		ui.banner_seen = ""
-		set_status(ui, tr("Couldn't save your emoji. Please try again."), .Error)
-		return
-	}
-	defer os.remove_all(staging)
-	next := fmt.tprintf("%s/image", staging)
-	if os.write_entire_file(next, data) != nil ||
-	   os.rename(next, fmt.tprintf("%s/%s", emoji_dir(), name)) != nil {
-		ui.banner_seen = ""
-		set_status(ui, tr("Couldn't save your emoji. Please try again."), .Error)
-		return
-	}
+	ui.emoji_save = job
+	emoji_save_start_worker(job, emoji_save_worker)
+}
 
-	// Drop a stale texture when redefining an existing shortcode.
-	if old, ok := custom_emoji_textures[name]; ok {
-		if old != nil {
-			rl.UnloadTexture(old^)
-			free(old)
+@(private = "file")
+emoji_save_start_worker :: proc(job: ^Emoji_Save_Job, work: proc(_: ^thread.Thread)) {
+	job.worker = thread.create(work)
+	job.worker.data = job
+	thread.start(job.worker)
+}
+
+@(private = "file")
+emoji_save_worker :: proc(t: ^thread.Thread) {
+	context.allocator = reload_allocator()
+	defer frame_wake()
+	defer free_all(context.temp_allocator)
+	job := (^Emoji_Save_Job)(t.data)
+	{
+		data, read_error := emoji_save_read(job.source)
+		if read_error != "" {job.error = read_error; return}
+		defer delete(data)
+		image := rl.LoadImageFromMemory("", raw_data(data), i32(len(data)))
+		if image.data == nil {
+			job.error = N_("Couldn't save your emoji. Choose a valid image and try again.")
+			return
 		}
-		key, _ := delete_key(&custom_emoji_textures, name)
-		delete(key)
-	}
+		rl.UnloadImage(image)
 
-	custom_emoji_scan()
-	cancel_staged_emoji(ui)
+		job.error = N_("Couldn't save your emoji. Please try again.")
+		if err := os.make_directory(job.directory); err != nil && err != .Exist {return}
+		staging, staging_err := os.make_directory_temp(job.directory, ".save-*", context.allocator)
+		if staging_err != nil {return}
+		if os.write_entire_file(fmt.tprintf("%s/.next", staging), data) != nil {
+			os.remove_all(staging)
+			delete(staging)
+			return
+		}
+		job.staging = staging
+	}
+	job.worker_allocator = context.allocator
+	if job.previous_name != "" {
+		job.previous_bytes, _ = emoji_save_read(
+			fmt.tprintf("%s/%s", job.directory, job.previous_name),
+		)
+	}
+	job.error = ""
+}
+
+@(private = "file")
+emoji_save_read :: proc(source: string) -> ([]u8, string) {
+	io_error := N_("Couldn't save your emoji. Please try again.")
+	flags := os.File_Flags{.Read}
+	when ODIN_OS != .Windows {flags += {.Non_Blocking}}
+	file, open_err := os.open(source, flags)
+	if open_err != nil {return nil, io_error}
+	defer os.close(file)
+	info, stat_err := os.fstat(file, context.temp_allocator)
+	if stat_err != nil {return nil, io_error}
+	if info.type != .Regular || info.size <= 0 {
+		return nil, N_("Couldn't save your emoji. Choose a valid image and try again.")
+	}
+	if info.size > EMOJI_SAVE_INPUT_MAX {
+		return nil, N_(
+			"Couldn't save your emoji. Choose an image no larger than 128 MiB and try again.",
+		)
+	}
+	data := make([]u8, int(info.size))
+	if _, err := os.read_full(file, data); err != nil {delete(data); return nil, io_error}
+	extra: [1]u8
+	if n, err := os.read(file, extra[:]); n != 0 || (err != nil && err != .EOF) {
+		delete(data)
+		return nil, io_error
+	}
+	return data, ""
+}
+
+// Only publication changes live filenames. Let current readers finish
+// first and keep serving previews while staging or waiting on other work.
+@(private)
+emoji_save_advance :: proc(ui: ^Ui_State, preview_end: Emoji_Preview_End, wait := false) -> bool {
+	job := ui.emoji_save
+	if job == nil || job.phase == .Done {return false}
+	if job.worker != nil {
+		if !wait && !thread.is_done(job.worker) {return job.phase == .Publish}
+		thread.join(job.worker)
+		thread.destroy(job.worker)
+		job.worker = nil
+		if job.phase != .Stage || job.staging == "" {job.phase = .Done; return false}
+	}
+	if !job.canceled {
+		if backup_reads_emoji(ui) || gemoji_reads_emoji() {return false}
+		if emoji_preview.worker != nil {
+			if !wait && !thread.is_done(emoji_preview.worker) {return true}
+			emoji_preview_finish(preview_end)
+		}
+	}
+	job.phase = job.canceled ? .Cleanup : .Publish
+	emoji_save_start_worker(job, emoji_save_publish_worker)
+	return job.phase == .Publish
+}
+
+@(private = "file")
+emoji_save_publish_worker :: proc(t: ^thread.Thread) {
+	context.allocator = reload_allocator()
+	defer frame_wake()
+	defer free_all(context.temp_allocator)
+	job := (^Emoji_Save_Job)(t.data)
+	if job.phase == .Cleanup {
+		os.remove_all(job.staging)
+	} else if emoji_replace_file(job) != nil {
+		job.error = N_("Couldn't save your emoji. Please try again.")
+	}
+}
+
+@(private)
+emoji_save_publishing :: proc(ui: ^Ui_State) -> bool {
+	return ui.emoji_save != nil && ui.emoji_save.phase == .Publish
+}
+
+@(private)
+emoji_save_finish :: proc(ui: ^Ui_State) {
+	job := ui.emoji_save
+	ui.emoji_save = nil
+	defer {
+		for old in job.retired {delete(old, job.worker_allocator)}
+		delete(job.retired)
+		if job.staging != "" {delete(job.staging, job.worker_allocator)}
+		if job.previous_bytes != nil {delete(job.previous_bytes, job.worker_allocator)}
+		delete(
+			job.previous_name,
+		); delete(job.source); delete(job.directory); delete(job.name); free(job)
+	}
+	if job.rescan {
+		for old in job.retired {emoji_forget_file(old)}
+		if job.error == "" {emoji_forget_file(job.name)}
+		custom_emoji_scan()
+	}
+	if job.canceled {return}
+	if job.error == "" {
+		cancel_staged_emoji(ui)
+	} else {
+		ui.banner_seen = ""
+		set_status(ui, tr(job.error), .Error)
+	}
+}
+
+@(private = "file")
+emoji_replace_file :: proc(job: ^Emoji_Save_Job) -> os.Error {
+	directory, name, staging := job.directory, job.name, job.staging
+	keep_staging := false
+	defer {if !keep_staging {os.remove_all(staging)}}
+	entries := os.read_directory_by_path(directory, -1, context.temp_allocator) or_return
+
+	code := emoji_code(name)
+	target := fmt.tprintf("%s/%s", directory, name)
+	current := name
+	for entry in entries {
+		if entry.name == name {current = name; break}
+		if current == name && strings.equal_fold(entry.name, name) {current = entry.name}
+	}
+	// On a case-insensitive filesystem the destination may already exist.
+	if current != name && os.exists(target) {
+		if emoji_code(current) != code {return .Invalid_File}
+		target = fmt.tprintf("%s/%s", directory, current)
+	} else {
+		current = name
+	}
+	// Keep the aliases recoverable until the final rename has succeeded.
+	moved := make([dynamic]string, context.temp_allocator)
+	published := false
+	defer {
+		if !published {
+			for old in moved {
+				if os.rename(
+					   fmt.tprintf("%s/%s", staging, old),
+					   fmt.tprintf("%s/%s", directory, old),
+				   ) !=
+				   nil {
+					keep_staging = true
+				}
+			}
+			if keep_staging {
+				fmt.eprintln("Couldn't restore custom emoji from", staging)
+				job.rescan = true
+			}
+		}
+	}
+	for entry in entries {
+		old := entry.name
+		if entry.type != .Regular || old == current || emoji_code(old) != code {continue}
+		os.rename(
+			fmt.tprintf("%s/%s", directory, old),
+			fmt.tprintf("%s/%s", staging, old),
+		) or_return
+		append(&moved, old)
+	}
+	os.rename(fmt.tprintf("%s/.next", staging), target) or_return
+	published = true
+	if len(moved) != 0 || current != name {
+		job.retired = make(
+			[dynamic]string,
+			0,
+			len(moved) + int(current != name),
+			job.worker_allocator,
+		)
+		for old in moved {append(&job.retired, strings.clone(old, job.worker_allocator))}
+		if current != name {append(&job.retired, strings.clone(current, job.worker_allocator))}
+	}
+	job.rescan = true
+	return nil
 }
 
 // ── Custom emoji over the wire ──────────────────────────────────────
@@ -779,6 +1003,15 @@ emoji_codes_in :: proc(body: string) -> [dynamic]string {
 // device has no image for the code.
 emoji_payload :: proc(code: string) -> (name: string, data: []u8) {
 	if file := emoji_file_for(code); file != "" {
+		// Keep sends on the artwork selected by the UI until it consumes the
+		// publication result. The worker may have moved or replaced this file.
+		if g_ui != nil && emoji_save_publishing(g_ui) {
+			job := g_ui.emoji_save
+			if file == job.previous_name {
+				if job.previous_bytes == nil {return "", nil}
+				return strings.clone(file), slice.clone(job.previous_bytes)
+			}
+		}
 		bytes, err := os.read_entire_file(
 			fmt.tprintf("%s/%s", emoji_dir(), file),
 			context.allocator,

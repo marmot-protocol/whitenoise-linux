@@ -183,7 +183,10 @@ handle_login :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		return
 	}
 	if ui.picking_backup {return}
-	if auth_job == nil && ui.backup_job == nil && ui.login_method == .Menu && clicked("LoginBackup") {
+	if auth_job == nil &&
+	   ui.backup_job == nil &&
+	   ui.login_method == .Menu &&
+	   clicked("LoginBackup") {
 		ui.picking_backup = true
 		rl.OpenFileDialog(false)
 		return
@@ -340,6 +343,7 @@ handle_login :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 // the subscriptions phase.
 // The input buffer that currently receives typed characters.
 active_buf :: proc(ui: ^Ui_State) -> ^[dynamic]u8 {
+	if ui.focus == .ContactNick {return &ui.contact_nick_input}
 	if ui.focus == .ContactNote {return &ui.contact_edit.note}
 	if ui.focus == .Device_Name {return &ui.devices.name}
 	if ui.focus == .Device_Own_Name {return &ui.devices.own_name}
@@ -441,7 +445,7 @@ retry_pending :: proc(ui: ^Ui_State, client: ^marmot.Client, p: ^Pending_Send) {
 	spawn_send(ui, client, p)
 }
 
-handle_chat :: proc(ui: ^Ui_State, client: ^marmot.Client) {
+handle_chat :: proc(ui: ^Ui_State, client: ^marmot.Client, overview_captured := false) {
 	if slash_open(ui) &&
 	   mouse_pressed() &&
 	   !nendo.pointer_over(nendo.id("SlashMenu")) &&
@@ -562,8 +566,7 @@ handle_chat :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		}
 		for &p, i in ui.pending {
 			if ui.selected < 0 || ui.selected >= len(ui.chats) {break}
-			if !pending_in_timeline(ui, p) ||
-			   !thread_contains(ui, p.thread, p.group_id) {continue}
+			if !pending_in_timeline(ui, p) || !thread_contains(ui, p.thread, p.group_id) {continue}
 			if nendo.pointer_over(nendo.id("MessageMore", 0xF00000 + u32(i) * 8)) {
 				excerpt_toggle(&p.excerpt, 0xF00000 + u32(i) * 8)
 				return
@@ -680,6 +683,8 @@ handle_chat :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		}
 	}
 
+	if !overview_captured && inbox_overview_keys(ui, client) {return}
+
 	if ui.selected < 0 {
 		return
 	}
@@ -775,21 +780,9 @@ handle_chat :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			if buf == &ui.compose {typed_len = n}
 		}
 	}
-	// Thread route: back chevron pops one level; Escape does too while
-	// the composer holds no draft or edit.
-	if len(ui.thread_stack) > 0 {
-		if clicked("ThreadBack") {
-			thread_back(ui)
-			return
-		}
-		if !ui.poll_open &&
-		   !ui.timestamp.open &&
-		   rl.IsKeyPressed(.ESCAPE) &&
-		   len(ui.compose) == 0 &&
-		   len(ui.editing) == 0 {
-			thread_back(ui)
-			return
-		}
+	if len(ui.thread_stack) > 0 && clicked("ThreadBack") {
+		thread_back(ui)
+		return
 	}
 	if !ui.poll_open && !ui.timestamp.open {compose_mouse(ui)}
 	if ui.search_open &&
@@ -1011,7 +1004,14 @@ handle_chat :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				for v in ui.hist_versions {delete(v.at); delete(v.text); blocks_free(v.blocks)}
 				clear(&ui.hist_versions)
 				ui.hist_original = false
-				ui.hist_ticket = spawn_op(ui, client, .History, msg.id, "", source_group = msg.group)
+				ui.hist_ticket = spawn_op(
+					ui,
+					client,
+					.History,
+					msg.id,
+					"",
+					source_group = msg.group,
+				)
 				return
 			}
 			// Wave button on a member_added row: greet the new member
@@ -1042,7 +1042,14 @@ handle_chat :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				seed := message_seed(msg.id, msg.group)
 				for chip in msg.reactions {
 					if nendo.pointer_over(reaction_chip_id(seed, chip.emoji)) {
-						message_op(ui, client, chip.mine ? .Unreact : .React, msg.id, chip.emoji, msg.group)
+						message_op(
+							ui,
+							client,
+							chip.mine ? .Unreact : .React,
+							msg.id,
+							chip.emoji,
+							msg.group,
+						)
 						return
 					}
 				}
@@ -1297,7 +1304,10 @@ stage_bytes :: proc(ui: ^Ui_State, base: string, data: []u8) {
 			return
 		}
 	}
-	append(&ui.staged, Staged_File{name = strings.clone(base), media_type = media_type, data = data, tex = tex})
+	append(
+		&ui.staged,
+		Staged_File{name = strings.clone(base), media_type = media_type, data = data, tex = tex},
+	)
 }
 
 remove_staged :: proc(ui: ^Ui_State, index: int) {
@@ -1760,7 +1770,8 @@ handle_picker_keys :: proc(ui: ^Ui_State) -> bool {
 @(private)
 context_message :: proc(ui: ^Ui_State) -> ^Msg_Ui {
 	for &msg in ui.messages {
-		if msg.id == ui.ctx_message && msg.group == ui.ctx_group &&
+		if msg.id == ui.ctx_message &&
+		   msg.group == ui.ctx_group &&
 		   message_menu_allowed(ui, msg) {return &msg}
 	}
 	return nil
@@ -1872,7 +1883,8 @@ activate_ctx_item :: proc(
 		start_reply(ui, msg)
 		return true
 	}
-	if item == nendo.id("CtxThread") && (msg.id != thread_cur(ui) || msg.group != thread_source(ui)) {
+	if item == nendo.id("CtxThread") &&
+	   (msg.id != thread_cur(ui) || msg.group != thread_source(ui)) {
 		thread_push(ui, msg.id, msg.group)
 		return true
 	}
@@ -2088,6 +2100,7 @@ drop_draft :: proc(ui: ^Ui_State) {
 // Select a chat, load its timeline, and clear the unread badge by
 // marking the newest message read.
 select_chat :: proc(ui: ^Ui_State, client: ^marmot.Client, requested_index: int) {
+	inbox_cursor_clear(ui)
 	ui.archive_return_to_folder = false
 	close_msg_menu(ui)
 	switching := ui.selected != requested_index
@@ -2155,7 +2168,9 @@ select_chat :: proc(ui: ^Ui_State, client: ^marmot.Client, requested_index: int)
 // Show one page of the selected chat's group info, closing whatever pane
 // it replaces. Focus lands in that page's text box, so typing goes there.
 open_group_info :: proc(ui: ^Ui_State, client: ^marmot.Client, tab: Info_Tab) {
-	if ui.selected < 0 || ui.selected >= len(ui.chats) || chat_holds_media(ui.chats[ui.selected]) {return}
+	if ui.selected < 0 ||
+	   ui.selected >= len(ui.chats) ||
+	   chat_holds_media(ui.chats[ui.selected]) {return}
 	dm := selected_chat_is_dm(ui)
 	ui.group_files_open = false
 	if !ui.show_members {

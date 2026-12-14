@@ -1,6 +1,7 @@
 package main
 
 import "base:runtime"
+import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -194,6 +195,25 @@ backup_password_dispatch :: proc(t: ^testing.T) {
 	defer os.remove_all(home)
 	settings_test_dir, data_home = home, home
 	if !testing.expect_value(t, os.make_directory_all(config_dir()), nil) {return}
+	if !testing.expect_value(t, os.make_directory_all(emoji_dir()), nil) {return}
+	old_emoji := fmt.tprintf("%s/party", emoji_dir())
+	new_emoji := fmt.tprintf("%s/party.png", emoji_dir())
+	pick := fmt.tprintf("%s/party.png", home)
+	if !testing.expect_value(t, os.write_entire_file(old_emoji, BUILTIN_EMOJI[1].png), nil) ||
+	   !testing.expect_value(t, os.write_entire_file(pick, BUILTIN_EMOJI[0].png), nil) {return}
+	custom_emoji_scan()
+	defer {
+		backup_stop(&ui)
+		emoji_sets_stop(&ui)
+		delete(ui.emoji_staged); delete(ui.emoji_name)
+		for name in custom_emoji_names {delete(name)}
+		delete(custom_emoji_names)
+		emoji_sources_clear()
+	}
+	stage_emoji(&ui, pick)
+	save_staged_emoji(&ui)
+	if !testing.expect(t, emoji_save_advance(&ui, .Publish, wait = true)) {return}
+	thread.join(ui.emoji_save.worker)
 	source := settings_path(filename = "hidden.json")
 	if !testing.expect_value(t, os.write_entire_file(source, "original"), nil) {return}
 	PASSWORD :: "marmot on burrowed time thimble lantern"
@@ -215,10 +235,20 @@ backup_password_dispatch :: proc(t: ^testing.T) {
 	rl.EndDrawing()
 	testing.expect(t, nendo.element(nendo.id("BackupProgress")).found)
 	testing.expect(t, !nendo.element(nendo.id("BackupGo")).found)
+	backup_drain(&ui)
+	if !testing.expect(t, ui.backup_job.worker == nil && pending_blob == nil) {return}
+	test_emoji_save_drain(&ui)
+	backup_drain(&ui)
+	if !testing.expect(t, ui.backup_job.worker != nil) {return}
 	thread.join(ui.backup_job.worker)
 	backup_drain(&ui)
 	testing.expect_value(t, ui.backup_mode, Backup_Mode.Saving)
 	if !testing.expect(t, len(pending_blob) > BACKUP_HEADER) {return}
+	manifest, opened := backup_open(pending_blob, PASSWORD)
+	if !testing.expect(t, opened) {return}
+	defer delete(manifest)
+	testing.expect(t, strings.contains(string(manifest), `"emoji/party.png"`))
+	testing.expect(t, !strings.contains(string(manifest), `"emoji/party"`))
 	archive := settings_path(filename = "test.wnbk")
 	if !testing.expect_value(t, os.write_entire_file(archive, pending_blob), nil) {return}
 	delete(pending_blob); pending_blob = nil
@@ -226,7 +256,21 @@ backup_password_dispatch :: proc(t: ^testing.T) {
 	backup_close(&ui)
 	if !testing.expect_value(t, os.write_entire_file(source, "changed"), nil) {return}
 
+	if !testing.expect_value(
+		t,
+		os.write_entire_file(new_emoji, BUILTIN_EMOJI[1].png),
+		nil,
+	) {return}
+	copy_emoji := fmt.tprintf("%s/party_copy.png", emoji_dir())
 	for cancel in ([]bool{true, false}) {
+		if !cancel {
+			// Restore targets the exact file the save is reading.
+			stage_emoji(&ui, new_emoji)
+			clear(&ui.emoji_name)
+			append(&ui.emoji_name, "party_copy")
+			save_staged_emoji(&ui)
+			if !testing.expect(t, ui.emoji_save != nil) {return}
+		}
 		backup_stage(&ui, archive)
 		submit(&ui, PASSWORD)
 		if !testing.expect(t, ui.backup_job != nil) {return}
@@ -238,6 +282,25 @@ backup_password_dispatch :: proc(t: ^testing.T) {
 		}
 		thread.join(ui.backup_job.worker)
 		backup_drain(&ui)
+		if !cancel {
+			testing.expect(t, ui.emoji_save.phase == .Stage && !os.exists(copy_emoji))
+			testing.expect_value(t, ui.backup_mode, Backup_Mode.Import)
+			data, read_err := os.read_entire_file(new_emoji, context.temp_allocator)
+			testing.expect_value(t, read_err, nil)
+			testing.expect_value(t, string(data), string(BUILTIN_EMOJI[1].png))
+			if !testing.expect(t, emoji_save_advance(&ui, .Publish, wait = true)) {return}
+			thread.join(ui.emoji_save.worker)
+			backup_drain(&ui)
+			testing.expect_value(t, ui.backup_mode, Backup_Mode.Import)
+			copy_bytes, copy_err := os.read_entire_file(copy_emoji, context.temp_allocator)
+			testing.expect_value(t, copy_err, nil)
+			testing.expect_value(t, string(copy_bytes), string(BUILTIN_EMOJI[1].png))
+			test_emoji_save_drain(&ui)
+			backup_drain(&ui)
+			data, read_err = os.read_entire_file(new_emoji, context.temp_allocator)
+			testing.expect_value(t, read_err, nil)
+			testing.expect_value(t, string(data), string(BUILTIN_EMOJI[0].png))
+		}
 		data, read_err := os.read_entire_file(source, context.temp_allocator)
 		testing.expect_value(t, read_err, nil)
 		testing.expect_value(t, string(data), cancel ? "changed" : "original")

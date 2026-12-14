@@ -590,6 +590,23 @@ emoji_sets_worker :: proc(t: ^thread.Thread) {
 }
 
 @(private)
+emoji_set_browse_ref :: proc(input: string) -> Nostr_Ref {
+	query := strings.trim_space(input)
+	end, ref := nostr_at(query, 0)
+	if ref.kind == .None {
+		link := strings.trim_prefix(query, "@")
+		if strings.has_prefix(link, "nostr:") ||
+		   strings.has_prefix(link, "https:") ||
+		   strings.has_prefix(link, "http:") {return {kind = .Invalid}}
+		return {}
+	}
+	if ref.kind != .Address ||
+	   end != len(query) ||
+	   ref.event_kind != EMOJI_SET_KIND {return {kind = .Invalid}}
+	return ref
+}
+
+@(private)
 emoji_sets_job_start :: proc(
 	ui: ^Ui_State,
 	op: Emoji_Set_Operation,
@@ -599,6 +616,7 @@ emoji_sets_job_start :: proc(
 	code: string = "", // .Add: the shortcode to import from it
 ) {
 	if ui.emoji_sets_job != nil {return}
+	if ui.emoji_save != nil && (op == .Import || op == .Add) {return}
 	if op != .Browse && op != .Add && (index < 0 || index >= len(ui.emoji_sets)) {return}
 	if item_index < -1 ||
 	   (item_index >= 0 &&
@@ -609,12 +627,12 @@ emoji_sets_job_start :: proc(
 		if ref.kind != .Address || ref.event_kind != EMOJI_SET_KIND || code == "" {return}
 	}
 	if op == .Browse {
-		query := strings.trim_space(string(ui.emoji_sets_query[:]))
-		end: int
-		end, ref = nostr_at(query, 0)
-		if ref.kind != .None &&
-		   (ref.kind != .Address || end != len(query) || ref.event_kind != EMOJI_SET_KIND) {
-			ui.emoji_sets_error = N_("Enter a valid emoji set naddr."); return
+		ref = emoji_set_browse_ref(string(ui.emoji_sets_query[:]))
+		if ref.kind == .Invalid {
+			ui.emoji_sets_error = N_(
+				"Couldn't look up the emoji set. Check the link or address and try again.",
+			)
+			return
 		}
 	}
 	job := new(Emoji_Set_Job)
@@ -821,6 +839,10 @@ emoji_sets_order :: proc(ui: ^Ui_State) {
 @(private)
 emoji_sets_stop :: proc(ui: ^Ui_State) {
 	emoji_preview_finish(.Discard)
+	if job := ui.emoji_save; job != nil {
+		for job.phase != .Done {emoji_save_advance(ui, .Discard, wait = true)}
+		emoji_save_finish(ui)
+	}
 	if job := ui.emoji_sets_cover; job != nil {
 		thread.join(job.worker); thread.destroy(job.worker)
 		emoji_sets_job_free(job); ui.emoji_sets_cover = nil

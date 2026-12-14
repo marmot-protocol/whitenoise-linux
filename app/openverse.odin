@@ -53,10 +53,10 @@ ov_show :: proc(ui: ^Ui_State) {
 	clear(&ui.ov_input)
 }
 
-@(private = "file")
+@(private)
 ov_close :: proc(ui: ^Ui_State) {
 	ui.ov_open = false
-	ui.focus = .Invite
+	ui.focus = ui.show_members && ui.info_tab == .Settings && !rl.HasTouch() ? .Rename : .Compose
 }
 
 // Kick a search for the query box; one in flight at a time.

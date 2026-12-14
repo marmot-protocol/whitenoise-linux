@@ -180,10 +180,32 @@ rail_default_window :: proc(t: ^testing.T) {
 			}
 		}
 	}
-	testing.expect(t, nendo.element(nendo.id("RailNotes")).found, "Notes can be opened before it has a chat")
+	press_escape :: proc(ui: ^Ui_State) -> bool {
+		rl.PushKey(.ESCAPE, true)
+		defer rl.PushKey(.ESCAPE, false)
+		return handle_shell_back(ui, false, false)
+	}
+	testing.expect(t, !single_pane(), "the default window is two-pane")
+	testing.expect(t, press_escape(&ui))
+	anim_tick(1.0 / 60)
+	build_layout(&ui, 0)
+	testing.expect(t, nendo.element(nendo.id("ChatList")).found)
+	testing.expect(t, !nendo.element(nendo.id("ChatPane")).found)
+	testing.expect_value(t, ui.selected, -1)
+	testing.expect(t, !press_escape(&ui), "Escape stops at the overview")
+	ui.selected = 0
+	testing.expect(
+		t,
+		nendo.element(nendo.id("RailNotes")).found,
+		"Notes can be opened before it has a chat",
+	)
 	ui.notes_primary = "test"
 	build_layout(&ui, 0)
-	testing.expect(t, !nendo.element(nendo.id("RailNotes")).found, "The existing Notes row replaces the shortcut")
+	testing.expect(
+		t,
+		!nendo.element(nendo.id("RailNotes")).found,
+		"The existing Notes row replaces the shortcut",
+	)
 	toggle_rail(&ui)
 	anim_tick(1.0 / 60)
 	build_layout(&ui, 0)
@@ -215,6 +237,31 @@ rail_default_window :: proc(t: ^testing.T) {
 	clear(&ui.sidebar_filter)
 	ui.page, ui.focus = .Chats, .Compose
 
+	rl.SetWindowSize(900, ui.prefs.window_h)
+	nendo.set_dimensions({900 / UI_ZOOM, f32(ui.prefs.window_h) / UI_ZOOM})
+	anim_tick(1.0 / 60)
+	build_layout(&ui, 0)
+	testing.expect(t, !single_pane() && !nendo.element(nendo.id("ChatList")).found)
+	rail_w, rail_collapsed := ui.prefs.rail_w, ui.prefs.rail_collapsed
+	testing.expect(t, press_escape(&ui))
+	anim_tick(1.0 / 60)
+	build_layout(&ui, 0)
+	testing.expect(
+		t,
+		nendo.element(nendo.id("ChatRow", 0)).found,
+		"the narrow overview shows chat rows",
+	)
+	testing.expect_value(t, ui.prefs.rail_w, rail_w)
+	testing.expect_value(t, ui.prefs.rail_collapsed, rail_collapsed)
+	ui.selected = 0
+	anim_tick(1.0 / 60)
+	build_layout(&ui, 0)
+	testing.expect(
+		t,
+		!nendo.element(nendo.id("ChatList")).found,
+		"reopening a chat restores its space",
+	)
+
 	rl.SetWindowSize(720, ui.prefs.window_h)
 	UI_ZOOM = zoom_for_width(720) * f32(ui.prefs.zoom_pct) / 100
 	refresh_ui_scale()
@@ -229,7 +276,8 @@ rail_default_window :: proc(t: ^testing.T) {
 		nendo.element(nendo.id("ChatPane")).found,
 		"small windows show the open chat",
 	)
-	ui.selected = -1
+	testing.expect(t, single_pane())
+	testing.expect(t, press_escape(&ui))
 	for _ in 0 ..< 3 {
 		anim_tick(1.0 / 60)
 		build_layout(&ui, 0)

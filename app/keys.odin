@@ -330,7 +330,10 @@ settings_account :: proc(ui: ^Ui_State) {
 			row_labels(tr("Public key (npub)"), tr("Safe to share. This is how people find you."))
 			if ui.profile_pending && !ui.profile.loaded {
 				if nendo.box(nendo.id("KeysProfileLoading"))({direction = .Column, gap = 4}) {
-					nendo.text(tr("Loading your public key..."), {font = FONT_BODY, size = 13, color = TEXT})
+					nendo.text(
+						tr("Loading your public key..."),
+						{font = FONT_BODY, size = 13, color = TEXT},
+					)
 					busy_bar("KeysProfileProgress")
 				}
 			} else if nendo.box(nendo.id_local("Actions"))(
@@ -425,10 +428,34 @@ settings_account :: proc(ui: ^Ui_State) {
 			if nendo.box(nendo.id("KpRow", u32(i)))(
 			{width = nendo.grow(), direction = .Column, gap = 3},
 			) {
-				nendo.text(
-					row.relay && row.id != "" ? short_hex(row.id) : tr("Not published yet"),
-					{font = FONT_MONO, size = 11, color = TEXT_LO},
-				)
+				if row.relay && row.id != "" {
+					stacked := body_width < 150
+					if nendo.box(nendo.id_local("PackageId"))(
+					{
+						width = nendo.grow(),
+						direction = stacked ? .Column : .Row,
+						gap = 6,
+						align = {x = .Right, y = .Center},
+					},
+					) {
+						if nendo.box(nendo.id_local("Value"))({width = nendo.grow()}) {
+							nendo.text(
+								short_hex(row.id),
+								{font = FONT_MONO, size = 11, color = TEXT_LO},
+							)
+						}
+						settings_row_icon(
+							nendo.id("KpCopy", nendo.id(row.id).id),
+							ICON_COPY,
+							tr("Copy key package ID"),
+						)
+					}
+				} else {
+					nendo.text(
+						tr("Not published yet"),
+						{font = FONT_MONO, size = 11, color = TEXT_LO},
+					)
+				}
 				nendo.text(row.at, {font = FONT_BODY, size = 11, color = TEXT_DIM})
 				nendo.text(kp_location(row), {font = FONT_BODY, size = 11, color = TEXT_DIM})
 			}
@@ -577,6 +604,14 @@ keys_public_action :: proc(ui: ^Ui_State, id: string) {
 }
 
 handle_keys :: proc(ui: ^Ui_State, client: ^marmot.Client) {
+	for row in ui.kp_list {
+		if row.relay &&
+		   row.id != "" &&
+		   nendo.pointer_over(nendo.id("KpCopy", nendo.id(row.id).id)) {
+			copy_text(ui, row.id, tr("Key package ID copied"))
+			return
+		}
+	}
 	if clicked("KpRefresh") {
 		if settings_account_busy(ui) {return}
 		fetch_key_packages(ui, client)

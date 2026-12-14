@@ -1039,9 +1039,16 @@ devices_chat_activation :: proc(t: ^testing.T) {
 	if !testing.expect_value(t, restore_test_deployment(&deployment), .OK) {return}
 	defer marmot.deployment_free(deployment)
 	client: ^marmot.Client
-	if !testing.expect_value(t, marmot.client_new(
-		strings.clone_to_cstring(dir, context.temp_allocator), nil, 0, deployment, &client,
-	), .OK) {return}
+	store := vault_secret_store()
+	client_status := marmot.client_new_with_secret_store(
+		strings.clone_to_cstring(dir, context.temp_allocator),
+		nil,
+		0,
+		&store,
+		deployment,
+		&client,
+	)
+	if !testing.expect_value(t, client_status, .OK) {return}
 	defer marmot.client_free(client)
 	defer {
 		for worker in send_threads {thread.join(worker); thread.destroy(worker)}
@@ -1050,7 +1057,9 @@ devices_chat_activation :: proc(t: ^testing.T) {
 		if a.read != nil {thread.join(a.read.worker); activation_drain(&ui, nil)}
 	}
 	apply(&ui, .GROUP_CATCHING_UP)
-	recovery := marmot.Runtime_Event{tag = .Recovery_Status_Changed}
+	recovery := marmot.Runtime_Event {
+		tag = .Recovery_Status_Changed,
+	}
 	recovery.body.account.account = "account-a"
 	live: Live
 	defer delete(live.dirty_groups)
@@ -1064,10 +1073,16 @@ devices_chat_activation :: proc(t: ^testing.T) {
 	testing.expect_value(t, ops_done[0].group, "older-dm")
 	testing.expect_value(t, ops_done[0].account, "account-a")
 	// A second refusal waits for another signal. The previous event is spent.
-	activation_complete(&ui, nil, {
-		account = strings.clone("account-a"), group = strings.clone("older-dm"),
-		ticket = ops_done[0].ticket, activation = {status = .GROUP_CATCHING_UP},
-	})
+	activation_complete(
+		&ui,
+		nil,
+		{
+			account = strings.clone("account-a"),
+			group = strings.clone("older-dm"),
+			ticket = ops_done[0].ticket,
+			activation = {status = .GROUP_CATCHING_UP},
+		},
+	)
 	activation_drain(&ui, client)
 	testing.expect_value(t, len(send_threads), 1)
 	activation_cancel_wait(&ui)
@@ -1299,9 +1314,12 @@ devices_chat_sync :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(text, "off-route"))
 	testing.expect_value(t, strings.count(text, "Messages above were"), 1)
 	testing.expect(t, strings.contains(text, "Messages above were imported from Old name"))
-	marker := nendo.id("HistoryImportDivider", nendo.id("live").id)
+	marker := nendo.id("HistoryImportDivider", nendo.id("test-group:live").id)
 	testing.expect(t, nendo.element(marker).found)
-	baseline := nendo.element(nendo.id("MsgRow", 3)).rect.y
+	live_row := nendo.id("MsgRow", 3)
+	row := nendo.element(live_row)
+	if !testing.expect(t, row.found) {return}
+	baseline := row.rect.y
 	roster := marmot.Linked_Device {
 		slot_id_hex = "source",
 		label       = "Renamed device",
@@ -1314,7 +1332,8 @@ devices_chat_sync :: proc(t: ^testing.T) {
 	profile.view.roster_labels = device_roster_labels(&listed)
 	text = device_test_frame(&ui)
 	testing.expect(t, strings.contains(text, "Messages above were imported from Renamed device"))
-	testing.expect_value(t, nendo.element(nendo.id("MsgRow", 3)).rect.y, baseline)
+	row = nendo.element(live_row)
+	if testing.expect(t, row.found) {testing.expect_value(t, row.rect.y, baseline)}
 	clear(&profile.view.roster_labels)
 	text = device_test_frame(&ui)
 	testing.expect(t, strings.contains(text, "Messages above were imported from another device"))
@@ -1351,10 +1370,19 @@ impact_frames_on_live_changes :: proc(t: ^testing.T) {
 	ui.page, ui.selected, ui.account_ref = .Chats, 0, me
 	devices_select(&ui)
 	append(&ui.chats, Chat_Row_Ui{group_id = "group", title = "Fixture"})
-	added := marmot.Group_System_Event{system_type = "member_added", text = "New member"}
-	removed := marmot.Group_System_Event{system_type = "member_removed", text = "Member removed"}
-	renamed := marmot.Group_System_Event{system_type = "group_renamed", name = "New name"}
-	rows := [?]marmot.Timeline_Message_Record{
+	added := marmot.Group_System_Event {
+		system_type = "member_added",
+		text        = "New member",
+	}
+	removed := marmot.Group_System_Event {
+		system_type = "member_removed",
+		text        = "Member removed",
+	}
+	renamed := marmot.Group_System_Event {
+		system_type = "group_renamed",
+		name        = "New name",
+	}
+	rows := [?]marmot.Timeline_Message_Record {
 		{kind = 9, message_id_hex = "old-mention", plaintext = mention, timeline_at = 1},
 		{kind = 1210, message_id_hex = "old-member", group_system = &added, timeline_at = 2},
 		{kind = 9, message_id_hex = "new-message", plaintext = "Hello", timeline_at = 3},
@@ -1363,7 +1391,10 @@ impact_frames_on_live_changes :: proc(t: ^testing.T) {
 		{kind = 1210, message_id_hex = "removed-member", group_system = &removed, timeline_at = 6},
 		{kind = 1210, message_id_hex = "renamed", group_system = &renamed, timeline_at = 7},
 	}
-	page := marmot.Timeline_Page{messages = raw_data(rows[:]), messages_len = 2}
+	page := marmot.Timeline_Page {
+		messages     = raw_data(rows[:]),
+		messages_len = 2,
+	}
 	timeline_apply(nil, &ui, &page, cached = true)
 	page.messages_len = len(rows)
 	timeline_apply(nil, &ui, &page, live_at = time.tick_now())
@@ -1380,7 +1411,11 @@ impact_frames_on_live_changes :: proc(t: ^testing.T) {
 		rl.EndDrawing()
 		return commands
 	}
-	ink :: proc(commands: []nendo.Render_Command, id: nendo.Id, kind: nendo.Command_Kind) -> nendo.Color {
+	ink :: proc(
+		commands: []nendo.Render_Command,
+		id: nendo.Id,
+		kind: nendo.Command_Kind,
+	) -> nendo.Color {
 		rect := nendo.element(id).rect
 		for cmd in commands {
 			if cmd.kind != kind {continue}
@@ -1410,11 +1445,27 @@ impact_frames_on_live_changes :: proc(t: ^testing.T) {
 
 	profile := device_current(&ui)
 	if !testing.expect(t, profile != nil) {return}
-	devices := [2]marmot.Linked_Device{{slot_id_hex = "local", is_this_device = true}, {slot_id_hex = "remote"}}
-	roster := marmot.Linked_Device_List{items = raw_data(devices[:]), len = 1}
-	updated := marmot.Linked_Device_List{items = raw_data(devices[:]), len = 2}
+	devices := [2]marmot.Linked_Device {
+		{slot_id_hex = "local", is_this_device = true},
+		{slot_id_hex = "remote"},
+	}
+	roster := marmot.Linked_Device_List {
+		items = raw_data(devices[:]),
+		len   = 1,
+	}
+	updated := marmot.Linked_Device_List {
+		items = raw_data(devices[:]),
+		len   = 2,
+	}
 	defer profile.view.roster = nil
-	job := Device_Job{account = profile.account, generation = ui.devices.generation, incarnation = profile.incarnation, active = true, reads = {.Roster}, data = {roster = &roster}}
+	job := Device_Job {
+		account = profile.account,
+		generation = ui.devices.generation,
+		incarnation = profile.incarnation,
+		active = true,
+		reads = {.Roster},
+		data = {roster = &roster},
+	}
 	device_apply(&ui.devices, profile, &job)
 	linked := nendo.id("DeviceLinkedToast")
 	frame(&ui)
@@ -1428,12 +1479,21 @@ impact_frames_on_live_changes :: proc(t: ^testing.T) {
 	device_apply(&ui.devices, profile, &job)
 	testing.expect_value(t, profile.linked_at, first_notice)
 
-	append(&ui.pending, Pending_Send{
-		account_ref = strings.clone(ui.account_ref), group_id = strings.clone("group"),
-		body = strings.clone("Unsent"), ticket = 1, attempts = MAX_SEND_ATTEMPTS - 2,
-	})
+	append(
+		&ui.pending,
+		Pending_Send {
+			account_ref = strings.clone(ui.account_ref),
+			group_id = strings.clone("group"),
+			body = strings.clone("Unsent"),
+			ticket = 1,
+			attempts = MAX_SEND_ATTEMPTS - 2,
+		},
+	)
 	failed :: proc(ui: ^Ui_State) {
-		append(&sends_done, Send_Done{ticket = 1, status = .TIMEOUT, err = strings.clone("Offline")})
+		append(
+			&sends_done,
+			Send_Done{ticket = 1, status = .TIMEOUT, err = strings.clone("Offline")},
+		)
 		drain_sends(ui, nil)
 	}
 	failed(&ui)
@@ -1447,5 +1507,9 @@ impact_frames_on_live_changes :: proc(t: ^testing.T) {
 	failure_ink := ink(frame(&ui), banner, .Rectangle)
 	ui.send_failure_at = rl.GetTime() - IMPACT_MARK_SECS - 0.1
 	settled := ink(frame(&ui), banner, .Rectangle)
-	testing.expect(t, settled.a > 0 && failure_ink.a > settled.a, "The failure banner stays after the cue")
+	testing.expect(
+		t,
+		settled.a > 0 && failure_ink.a > settled.a,
+		"The failure banner stays after the cue",
+	)
 }

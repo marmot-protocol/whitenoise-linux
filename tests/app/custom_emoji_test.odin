@@ -8,6 +8,7 @@ import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "core:thread"
 import "nendo"
 import rl "sdlrl"
 
@@ -89,6 +90,19 @@ test_emoji_save_dispatch :: proc(t: ^testing.T) {
 			}
 		}
 	}
+
+	stage_emoji(&ui, "/staged/party.png")
+	save_staged_emoji(&ui)
+	defer emoji_sets_stop(&ui)
+	settings_test_frame(&ui)
+	testing.expect(
+		t,
+		nendo.element(nendo.id("EmojiSaveBusy", 0)).found,
+		"save needs visible progress before drain",
+	)
+	cancel_staged_emoji(&ui)
+	settings_test_frame(&ui)
+	testing.expect(t, !nendo.element(nendo.id("EmojiSaveBusy", 0)).found)
 }
 
 // Rejected names keep the upload editable and explain how to recover.
@@ -118,6 +132,20 @@ test_save_staged_emoji_empty_shortcode :: proc(t: ^testing.T) {
 		delete(ui.emoji_staged)
 		delete(ui.emoji_name)
 	}
+}
+
+@(private)
+test_emoji_save_drain :: proc(ui: ^Ui_State) {
+	if job := ui.emoji_save; job != nil {
+		for job.phase != .Done {emoji_save_advance(ui, .Publish, wait = true)}
+		emoji_save_finish(ui)
+	}
+}
+
+@(private = "file")
+test_gemoji_join :: proc() {
+	for worker in send_threads {thread.join(worker); thread.destroy(worker)}
+	clear(&send_threads)
 }
 
 // Saving a usable name still normalizes case, maps hyphens, and drops other bytes.
@@ -164,6 +192,7 @@ test_save_staged_emoji_sanitization :: proc(t: ^testing.T) {
 		}
 		append(&ui.emoji_name, ..transmute([]u8)row.name)
 		save_staged_emoji(&ui)
+		test_emoji_save_drain(&ui)
 		data, read_err := os.read_entire_file(
 			fmt.tprintf("%s/%s.png", emoji_dir(), row.code),
 			context.temp_allocator,
@@ -176,6 +205,197 @@ test_save_staged_emoji_sanitization :: proc(t: ^testing.T) {
 		testing.expect_value(t, ui.client_status, "")
 		delete(ui.emoji_name)
 	}
+}
+
+@(test)
+test_save_staged_emoji_replacement :: proc(t: ^testing.T) {
+	if !test_isolated("test_save_staged_emoji_replacement") {return}
+	context.allocator = runtime.default_context().allocator
+	sync.lock(&test_home_lock)
+	defer sync.unlock(&test_home_lock)
+	rl.InitWindow(640, 128, "Custom emoji replacement")
+	defer rl.CloseWindow()
+	home, err := os.make_directory_temp("", "wn-emoji-replace-*", context.temp_allocator)
+	if !testing.expect_value(t, err, nil) {return}
+	defer os.remove_all(home)
+	previous := settings_test_dir
+	settings_test_dir = home
+	defer {settings_test_dir = previous}
+	directory := emoji_dir()
+	if !testing.expect_value(t, os.make_directory_all(directory), nil) {return}
+	png_path := fmt.tprintf("%s/party.png", directory)
+	gif_path := fmt.tprintf("%s/party.gif", directory)
+	other_path := fmt.tprintf("%s/party_other.png", directory)
+	source := fmt.tprintf("%s/party.gif", home)
+	png := BUILTIN_EMOJI[0].png
+	gif := transmute([]u8)string(
+		"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x00\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00;",
+	)
+	if !testing.expect_value(t, os.write_entire_file(png_path, png), nil) ||
+	   !testing.expect_value(t, os.write_entire_file(other_path, png), nil) ||
+	   !testing.expect_value(t, os.write_entire_file(source, gif), nil) {return}
+	custom_emoji_scan()
+	ui: Ui_State
+	previous_ui := g_ui
+	g_ui = &ui
+	defer {g_ui = previous_ui}
+	defer {
+		test_gemoji_join()
+		gemoji_stop()
+		gemoji_clear(&ui)
+		delete(ui.gemoji)
+		emoji_sets_stop(&ui)
+		delete(ui.emoji_staged); delete(ui.emoji_name)
+		session_textures_clear(&custom_emoji_textures)
+		for name in custom_emoji_names {delete(name)}
+		delete(custom_emoji_names)
+		emoji_sources_clear()
+	}
+	old := custom_tex_by_code("party")
+	other := custom_tex_by_code("party_other")
+	settings_emoji_tick(&ui)
+	emoji_preview_finish(.Publish)
+	if !testing.expect(t, old != nil && old.width == 128) {return}
+
+	// An occupied destination must leave the existing image and draft intact.
+	stage_emoji(&ui, source)
+	if !testing.expect_value(t, os.make_directory(gif_path), nil) {return}
+	save_staged_emoji(&ui)
+	test_emoji_save_drain(&ui)
+	testing.expect_value(t, ui.client_status_kind, Status_Kind.Error)
+	testing.expect_value(t, ui.emoji_staged, source)
+	testing.expect_value(t, custom_tex_by_code("party"), old)
+	kept_name, kept := emoji_payload("party")
+	defer {delete(kept_name); delete(kept)}
+	testing.expect_value(t, string(kept), string(png))
+	if !testing.expect_value(t, os.remove(gif_path), nil) {return}
+
+	if !testing.expect_value(t, os.write_entire_file(source, []u8{0}), nil) {return}
+	save_staged_emoji(&ui)
+	test_emoji_save_drain(&ui)
+	testing.expect_value(
+		t,
+		ui.client_status,
+		tr("Couldn't save your emoji. Choose a valid image and try again."),
+	)
+	testing.expect_value(t, ui.emoji_staged, source)
+	testing.expect_value(t, emoji_file_for("party"), "party.png")
+	testing.expect(t, !os.exists(gif_path))
+
+	file, open_err := os.open(source, {.Write})
+	if !testing.expect_value(t, open_err, nil) {return}
+	truncate_err := os.truncate(file, EMOJI_SAVE_INPUT_MAX + 1)
+	os.close(file)
+	if !testing.expect_value(t, truncate_err, nil) {return}
+	save_staged_emoji(&ui)
+	test_emoji_save_drain(&ui)
+	testing.expect_value(
+		t,
+		ui.client_status,
+		tr("Couldn't save your emoji. Choose an image no larger than 128 MiB and try again."),
+	)
+	testing.expect_value(t, ui.emoji_staged, source)
+	testing.expect_value(t, custom_tex_by_code("party"), old)
+
+	if !testing.expect_value(t, os.write_entire_file(source, gif), nil) {return}
+	save_staged_emoji(&ui)
+	cancel_staged_emoji(&ui)
+	stage_emoji(&ui, other_path)
+	test_emoji_save_drain(&ui)
+	testing.expect_value(t, ui.emoji_staged, other_path)
+	testing.expect_value(t, emoji_file_for("party"), "party.png")
+	testing.expect(t, !os.exists(gif_path), "a canceled save must not publish")
+	stage_emoji(&ui, source)
+
+	alias := fmt.tprintf("%s/party", directory)
+	if !testing.expect_value(t, os.write_entire_file(alias, png), nil) {return}
+	custom_emoji_scan()
+	_ = custom_tex_by_code("party")
+	// Clean up a copy on disk even if it appeared after the last scan.
+	unscanned := fmt.tprintf("%s/party.jpg", directory)
+	if !testing.expect_value(t, os.write_entire_file(unscanned, png), nil) {return}
+	gemoji_add(&ui, ":party:")
+	save_staged_emoji(&ui)
+	if !testing.expect(t, ui.emoji_save != nil) {return}
+	emoji_save_advance(&ui, .Publish, wait = true)
+	if !testing.expect(t, ui.emoji_save.phase == .Stage) {return}
+	if !testing.expect(t, os.exists(alias), "a group render still owns the old path") {return}
+	test_gemoji_join()
+	gemoji_drain(&ui)
+	testing.expect(t, len(ui.gemoji_pic.data) != 0)
+	gemoji_clear(&ui)
+
+	// Disk commit removes the old paths before the frame takes the result.
+	emoji_save_advance(&ui, .Publish, wait = true)
+	if !testing.expect(t, ui.emoji_save.phase == .Publish) {return}
+	thread.join(ui.emoji_save.worker)
+	testing.expect(t, !os.exists(alias))
+	in_flight_name, in_flight_bytes := emoji_payload("party")
+	defer {delete(in_flight_name); delete(in_flight_bytes)}
+	testing.expect_value(t, in_flight_name, "party")
+	testing.expect_value(t, string(in_flight_bytes), string(png))
+
+	gemoji_add(&ui, ":party:")
+	test_gemoji_join()
+	gemoji_drain(&ui)
+	testing.expect_value(t, len(ui.gemoji), 1)
+	testing.expect(t, gemoji_rendering() && len(ui.gemoji_pic.data) == 0)
+	test_emoji_save_drain(&ui)
+	gemoji_drain(&ui)
+	test_gemoji_join()
+	gemoji_drain(&ui)
+	testing.expect_value(t, len(ui.gemoji), 1)
+	testing.expect(t, len(ui.gemoji_pic.data) != 0)
+	gemoji_clear(&ui)
+	testing.expect_value(t, ui.emoji_staged, "")
+	testing.expect(t, !os.exists(png_path) && !os.exists(alias) && !os.exists(unscanned))
+	testing.expect_value(t, custom_tex_by_code("party_other"), other)
+	name, bytes := emoji_payload("party")
+	defer {delete(name); delete(bytes)}
+	testing.expect_value(t, name, "party.gif")
+	testing.expect_value(t, string(bytes), string(gif))
+	matches, _ := picker_custom("party")
+	exact := 0
+	for match in matches {
+		if match.code != "party" {continue}
+		exact += 1
+		if testing.expect(t, int(match.slot) < len(custom_emoji_names)) {
+			testing.expect_value(t, custom_emoji_names[match.slot], "party.gif")
+		}
+	}
+	testing.expect_value(t, exact, 1)
+	replacement := custom_tex_by_code("party")
+	settings_emoji_tick(&ui)
+	emoji_preview_finish(.Publish)
+	_, stale_cached := custom_emoji_textures["party"]
+	testing.expect(t, !stale_cached, "a queued decode must not cache the retired file")
+	if !testing.expect(t, replacement != nil && replacement.width == 1) {return}
+
+	updated := strings.clone(string(gif), context.temp_allocator)
+	updated_gif := transmute([]u8)updated
+	updated_gif[6] = 2 // Logical screen width.
+	if !testing.expect_value(t, os.write_entire_file(source, updated_gif), nil) {return}
+	stage_emoji(&ui, source)
+	save_staged_emoji(&ui)
+	// Closing the app waits for an accepted save without restarting previews.
+	emoji_sets_stop(&ui)
+	testing.expect_value(t, ui.emoji_staged, "")
+	replacement = custom_tex_by_code("party")
+	settings_emoji_tick(&ui)
+	emoji_preview_finish(.Publish)
+	testing.expect(t, replacement != nil && replacement.width == 2)
+
+	// The catalog still points at a file that disappeared before staging.
+	if !testing.expect_value(t, os.remove(gif_path), nil) {return}
+	stage_emoji(&ui, source)
+	save_staged_emoji(&ui)
+	if !testing.expect(t, emoji_save_advance(&ui, .Publish, wait = true)) {return}
+	thread.join(ui.emoji_save.worker)
+	testing.expect(t, os.exists(gif_path))
+	missing_name, missing := emoji_payload("party")
+	defer {delete(missing_name); delete(missing)}
+	testing.expect(t, missing == nil, "a missing snapshot must not send the new file early")
+	test_emoji_save_drain(&ui)
 }
 
 @(test)
@@ -240,7 +460,11 @@ custom_emoji_decodes_later :: proc(t: ^testing.T) {
 	directory := emoji_dir()
 	if !testing.expect_value(t, os.make_directory_all(directory), nil) {return}
 	party_path := fmt.tprintf("%s/party.png", directory)
-	if !testing.expect_value(t, os.write_entire_file(party_path, BUILTIN_EMOJI[0].png), nil) {return}
+	if !testing.expect_value(
+		t,
+		os.write_entire_file(party_path, BUILTIN_EMOJI[0].png),
+		nil,
+	) {return}
 	broken_path := fmt.tprintf("%s/broken.png", directory)
 	if !testing.expect_value(t, os.write_entire_file(broken_path, []u8{0}), nil) {return}
 	custom_emoji_scan()

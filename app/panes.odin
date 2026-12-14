@@ -42,13 +42,16 @@ Folder_Section :: struct {
 @(private)
 chat_rail :: proc(ui: ^Ui_State, ordered: []Inbox_Row, total: int) {
 	clear(&ui.rail_rows)
+	defer if ui.inbox_cursor != "" && inbox_cursor_pos(ui) < 0 {inbox_cursor_clear(ui)}
 	pending := onboard_pending(ui)
 	if single_pane() &&
 	   pending &&
 	   (ui.chat_folder == "" || ui.chat_folder == ui.prefs.folder_defaults[.Chats]) {
 		get_started_pane(ui, .Inline)
 	}
-	if (ui.notes_primary == "" || ui.notes_incomplete) && ui.account_ref != "" && len(ui.sidebar_filter) == 0 &&
+	if (ui.notes_primary == "" || ui.notes_incomplete) &&
+	   ui.account_ref != "" &&
+	   len(ui.sidebar_filter) == 0 &&
 	   (ui.chat_folder == "" || ui.chat_folder == ui.prefs.folder_defaults[.Chats]) {
 		busy := ui.notes_open_pending
 		for job in account_jobs {busy ||= job.kind == .Open_Notes && job.account == ui.account_ref}
@@ -56,7 +59,12 @@ chat_rail :: proc(ui: ^Ui_State, ordered: []Inbox_Row, total: int) {
 			nendo.text(tr("Opening your notes"), {font = FONT_BODY, size = 13, color = TEXT_DIM})
 			busy_bar("RailNotesBusy")
 		} else {
-			chat_rail_hint("RailNotesShortcut", tr("Open your private notepad."), "RailNotes", tr("Notes to self"))
+			chat_rail_hint(
+				"RailNotesShortcut",
+				tr("Open your private notepad."),
+				"RailNotes",
+				tr("Notes to self"),
+			)
 		}
 	}
 	if !pending &&
@@ -83,7 +91,10 @@ chat_rail :: proc(ui: ^Ui_State, ordered: []Inbox_Row, total: int) {
 	}
 	gap := f32(INBOX_GAP)
 	stride := row_h + gap
-	if len(ui.sidebar_filter) > 0 || ui.chat_folder != "" || ui.prefs.recent_chats || len(ui.prefs.folders) == 0 {
+	if len(ui.sidebar_filter) > 0 ||
+	   ui.chat_folder != "" ||
+	   ui.prefs.recent_chats ||
+	   len(ui.prefs.folders) == 0 {
 		for &row, i in ordered {
 			row.top = f32(i) * stride
 			append(&ui.rail_rows, row)
@@ -279,7 +290,7 @@ chat_draft_text :: proc(ui: ^Ui_State, chat: Chat_Row_Ui) -> string {
 	return strings.trim_space(ui.drafts[draft_key(ui.account_ref, chat.group_id)])
 }
 
-chat_row :: proc(index: u32, chat: Chat_Row_Ui, active: bool, chip: Row_Chip) {
+chat_row :: proc(index: u32, chat: Chat_Row_Ui, active: bool, chip: Row_Chip, focused := false) {
 	chat := chat
 	if chip == .Unarchive {
 		archived_row(index, chat)
@@ -303,6 +314,7 @@ chat_row :: proc(index: u32, chat: Chat_Row_Ui, active: bool, chip: Row_Chip) {
 			gap = 0,
 			color = active ? SELECTED : (hovered() ? HOVER : {}),
 			radius = rr(6),
+			border = focused ? kb_ring(ACCENT) : {},
 		},
 		) {
 			title_ink, detail_ink, draft_ink := SIDEBAR_TEXT, SIDEBAR_DIM, ACCENT
@@ -620,9 +632,13 @@ account_row :: proc(
 			nendo.text(account.name, {font = FONT_TITLE, size = 14, color = TEXT})
 			nendo.text(npub_tail(account.npub), {font = FONT_MONO, size = 11, color = TEXT_LO})
 			if account.external {nip46_status_ui(ui, account.id_hex, index)}
-			if job := account_signing_in(); signed_out && job != nil && job.account == account.id_hex {
+			if job := account_signing_in();
+			   signed_out && job != nil && job.account == account.id_hex {
 				stage := account_resume_stage(job)
-				nendo.text(account_resume_label(stage), {font = FONT_BODY, size = 11, color = TEXT_DIM})
+				nendo.text(
+					account_resume_label(stage),
+					{font = FONT_BODY, size = 11, color = TEXT_DIM},
+				)
 				loading_stages(fmt.tprintf("AccountResume%d", index), stage, RESUME_STAGES[:])
 			} else if signed_out {
 				nendo.text(
