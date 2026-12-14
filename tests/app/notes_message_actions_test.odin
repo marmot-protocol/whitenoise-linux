@@ -33,6 +33,7 @@ notes_replies_keep_native_group :: proc(t: ^testing.T) {
 		delete(ui.gs_flash_id); delete(ui.gs_flash_group)
 		for &p in ui.pending {free_pending(&p)}
 		delete(ui.pending); delete(ui.chats); delete(ui.notes_groups); delete(ui.thread_stack)
+		delete(ui.notes_reinitialized)
 	}
 	job := Timeline_Work {
 		account = "notes-action-account",
@@ -76,6 +77,25 @@ notes_replies_keep_native_group :: proc(t: ^testing.T) {
 	testing.expect_value(t, ui.pending[2].thread, "original")
 	testing.expect_value(t, ui.pending[2].reply_to, "")
 	testing.expect(t, pending_in_timeline(&ui, ui.pending[1]))
+	primary := marmot.Chat_List_Row {
+		group_id_hex = "primary",
+	}
+	older := marmot.Chat_List_Row {
+		group_id_hex    = "older",
+		lifecycle_state = .REINITIALIZED,
+	}
+	rows := Chat_List_Work{}
+	append(&rows.notes_rows, &primary, &older)
+	defer delete(rows.notes_rows)
+	notes_adopt(&ui, &rows)
+	queue_send(&ui, nil, "Blocked reply")
+	testing.expect_value(t, len(ui.pending), 3)
+	primary.lifecycle_state, older.lifecycle_state = .REINITIALIZED, .STABLE
+	ui.chats[0].reinitialized = true
+	notes_adopt(&ui, &rows)
+	queue_send(&ui, nil, "Reply in the active source")
+	if !testing.expect_value(t, len(ui.pending), 4) {return}
+	testing.expect_value(t, ui.pending[3].group_id, "older")
 	ui.selected = 1
 	testing.expect(t, !pending_in_timeline(&ui, ui.pending[1]))
 }

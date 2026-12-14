@@ -59,7 +59,10 @@ thread_placement_state :: proc(ui: ^Ui_State) -> Thread_Placement {
 }
 
 thread_can_send :: proc(ui: ^Ui_State) -> bool {
-	return thread_placement_state(ui) == .Ready
+	return(
+		thread_placement_state(ui) == .Ready &&
+		!message_group_reinitialized(ui, composer_message_group(ui)) \
+	)
 }
 
 @(private)
@@ -76,8 +79,13 @@ thread_placement_text :: proc(placement: Thread_Placement) -> string {
 }
 
 thread_send_paused :: proc(ui: ^Ui_State) -> bool {
+	group := composer_message_group(ui)
+	if group != "" && message_group_reinitialized(ui, group) {
+		toast(ui, tr(REINITIALIZED_SEND_TEXT))
+		return true
+	}
 	placement := thread_placement_state(ui)
-	if placement == .Ready && composer_message_group(ui) == "" {
+	if placement == .Ready && group == "" {
 		toast(ui, tr("Original message unavailable"))
 		return true
 	}
@@ -99,6 +107,7 @@ thread_push :: proc(ui: ^Ui_State, root_id, source_group: string) {
 	thread_check_placement(ui)
 	clear_reply(ui)
 	quick_react_new_route(ui)
+	close_reinitialized_composer(ui)
 	ui.scroll_pending = true
 	thread_kick()
 }
@@ -117,6 +126,7 @@ thread_back :: proc(ui: ^Ui_State) {
 	clear_reply(ui)
 	quick_react_new_route(ui)
 	thread_check_placement(ui)
+	close_reinitialized_composer(ui)
 	ui.scroll_pending = false
 	thread_kick()
 }

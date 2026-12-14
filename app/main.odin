@@ -201,7 +201,9 @@ handle_shell_back :: proc(ui: ^Ui_State, captured, keys_captured: bool) -> bool 
 		   rl.HasTypedText(' ') ||
 		   ui.editing != "" ||
 		   ui.replying != "" {return false}
-		if len(ui.thread_stack) == 0 && (len(ui.compose) > 0 || len(ui.staged) > 0) {return false}
+		if len(ui.thread_stack) == 0 &&
+		   !composer_reinitialized(ui) &&
+		   (len(ui.compose) > 0 || len(ui.staged) > 0) {return false}
 	}
 	phone_back_action(ui)
 	return true
