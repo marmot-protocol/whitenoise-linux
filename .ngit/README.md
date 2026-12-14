@@ -135,11 +135,9 @@ Both coordinators use `request-required` execution policy and advertise through
 `ngit ci request <coordinator>` enables automatic service; `ngit ci stop
 <coordinator>` withdraws it. Manual runs use `ngit ci trigger <coordinator>
 <commit> --workflow <path> --ref <ref>`. Publish the branch's signed repository
-state first; a manual non-proposal commit must be reachable from that state.
+state first so the commit is reachable.
 
 Check results with `ngit ci status <commit> --json --require-ci-trust
-maintainer-directed`. Success means signed job/workflow results from the
-requested coordinator, with the expected workflow revision and trigger
-provenance. Blossom publishing is configured on the coordinator with a 1 GiB
-artifact cap. Optional observability write tokens are not provisioned by these
-files; no maintainer credentials are baked into the SDK or cache.
+maintainer-directed`. Blossom publishing is configured on the coordinator with a
+1 GiB artifact cap. Optional observability write tokens are not provisioned by
+these files; no maintainer credentials are baked into the SDK or cache.
