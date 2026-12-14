@@ -327,6 +327,10 @@ login_pane :: proc(ui: ^Ui_State) {
 		// sees the keyboard-reduced layout and reveals the focused box.
 		login_reveal_frames = 2
 	}
+	menu := auth_job == nil && ui.login_method == .Menu
+	first_run := login_first_run(ui)
+	first_menu := first_run && menu && !ui.socks5_login_open && !ui.picking_backup
+	across := first_menu && !single_pane()
 	if login_reveal_frames > 0 && !ui.socks5_login_open {
 		if starter_phase == .Review {
 			if field := starter_focus(); field != "" {onboard_reveal_field("LoginCard", field)}
@@ -338,19 +342,15 @@ login_pane :: proc(ui: ^Ui_State) {
 		}
 	}
 	pairing := auth_job != nil && auth_job.method == .Pair && ui.login_uri != ""
-	menu := auth_job == nil && ui.login_method == .Menu
-	first_account := len(ui.accounts) == 0 && !ui.add_account_open
-	first_run := login_first_run(ui)
-	across := first_run && menu && !single_pane()
 	if nendo.box(nendo.id("LoginCard"))(
 	{
-		width = nendo.percent(1, max = first_account && !pairing ? 480 : 660),
+		width = nendo.percent(1, max = across ? 620 : first_run && !pairing ? 480 : 660),
 		height = nendo.fit(max = modal_h(1200)),
 		direction = .Column,
 		padding = nendo.pad(
-			single_pane() || f32(rl.GetScreenHeight()) / UI_ZOOM < 500 ? 16 : first_account || pairing || menu || starter ? 24 : 50,
+			first_menu || single_pane() || f32(rl.GetScreenHeight()) / UI_ZOOM < 500 ? 16 : first_run || pairing || menu || starter ? 24 : 50,
 		),
-		gap = 14,
+		gap = first_menu ? 8 : 14,
 		align = {x = .Center},
 		color = CARD,
 		radius = rr(16),
@@ -360,7 +360,7 @@ login_pane :: proc(ui: ^Ui_State) {
 	) {
 		scrollbar(nendo.id("LoginCard"))
 		if menu && !ui.socks5_login_open && !ui.add_account_open {
-			if first_account {
+			if first_run {
 				onboard_steps(.Account)
 			} else {
 				logo_mark()
@@ -567,7 +567,7 @@ login_pane :: proc(ui: ^Ui_State) {
 				direction = .Column,
 				align = {x = .Center},
 				gap = 8,
-				padding = {top = 12},
+				padding = {top = first_menu ? 8 : 12},
 				border = {color = DIVIDER, width = {top = u16(BORDER_W)}},
 			},
 			) {
@@ -576,9 +576,23 @@ login_pane :: proc(ui: ^Ui_State) {
 						"Backups include your settings, drafts, custom emoji, and themes. Your account keys and message history are not included.",
 					),
 				)
-				if ui.backup_job ==
-				   nil {micro_button("LoginBackup", tr("Import a local settings backup"))}
-				micro_button("LoginProxy", tr("Connection settings (SOCKS5 proxy)"))
+				if nendo.box(nendo.id("LoginExtraActions"))(
+				{
+					width = nendo.grow(),
+					direction = across ? .Row : .Column,
+					align = {x = .Center, y = .Center},
+					gap = 8,
+				},
+				) {
+					for action in ([2][2]string{{"LoginBackup", N_("Import a local settings backup")}, {"LoginProxy", N_("Connection settings (SOCKS5 proxy)")}}) {
+						if action[0] == "LoginBackup" && ui.backup_job != nil {continue}
+						if first_run {
+							login_button(action[0], tr(action[1]), stretch = across)
+						} else {
+							micro_button(action[0], tr(action[1]))
+						}
+					}
+				}
 			}
 		} else if ui.login_method == .Existing {
 			nendo.text(tr("Use an existing account"), {font = FONT_TITLE, size = 18, color = TEXT})
