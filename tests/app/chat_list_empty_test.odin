@@ -107,16 +107,28 @@ link_previews_require_opt_in :: proc(t: ^testing.T) {
 	ui: Ui_State
 	load_settings(&ui, .Preferences)
 	testing.expect(t, !ui.prefs.link_previews, "Fresh settings must not allow previews")
+	testing.expect(t, !ui.prefs.auto_load_gifs, "Fresh settings must not auto-load GIFs")
 	os.make_directory(strings.trim_suffix(settings_path(), "/settings.json"))
 	legacy := `{"prefs":{"zoom_pct":100,"disable_link_previews":false}}`
 	if !testing.expect_value(t, os.write_entire_file(settings_path(), transmute([]u8)legacy), nil) {return}
 	load_settings(&ui, .Preferences)
 	testing.expect(t, !ui.prefs.link_previews, "The old stored default is not an opt-in")
-	ui.prefs.link_previews = true
-	save_settings(&ui)
-	reopened: Ui_State
-	load_settings(&reopened, .Preferences)
-	testing.expect(t, reopened.prefs.link_previews, "An opt-in survives reopening")
+	testing.expect(t, !ui.prefs.auto_load_gifs, "The old stored default must not auto-load GIFs")
+	for preview in ([]bool{false, true}) {
+		previous := `{"prefs":{"zoom_pct":100,"link_previews":false}}`
+		if preview {
+			previous = `{"prefs":{"zoom_pct":100,"link_previews":true}}`
+		}
+		if !testing.expect_value(t, os.write_entire_file(settings_path(), transmute([]u8)previous), nil) {return}
+		load_settings(&ui, .Preferences)
+		testing.expect_value(t, ui.prefs.auto_load_gifs, preview)
+		ui.prefs.auto_load_gifs = !preview
+		save_settings(&ui)
+		reopened: Ui_State
+		load_settings(&reopened, .Preferences)
+		testing.expect_value(t, reopened.prefs.link_previews, preview)
+		testing.expect_value(t, reopened.prefs.auto_load_gifs, !preview)
+	}
 }
 
 @(test)

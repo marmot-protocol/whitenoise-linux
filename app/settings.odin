@@ -96,6 +96,7 @@ Prefs :: struct {
 	// sqlite, not here)
 	trusted_sites:         [dynamic]string,
 	link_previews:         bool, // opt in; the old default-on setting did not record consent
+	auto_load_gifs:        bool,
 	gif_consent:           bool, // accepted that GIF searches go to GifSnap
 	map_consent:           bool, // accepted that shared-location maps load from OpenStreetMap
 	map_browser:           Map_Browser, // where "Open in" sends a shared location (geo.odin)
@@ -296,11 +297,13 @@ load_settings :: proc(ui: ^Ui_State, mode: Settings_Load = .Session) {
 			using _:        Prefs,
 			ignore_folders: struct{} `json:"folder_rules"`,
 			chat_filter:    json.Value,
+			remote_gifs:    json.Value `json:"auto_load_gifs"`,
 		} `json:"prefs"`,
 	}
 	wire.prefs_wire.message_lines = DEFAULT_MESSAGE_LINES
 	decode := json.unmarshal(data, &wire)
 	defer json.destroy_value(wire.prefs_wire.chat_filter)
+	defer json.destroy_value(wire.prefs_wire.remote_gifs)
 	settings: Settings = wire
 	settings.prefs = wire.prefs_wire
 	defer sign_in_reviews_free(settings.prefs.sign_ins_recognized)
@@ -362,6 +365,9 @@ load_settings :: proc(ui: ^Ui_State, mode: Settings_Load = .Session) {
 		delete(ui.prefs.quick_reactions)
 		delete(ui.prefs.fetch_relays)
 		ui.prefs = settings.prefs
+		// Inherit the old behavior only if the separate choice was never saved.
+		ui.prefs.auto_load_gifs =
+			wire.prefs_wire.remote_gifs.(json.Boolean) or_else ui.prefs.link_previews
 		settings_read_folder_rules(ui, data)
 		settings.prefs.sign_ins_recognized = nil
 		settings.prefs.default_retention = nil
