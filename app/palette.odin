@@ -43,6 +43,7 @@ Cmd :: enum {
 	Shortcuts,
 	Lock_Now,
 	Sign_Out,
+	Wipe_Account,
 }
 
 COMMANDS := [Cmd]struct {
@@ -79,7 +80,11 @@ COMMANDS := [Cmd]struct {
 	.Shortcuts         = {N_("Keyboard shortcuts"), N_("Help")},
 	.Lock_Now          = {N_("Lock now"), N_("Account")},
 	.Sign_Out          = {N_("Sign out"), N_("Account")},
+	.Wipe_Account      = {N_("Remove account from this device..."), N_("Account")},
 }
+
+@(private = "file")
+WIPE_ACCOUNT_ALIASES := N_("delete account sign out and wipe")
 
 PAL_ROWS_MAX :: 9
 
@@ -123,8 +128,14 @@ pal_refresh :: proc(ui: ^Ui_State) {
 			if settings_workspace_visible(ui) && cmd == .Toggle_Rail {continue}
 			if cmd == .Toggle_Members &&
 			   (ui.selected < 0 || ui.page != .Chats || selected_chat_is_dm(ui)) {continue}
+			if cmd == .Wipe_Account && ui.account_ref == "" {continue}
 			hay := gs_fold(fmt.tprintf("%s %s", COMMANDS[cmd].label, COMMANDS[cmd].hint))
 			exact := strings.contains(hay, needle)
+			if cmd == .Wipe_Account && !exact {
+				exact =
+					strings.contains(WIPE_ACCOUNT_ALIASES, needle) ||
+					strings.contains(gs_fold(tr(WIPE_ACCOUNT_ALIASES)), needle)
+			}
 			if len(needle) == 0 {
 				if tier == 0 {
 					append(&ui.pal_hits, int(cmd))
@@ -433,13 +444,9 @@ run_command :: proc(ui: ^Ui_State, client: ^marmot.Client, cmd: Cmd) {
 	case .Shortcuts:
 		ui.shortcuts_open = true
 	case .Sign_Out:
-		confirm_ask(
-			ui,
-			.Sign_Out,
-			ui.account_ref,
-			account_label(ui, ui.account_ref),
-			account_local(ui) ? 0 : 1,
-		)
+		account_ask_sign_out(ui)
+	case .Wipe_Account:
+		account_ask_sign_out(ui, wipe = true)
 	case .Lock_Now:
 		lock_now(ui)
 	}
