@@ -2049,7 +2049,9 @@ app_main :: proc() {
 			   touch_field.id != 0 &&
 			   touch_field.id == blur_field.id &&
 			   ui.focus == blur_focus &&
-			   !nendo.pointer_over(touch_field) {
+			   !nendo.pointer_over(touch_field) &&
+			   !(touch_field == nendo.id("ComposeClip") &&
+					   nendo.pointer_over(nendo.id("ComposeJumps"))) {
 				touch_field = {}
 				compose_keyboard = false
 				ui.focus = .Compose

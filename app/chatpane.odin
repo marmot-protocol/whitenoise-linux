@@ -2587,15 +2587,17 @@ composer_edit :: proc(ui: ^Ui_State, width: f32, can_send: bool) {
 			if slash_open(ui) {slash_popover(ui)}
 			if open_now(nendo.id("FxPanel"), ui.fx_open) {effect_picker(ui)}
 		}
+		jumps: Composer_Jumps
 		if !inline {
-			composer_draft(
-				ui,
-				buf,
-				focus,
-				placeholder,
-				width,
-				compose_draft_height(24 + plan.size),
-			)
+			height := compose_draft_height(24 + plan.size)
+			if len(text) > 0 &&
+			   !ui.poll_open &&
+			   (ui.stt.file == nil || ui.stt.message != "") &&
+			   nendo.element(nendo.id("ComposeText")).rect.height > height {
+				jumps = composer_measure_jumps(&plan, width)
+				composer_fit_tools(ui, &plan, width - jumps.width - f32(plan.gap))
+			}
+			composer_draft(ui, buf, focus, placeholder, width, height)
 		}
 		if nendo.box(nendo.id("ComposeTools"))(
 		{
@@ -2623,7 +2625,10 @@ composer_edit :: proc(ui: ^Ui_State, width: f32, can_send: bool) {
 			}
 			if inline {
 				composer_draft(ui, buf, focus, placeholder, inline_width, 20)
-			} else if nendo.box(nendo.id("ComposeGap"))({width = nendo.grow()}) {}
+			} else {
+				if jumps.width > 0 {composer_jumps(jumps, plan)}
+				if nendo.box(nendo.id("ComposeGap"))({width = nendo.grow()}) {}
+			}
 			if !ui.poll_open && can_send {composer_tools(ui, plan, .Right)}
 			if can_send {composer_primary(ui, plan)}
 		}

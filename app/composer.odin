@@ -288,6 +288,35 @@ composer_measure_jumps :: proc(plan: ^Composer_Plan, width: f32) -> (jumps: Comp
 }
 
 @(private)
+composer_jumps :: proc(jumps: Composer_Jumps, plan: Composer_Plan) {
+	if nendo.box(nendo.id("ComposeJumps"))({gap = plan.gap}) {
+		for id, i in COMPOSE_JUMP_IDS {
+			if nendo.box(nendo.id(id))(
+			{
+				width = nendo.fixed(jumps.sizes[i]),
+				height = nendo.fixed(plan.size),
+				align = {x = .Center, y = .Center},
+				color = hovered() ? HOVER : ROW_BG,
+				radius = rr(6),
+			},
+			) {
+				if hovered() {
+					tooltip(i == 0 ? tr("Jump to start of draft") : tr("Jump to end of draft"))
+				}
+				label, font := jumps.labels[i], u16(FONT_BODY)
+				if jumps.icons {
+					label, font = i == 0 ? "\uf062" : ICON_DOWN, FONT_ICON
+				}
+				nendo.text(
+					label,
+					{font = font, size = COMPOSE_JUMP_FS, color = TEXT, wrap = .None},
+				)
+			}
+		}
+	}
+}
+
+@(private)
 composer_action_id :: proc(action: Composer_Action, surface: Composer_Surface) -> nendo.Id {
 	return(
 		surface == .Preview ? nendo.id("ComposerPreviewAction", u32(action)) : nendo.id(COMPOSER_ACTIONS[action].id) \
@@ -487,6 +516,13 @@ composer_capture_press :: proc(ui: ^Ui_State) {
 	// The hit list belongs to the last displayed layout, before tools move.
 	composer_press = 0
 	if ui.ctx_open {return}
+	for name in COMPOSE_JUMP_IDS {
+		id := nendo.id(name)
+		if nendo.pointer_over(id) {
+			composer_press = id.id
+			return
+		}
+	}
 	if !nendo.pointer_over(nendo.id("ComposeTools")) &&
 	   !nendo.pointer_over(nendo.id("ComposeMoreMenu")) {return}
 	for name in ([2]string{"SendBtn", "ComposeCustomize"}) {
@@ -515,6 +551,12 @@ composer_clicked :: proc(name: string) -> bool {
 @(private)
 handle_composer_action :: proc(ui: ^Ui_State) -> bool {
 	if !mouse_released() {return false}
+	for name, i in COMPOSE_JUMP_IDS {
+		if !composer_clicked(name) {continue}
+		view := nendo.scroll(nendo.id("ComposeClip"))
+		view.position.y = i == 0 ? 0 : min(0, view.viewport.height - view.content.height)
+		return true
+	}
 	for action in composer_config(&ui.prefs).order[:COMPOSER_SHORTCUT_COUNT] {
 		if action == .More || !composer_clicked(COMPOSER_ACTIONS[action].id) {continue}
 		if (action == .GM || action == .Voice) && composer_has_text(ui) {return true}
