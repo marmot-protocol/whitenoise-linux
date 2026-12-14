@@ -90,6 +90,7 @@ media_inflight: map[Media_Key]bool
 @(private)
 media_kind :: proc(name, mime: string) -> Media_Kind {
 	lower := strings.to_lower(name, context.temp_allocator)
+	if strings.has_suffix(lower, ".svg") {return .Image}
 	if is_model_name(lower) || strings.has_prefix(mime, "model/") {return .Mesh}
 	if strings.has_suffix(lower, ".gcode") || strings.has_suffix(lower, ".gco") {return .Gcode}
 	if strings.has_suffix(lower, ".gif") || mime == "image/gif" {return .Loop}
@@ -569,11 +570,25 @@ media_worker :: proc(t: ^thread.Thread) {
 			bytes = nil
 			break
 		}
+		// An SVG attachment draws at the tile's size; the lightbox's
+		// .Original draws it at the largest edge wn-image allows.
 		job.image = image_fit(
-			rl.LoadImageFromMemory("", raw_data(bytes), i32(len(bytes))),
+			rl.LoadImageFromMemory(
+				"",
+				raw_data(bytes),
+				i32(len(bytes)),
+				vector_edge = TIMELINE_IMAGE_PX,
+			),
 			TIMELINE_IMAGE_PX,
 		)
-	case .Emoji, .Original:
+	case .Original:
+		job.image = rl.LoadImageFromMemory(
+			"",
+			raw_data(bytes),
+			i32(len(bytes)),
+			vector_edge = rl.IMAGE_VECTOR_MAX,
+		)
+	case .Emoji:
 		job.image = rl.LoadImageFromMemory("", raw_data(bytes), i32(len(bytes)))
 	case .Font:
 		job.image = rl.FontSpecimen(bytes, SPECIMEN_LINES, SPECIMEN_SIZES, job.color, 640)

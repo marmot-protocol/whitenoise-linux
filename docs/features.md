@@ -305,7 +305,7 @@ Attachments travel over Marmot's encrypted MIP-04 path. Profile pictures are the
 | Source files | Syntax highlighting |
 
 <details>
-<summary><b>Staging, PDF fullscreen, M4A files and GLB limits</b></summary>
+<summary><b>Staging, PDF fullscreen, M4A and SVG files, and GLB limits</b></summary>
 
 Staging:
 
@@ -320,6 +320,8 @@ PDFs:
 - Exit fullscreen returns to the preview; Escape closes it.
 
 M4A files use the audio card and its Transcribe button, including attachments labeled `video/mp4` by another client.
+
+SVG attachments show as images in the album; click one to open it larger in the lightbox. The drawing never runs scripts or loads anything outside the file: images embedded as `data:` URLs draw, while links to other files or addresses are left out. Text uses the bundled Liberation faces, so a font the drawing names falls back to them, and characters they lack (Chinese, Japanese or Korean, for example) do not draw.
 
 GLB attachments open as static 3D scenes with orbit, zoom, and the model inspector:
 
