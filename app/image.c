@@ -1,5 +1,6 @@
 /* Untrusted image headers and compressed pixels are only inspected here. */
 #include "decoder_limits.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,6 +9,13 @@
 #define STBI_NO_STDIO
 #define STBI_MAX_DIMENSIONS ((int)WN_IMAGE_DIM_MAX)
 #include <stb_image.h>
+
+/* resvg, from svg-decoder/lib.rs. Parse returns NULL unless the bytes form
+ * an SVG document; render writes straight RGBA. */
+typedef struct WnSvg WnSvg;
+WnSvg *wn_svg_parse(const unsigned char *data, size_t size, float *width, float *height);
+int wn_svg_render(const WnSvg *svg, uint32_t width, uint32_t height, unsigned char *rgba);
+void wn_svg_free(WnSvg *svg);
 
 static int image_restrict(void) {
     if (!wn_decoder_limits(WN_DECODER_ONESHOT)) {
@@ -24,6 +32,58 @@ static int image_restrict(void) {
 static int image_bounds(int w, int h, uint32_t dimension, uint32_t bytes) {
     return w > 0 && h > 0 && (uint32_t)w <= dimension && (uint32_t)h <= dimension &&
            (uint64_t)w * (uint64_t)h * 4 <= bytes;
+}
+
+/* SVG is XML text: after an optional UTF-8 byte order mark and whitespace it
+ * opens with '<'. A TGA's first byte is its ID length and can be '<' too, so
+ * text that does not parse as SVG still reaches the raster decoders. */
+static int svg_text(const unsigned char *input, uint32_t size) {
+    uint32_t i = size >= 3 && !memcmp(input, "\xef\xbb\xbf", 3) ? 3 : 0;
+    while (i < size &&
+           (input[i] == ' ' || input[i] == '\t' || input[i] == '\r' || input[i] == '\n')) {
+        ++i;
+    }
+    return i < size && input[i] == '<';
+}
+
+/* A vector document has no pixel size of its own. Draw its longest edge at
+ * the caller's edge, shrunk further to fit the byte cap. */
+static WnSvg *svg_open(const unsigned char *input, uint32_t size, uint32_t edge, uint32_t cap,
+                       int *width, int *height) {
+    float w = 0;
+    float h = 0;
+    WnSvg *svg = wn_svg_parse(input, size, &w, &h);
+    if (!svg) {
+        return NULL;
+    }
+    double scale = (double)edge / (w > h ? w : h);
+    double area = (double)w * h * scale * scale;
+    double room = (double)(cap / 4u);
+    if (area > room) {
+        scale *= sqrt(room / area);
+    }
+    uint64_t out_w = (uint64_t)fmax(1, round(w * scale));
+    uint64_t out_h = (uint64_t)fmax(1, round(h * scale));
+    while (out_w * out_h * 4 > cap && (out_w > 1 || out_h > 1)) {
+        if (out_w >= out_h) {
+            --out_w;
+        } else {
+            --out_h;
+        }
+    }
+    *width = (int)out_w;
+    *height = (int)out_h;
+    return svg;
+}
+
+static unsigned char *svg_still(WnSvg *svg, int width, int height) {
+    unsigned char *pixels = malloc((size_t)width * (size_t)height * 4);
+    if (pixels && !wn_svg_render(svg, (uint32_t)width, (uint32_t)height, pixels)) {
+        free(pixels);
+        pixels = NULL;
+    }
+    wn_svg_free(svg);
+    return pixels;
 }
 
 /* Frames a blank-opening GIF may decode while looking for its still:
