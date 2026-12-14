@@ -160,3 +160,5 @@ settings_speech :: proc(ui: ^Ui_State) {
 speech_was_stt, speech_was_tts, speech_was_tts_download: bool
 @(private)
 speech_shift_until: f64
+@(private)
+speech_model_press: string

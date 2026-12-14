@@ -2545,9 +2545,17 @@ handle_settings :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	   settings_available(ui, .Devices) &&
 	   handle_devices(ui, client) {return}
 
+	if mouse_pressed() {
+		speech_model_press = ""
+		for id in ([]string{"TtsDownload", "TtsCancelDownload"}) {
+			if nendo.pointer_over(nendo.id(id)) {speech_model_press = id; break}
+		}
+	}
 	if !mouse_released() {
 		return
 	}
+	model_press := speech_model_press
+	speech_model_press = ""
 	// A click that does not arm or fire a danger control disarms whatever
 	// was waiting. confirm_touch advances the serial when the arm changes.
 	serial := confirm_serial
@@ -2558,6 +2566,7 @@ handle_settings :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 
 	for id in settings_check_ids[:settings_check_count] {
+		if (id == "TtsDownload" || id == "TtsCancelDownload") && model_press != id {continue}
 		if clicked(id) {
 			settings_flip(ui, client, id)
 			return
