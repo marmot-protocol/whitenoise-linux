@@ -2545,12 +2545,6 @@ handle_settings :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	   settings_available(ui, .Devices) &&
 	   handle_devices(ui, client) {return}
 
-	if mouse_pressed() {
-		speech_model_press = ""
-		for id in ([]string{"TtsDownload", "TtsCancelDownload"}) {
-			if nendo.pointer_over(nendo.id(id)) {speech_model_press = id; break}
-		}
-	}
 	if !mouse_released() {
 		return
 	}

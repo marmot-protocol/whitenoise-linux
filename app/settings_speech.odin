@@ -162,3 +162,19 @@ speech_was_stt, speech_was_tts, speech_was_tts_download: bool
 speech_shift_until: f64
 @(private)
 speech_model_press: string
+
+@(private)
+speech_model_sample_press :: proc() {
+	if !mouse_pressed() {return}
+	speech_model_press = ""
+	coalesced := rl.IsMouseButtonPressed(.LEFT) && rl.IsMouseButtonReleased(.LEFT)
+	press, _ := rl.GetLeftClickPoints()
+	press = {press.x / UI_ZOOM, press.y / UI_ZOOM}
+	for id in ([]string{"TtsDownload", "TtsCancelDownload"}) {
+		box := nendo.id(id)
+		if !nendo.pointer_over(box) {continue}
+		if coalesced && !pointer_in_bounds(nendo.element(box).rect, press) {continue}
+		speech_model_press = id
+		break
+	}
+}

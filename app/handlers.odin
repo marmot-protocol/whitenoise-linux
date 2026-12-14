@@ -53,7 +53,7 @@ consent_bounds :: proc(id: nendo.Id) -> nendo.Rect {
 	return {x * UI_ZOOM, y * UI_ZOOM, w * UI_ZOOM, h * UI_ZOOM}
 }
 
-@(private = "file")
+@(private)
 pointer_in_bounds :: proc(bounds: nendo.Rect, point: rl.Vector2) -> bool {
 	return(
 		point.x >= bounds.x &&

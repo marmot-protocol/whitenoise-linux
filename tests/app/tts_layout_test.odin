@@ -89,7 +89,7 @@ tts_layout :: proc(t: ^testing.T) {
 
 @(private)
 tts_layout_model :: proc(t: ^testing.T, ui: ^Ui_State, file: ^Helper_Ipc, width: f32) {
-	for status in ([6]u8{0, 'W', 'D', 'E', 'F', 0}) {
+	for status, i in ([8]u8{0, 'W', 'D', 'F', 'D', 'F', 'E', 0}) {
 		ui.tts.status = status
 		ui.tts.download_only = status == 'W' || status == 'D'
 		ui.tts.file = ui.tts.download_only ? file : nil
@@ -108,18 +108,32 @@ tts_layout_model :: proc(t: ^testing.T, ui: ^Ui_State, file: ^Helper_Ipc, width:
 			testing.expect(t, button.rect.x >= 0 && button.rect.x + button.rect.width <= width)
 		}
 		if status == 'D' {
-			settings_test_point(nendo.id("TtsCancelDownload"))
-			forced_press = true
-			handle_settings(ui, nil)
+			cancel := nendo.id("TtsCancelDownload")
+			settings_test_point(cancel)
+			if i == 4 {
+				rect := nendo.element(cancel).rect
+				x, y := rect.x + rect.width / 2, rect.y + rect.height / 2
+				rl.InjectFinger(.Down, x, y)
+				rl.InjectFinger(.Up, x, y)
+				rl.WindowShouldClose()
+				testing.expect(
+					t,
+					rl.IsMouseButtonPressed(.LEFT) && rl.IsMouseButtonReleased(.LEFT),
+				)
+			} else {
+				forced_press = true
+			}
+			speech_model_sample_press()
 			forced_press = false
 			testing.expect_value(t, speech_model_press, "TtsCancelDownload")
-		} else if status == 'E' {
+		} else if status == 'F' {
 			settings_test_point(nendo.id("TtsDownload"))
 			testing.expect(t, nendo.pointer_over(nendo.id("TtsDownload")))
 			settings_test_release(ui)
+			if i == 5 {rl.WindowShouldClose(); rl.UseMouse()}
 			if !testing.expect(
 				t,
-				ui.tts.status == 'E' && ui.tts.file == nil,
+				ui.tts.status == 'F' && ui.tts.file == nil,
 				"Releasing a held Cancel over Retry must not start another download",
 			) {
 				tts_stop(ui)
@@ -141,7 +155,7 @@ tts_layout_model :: proc(t: ^testing.T, ui: ^Ui_State, file: ^Helper_Ipc, width:
 			if command.kind == .Text && strings.has_prefix(command.text.text, label) {shown = true}
 		}
 		testing.expectf(t, shown, "Speech model card must show %s", label)
-		if status == 'F' {
+		if status == 'E' {
 			for &present in ui.tts.ready {present = true}
 		}
 	}

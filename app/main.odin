@@ -1497,6 +1497,7 @@ app_main :: proc() {
 			}
 			ui.picker_hit_revision = ui.picker_custom_revision
 			picker_sample_click(&ui)
+			speech_model_sample_press()
 			fwd_sample_pointer(&ui)
 
 			scroll_thumb_tick()
