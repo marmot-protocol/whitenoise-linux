@@ -1,6 +1,7 @@
 package main
 
 import "core:strings"
+import "core:thread"
 
 import marmot "../marmot"
 
@@ -69,4 +70,85 @@ member_list_space :: proc(r: rune) -> bool {
 		return true
 	}
 	return false
+}
+
+@(private = "file")
+Member_List_Copy :: struct {
+	worker:         ^thread.Thread,
+	client:         ^marmot.Client,
+	account, group: string,
+	ids:            [dynamic]cstring,
+	rows:           [dynamic]Member_List_Row,
+	csv:            string,
+}
+
+@(private = "file")
+member_list_job: ^Member_List_Copy
+
+@(private)
+member_list_copying :: proc() -> bool {return member_list_job != nil}
+
+@(private)
+copy_member_list :: proc(ui: ^Ui_State, client: ^marmot.Client) {
+	if member_list_job != nil || ui.selected < 0 || ui.selected >= len(ui.chats) {return}
+	if ui.group_relays_status == .Failed {
+		toast(ui, tr("Couldn't load group members. Please try again."))
+		return
+	}
+	if members_job != nil || len(ui.members) == 0 {
+		toast(ui, tr("The member list is still loading."))
+		return
+	}
+	context.allocator = reload_allocator()
+	job := new(Member_List_Copy)
+	job.client = client
+	job.account = strings.clone(ui.account_ref)
+	job.group = strings.clone(ui.chats[ui.selected].group_id)
+	seen := make(map[string]bool, allocator = context.temp_allocator)
+	for member in ui.members {
+		key := strings.to_lower(member.id_hex, context.temp_allocator)
+		if seen[key] {continue}
+		seen[key] = true
+		append(&job.ids, strings.clone_to_cstring(member.id_hex))
+		append(
+			&job.rows,
+			Member_List_Row{npub = strings.clone(member.npub), admin = member.is_admin},
+		)
+	}
+	job.worker = thread.create(member_list_worker)
+	job.worker.data = job
+	member_list_job = job
+	thread.start(job.worker)
+}
+
+@(private = "file")
+member_list_worker :: proc(t: ^thread.Thread) {
+	context.allocator = reload_allocator()
+	job := (^Member_List_Copy)(t.data)
+	defer frame_wake()
+	defer free_all(context.temp_allocator)
+	for id, i in job.ids {
+		meta: ^marmot.User_Profile_Metadata
+		if marmot.user_profile(job.client, id, &meta) != .OK {return}
+		if meta == nil {continue}
+		job.rows[i].name = strings.clone(string(meta.name), context.temp_allocator)
+		job.rows[i].display_name = strings.clone(string(meta.display_name), context.temp_allocator)
+		marmot.user_profile_metadata_free(meta)
+	}
+	job.csv = member_list_csv(job.rows[:])
+}
+
+@(private)
+member_list_stop :: proc() {
+	job := member_list_job
+	if job == nil {return}
+	member_list_job = nil
+	context.allocator = reload_allocator()
+	thread.join(job.worker)
+	thread.destroy(job.worker)
+	for id in job.ids {delete(id)}
+	for row in job.rows {delete(row.npub)}
+	delete(job.ids); delete(job.rows)
+	delete(job.account); delete(job.group); delete(job.csv)
+	free(job)
 }
