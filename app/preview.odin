@@ -427,7 +427,9 @@ preview_load_poll :: proc() {
 			pdf_view_free(view)
 			return
 		}
-		view.tex = rl.LoadTextureFromImage({data = raw_data(view.pix), width = view.w, height = view.h})
+		view.tex = rl.LoadTextureFromImage(
+			{data = raw_data(view.pix), width = view.w, height = view.h},
+		)
 		preview.pdf = view
 		if job.pdf_page >= 0 {
 			view.page = clamp(job.pdf_page, 0, view.pages - 1)
@@ -1651,11 +1653,16 @@ preview_modal :: proc(ui: ^Ui_State) {
 				pattern := N_("Finding %s in the chat…")
 				switch phase {
 				case .Find:
-				case .Cache: pattern = N_("Checking this device for %s…")
-				case .Download: pattern = N_("Downloading and decrypting %s…")
+				case .Cache:
+					pattern = N_("Checking this device for %s…")
+				case .Download:
+					pattern = N_("Downloading and decrypting %s…")
 				}
 				name := arc_short_name(preview.name)
-				nendo.text(fmt.tprintf(tr(pattern), name), {font = FONT_BODY, size = 13, color = TEXT})
+				nendo.text(
+					fmt.tprintf(tr(pattern), name),
+					{font = FONT_BODY, size = 13, color = TEXT},
+				)
 				steps := [?]string{N_("Find attachment"), N_("Check cache"), N_("Download")}
 				loading_stages("PvDownloadSteps", int(phase), steps[:])
 
@@ -1916,17 +1923,14 @@ handle_preview :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 	if nendo.pointer_over(nendo.id("PvSave")) {
 		if preview.attachment.msg_id != "" {
-			start_att_save(preview.attachment)
+			start_att_save(ui, client, preview.attachment)
 		} else if preview.kind == .Slides {
 			if ui.selected >= 0 && ui.selected < len(ui.chats) {
 				s := &preview.slides[preview.slide]
 				start_att_save(
-					{
-						group = s.group,
-						msg_id = s.msg_id,
-						index = s.att,
-						name = s.name,
-					},
+					ui,
+					client,
+					{group = s.group, msg_id = s.msg_id, index = s.att, name = s.name},
 				)
 			}
 		} else {

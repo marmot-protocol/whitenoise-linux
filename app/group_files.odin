@@ -72,15 +72,15 @@ Group_File :: struct {
 }
 @(private)
 Group_Files_Job :: struct {
-	worker:         ^thread.Thread,
-	client:         ^marmot.Client,
-	account:        cstring,
-	groups:         []cstring,
-	cancel:         bool, // atomic; checked between history pages
-	pages:          [dynamic]^marmot.Timeline_Page, // owns records referenced by files
-	files:          [dynamic]Group_File,
-	senders:        [dynamic]string, // borrowed from pages; includes former members
-	err:            string,
+	worker:  ^thread.Thread,
+	client:  ^marmot.Client,
+	account: cstring,
+	groups:  []cstring,
+	cancel:  bool, // atomic; checked between history pages
+	pages:   [dynamic]^marmot.Timeline_Page, // owns records referenced by files
+	files:   [dynamic]Group_File,
+	senders: [dynamic]string, // borrowed from pages; includes former members
+	err:     string,
 }
 @(private)
 group_files_job: ^Group_Files_Job
@@ -131,10 +131,10 @@ group_files_collect :: proc(job: ^Group_Files_Job, group: cstring, page: ^marmot
 			append(
 				&job.files,
 				Group_File {
-					record,
-					group,
-					index,
-					group_file_type(string(ref.file_name), string(ref.media_type)),
+					record = record,
+					group = group,
+					index = index,
+					kind = group_file_type(string(ref.file_name), string(ref.media_type)),
 				},
 			)
 		}
@@ -523,7 +523,7 @@ group_file_card :: proc(ui: ^Ui_State, job: ^Group_Files_Job, index: int, size: 
 	width := size.width
 	file := job.files[index]
 	ref := media_reference(file.record, file.index)
-	name := string(ref.file_name)
+	name := string(ref.display_name)
 	if name == "" {name = tr("Attachment")}
 	key := string(ref.plaintext_sha256)
 	tex: ^rl.Texture2D
@@ -680,16 +680,11 @@ handle_group_files :: proc(ui: ^Ui_State) {
 		if !group_file_matches(ui, file) ||
 		   !nendo.pointer_over(nendo.id("GroupFile", u32(i))) {continue}
 		ref := media_reference(file.record, file.index)
-		name := string(ref.file_name)
+		name := string(ref.display_name)
 		if name == "" {name = tr("Attachment")}
-		pick := Att_Pick {
-			group  = string(file.group),
-			msg_id = string(file.record.message_id_hex),
-			index  = file.index,
-			name   = name,
-		}
+		pick := Att_Pick{string(file.group), string(file.record.message_id_hex), file.index, name}
 		if nendo.pointer_over(nendo.id("GroupFileSave", u32(i))) {
-			start_att_save(pick)
+			start_att_save(ui, job.client, pick)
 		} else {
 			preview_attachment(job.client, job.account, file.group, ref, pick)
 		}

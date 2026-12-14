@@ -1365,6 +1365,7 @@ account_workspace_clear :: proc(ui: ^Ui_State) {
 	if ui.gs_open {gs_close(ui)}
 	if ui.new_chat_open {close_new_chat(ui)}
 	if preview_shown {preview_close()}
+	close_link_prompt(ui)
 	web_close()
 	nes_close()
 	oota_cancel()
@@ -1399,6 +1400,47 @@ error_handler :: proc(errorData: nendo.Error) {
 		return
 	}
 	fmt.eprintfln("nendo: %v: %s", errorData.kind, errorData.text)
+}
+
+@(private = "file")
+append_markdown_link :: proc(
+	links: ^[dynamic]Inline_Link,
+	start, end: int,
+	verdict: ^marmot.Markdown_Link_Verdict,
+) {
+	if links == nil || start == end {return}
+	link := Inline_Link {
+		start = start,
+		end   = end,
+	}
+	if verdict == nil {
+		append(links, link)
+		return
+	}
+	switch verdict.tag {
+	case .INERT:
+	// An empty destination also prevents the renderer from relinking the label.
+	case .IN_APP:
+		url := string(verdict.body.in_app.url)
+		if ref := markdown_in_app_ref(url); ref.kind != .None {
+			link.url = strings.clone(url)
+			link.policy.in_app = true
+		}
+	case .EXTERNAL:
+		external := &verdict.body.external
+		link.url = strings.clone(string(external.url))
+		if external.confirmation_reasons_len != 0 {
+			host := external.display_host
+			if host == nil {
+				link.policy.confirm_site = strings.clone(link.url)
+			} else {
+				ascii, unicode := string(host.ascii), string(host.unicode)
+				link.policy.confirm_site =
+					ascii == unicode ? strings.clone(ascii) : fmt.aprintf("%s (%s)", ascii, unicode)
+			}
+		}
+	}
+	append(links, link)
 }
 
 // Keep font metadata beside visible text, so selection copies no markup.
@@ -1468,38 +1510,42 @@ extract_inlines :: proc(
 			)
 			continue
 		case .LINK:
+			link := &node.body.link
 			extract_inlines(
 				builder,
-				node.body.link.children,
-				node.body.link.children_len,
+				link.children,
+				link.children_len,
 				fonts,
 				font,
-				links,
+				nil,
 				timestamps,
 				timestamp_row,
 				timestamp_cell,
 			)
-			dest := string(node.body.link.dest)
-			if _, _, ok := url_at(dest, 0);
-			   links != nil && ok && strings.builder_len(builder^) > start {
-				append(
-					links,
-					Inline_Link {
-						start = start,
-						end = strings.builder_len(builder^),
-						url = strings.clone(dest),
-					},
-				)
-			}
+			append_markdown_link(links, start, strings.builder_len(builder^), link.verdict)
 			continue
 		case .AUTOLINK:
-			strings.write_string(builder, string(node.body.autolink.url))
+			auto := &node.body.autolink
+			strings.write_string(builder, string(auto.url))
+			text := strings.to_string(builder^)
+			lo := start
+			if links != nil &&
+			   start > 0 &&
+			   text[start - 1] == '@' &&
+			   (len(links^) == 0 || links^[len(links^) - 1].end < start) &&
+			   auto.verdict.tag == .EXTERNAL &&
+			   auto.verdict.body.external.confirmation_reasons_len == 0 {
+				if end, ref := nostr_at(text, start - 1); ref.kind != .None && end == len(text) {
+					lo -= 1
+				}
+			}
+			append_markdown_link(links, lo, len(text), auto.verdict)
 		case .MATH:
 			strings.write_string(builder, string(node.body.math.content))
 			style = FONT_MONO | TEXT_MATH | (font & TEXT_STRIKE)
 		case .IMAGE:
-			// Preserve the destination for clickable links and optional previews.
 			strings.write_string(builder, string(node.body.image.dest))
+			append_markdown_link(links, start, strings.builder_len(builder^), nil)
 		case .NOSTR_MENTION, .NOSTR_URI:
 			strings.write_string(builder, string(node.body.nostr_mention.entity.bech32))
 		case .TIMESTAMP:

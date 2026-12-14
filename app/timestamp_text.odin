@@ -74,7 +74,7 @@ timestamp_text :: proc(
 				before.end = tip.start
 				append(&runs, before)
 			}
-			tip.url = link.url
+			tip.url, tip.policy = link.url, link.policy
 			link.start = tip.end
 			if link.start >= link.end {link_index += 1}
 		}

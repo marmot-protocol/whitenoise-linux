@@ -96,7 +96,7 @@ The build applies the patches listed in `scripts/build.sh`.
 - **MDK places thread messages.** `marmot_send_thread_message` builds the NIP-22 tags from the selected parent. The thread pane groups rows by the projected parent, so nested replies stay under the message they answer.
 - **Polls are native.** Poll creation, voting, and tallies use MDK's native poll APIs and timeline projection. `marmot_create_tagged_poll` preserves thread and issue context through native creation. MDK supports poll creation in direct and group conversations, and a multiple-choice vote must retain at least one selection. Poll cards stay compact in wide chats and wrap option labels in narrow panes; checkmarks identify your selections.
 
-MDK migrates account databases to schema 219. Older builds cannot open a migrated database.
+MDK migrates account databases to schema 257. Older builds cannot open a migrated database.
 
 <details>
 <summary><b>Staging and validating the patch series</b></summary>

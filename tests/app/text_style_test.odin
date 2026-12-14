@@ -186,7 +186,7 @@ rich_text_layout :: proc(t: ^testing.T) {
 		nendo.set_pointer({box.x + box.width / 2, box.y + box.height / 2}, .Up)
 		draw(text)
 		testing.expect_value(t, link_hover, url)
-		handle_link_click(&ui)
+		handle_link_click(&ui, nil)
 		testing.expect_value(t, ui.link_url, url)
 	}
 }

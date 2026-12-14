@@ -8,11 +8,38 @@ import "nendo"
 import rl "sdlrl"
 
 @(private)
-message_url :: proc(msg: Msg_Ui) -> string {
-	for i in 0 ..< len(msg.body) {
-		if _, url, ok := url_at(msg.body, i); ok {return url}
+message_link :: proc(msg: Msg_Ui) -> Inline_Link {
+	for block in msg.blocks {
+		switch block.kind {
+		case .Code, .Math, .Rule:
+		case .Table:
+			for row, r in block.cells {
+				for cell, c in row {
+					if link := first_body_link(
+						cell,
+						block.cell_fonts[r][c],
+						block.cell_links[r][c][:],
+					); link.url != "" {return link}
+				}
+			}
+		case .Para, .Quote, .Heading, .List_Item, .Image:
+			if link := first_body_link(block.text, block.fonts, block.links[:]);
+			   link.url != "" {return link}
+		}
 	}
-	return ""
+	if len(msg.blocks) == 0 {
+		cover, _ := hidden_message(msg.body)
+		return first_body_link(cover, "", nil)
+	}
+	return {}
+}
+
+@(private = "file")
+first_body_link :: proc(text, fonts: string, links: []Inline_Link) -> Inline_Link {
+	for link in body_link_runs(text, fonts, links, 0, .Text) {
+		if link.url != "" {return link}
+	}
+	return {}
 }
 
 ctx_item :: proc(
@@ -341,7 +368,7 @@ context_menu :: proc(ui: ^Ui_State, msg: Msg_Ui) {
 					ctx_item("CtxRead", ICON_COMMENTS, tr("Read aloud"), menu = ui)
 				}
 			}
-			if message_url(msg) != "" {
+			if message_link(msg).url != "" {
 				ctx_item("CtxCopyLink", ICON_COPY, tr("Copy link"), menu = ui)
 				ctx_item("CtxOpenLink", ICON_GLOBE, tr("Open link"), menu = ui)
 			}

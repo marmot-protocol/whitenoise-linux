@@ -37,6 +37,7 @@ Device_Part :: enum {
 	History,
 	Unlinked,
 	Chat_Review,
+	Peer_Keys,
 }
 
 @(private)
@@ -141,6 +142,8 @@ queue_live_event :: proc(live: ^Live, event: ^marmot.Runtime_Event) -> bool {
 		parts = {.Sign_Ins}
 	case .Compromise_Warning_Changed:
 		parts = {.Warning}
+	case .Peer_Pq_Key_Alerts_Changed:
+		parts = {.Peer_Keys}
 	case .Device_Link_Changed:
 		parts = {.Link}
 	case .Device_Unlinked:
@@ -151,10 +154,7 @@ queue_live_event :: proc(live: ^Live, event: ^marmot.Runtime_Event) -> bool {
 		account = event.body.account.account
 		if account == nil {return false}
 		activation_signal = true
-	case .Account_Error,
-	     .History_Notices_Changed,
-	     .Invite_Delivery_Changed,
-	     .Relay_Health_Changed:
+	case .Account_Error, .History_Notices_Changed, .Invite_Delivery_Changed, .Relay_Health_Changed:
 		return false
 	}
 	if parts != {} {
@@ -1279,8 +1279,7 @@ drain_sends :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		waiting := false
 		if d.err == "" && timeline_scope(ui, "") {
 			for &p in ui.pending {
-				if p.ticket != d.ticket ||
-				   !pending_in_timeline(ui, p) {
+				if p.ticket != d.ticket || !pending_in_timeline(ui, p) {
 					continue
 				}
 				p.acknowledged = true
@@ -2238,8 +2237,9 @@ read_contact_relays :: proc(ui: ^Ui_State, client: ^marmot.Client, hex: string) 
 contact_relays_update_shared :: proc(ui: ^Ui_State) {
 	rel_mutual = 0
 	for &relay in rel_list {
-		relay.mutual = slice.contains(ui.profile.nip65[:], relay.url) ||
-		              slice.contains(ui.profile.inbox[:], relay.url)
+		relay.mutual =
+			slice.contains(ui.profile.nip65[:], relay.url) ||
+			slice.contains(ui.profile.inbox[:], relay.url)
 		if relay.mutual {rel_mutual += 1}
 	}
 }
@@ -2812,7 +2812,8 @@ drain_auth :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		defer auth_job_free(job)
 		// Backing out leaves an account that already existed intact, and
 		// signs a new one out again.
-		created := job.method == .Import || (job.method == .Local && auth_stage(job) == .Save_Signer)
+		created :=
+			job.method == .Import || (job.method == .Local && auth_stage(job) == .Save_Signer)
 		if created && job.hex != "" {
 			known := false
 			for id in job.prior_accounts {if id == job.hex {known = true; break}}

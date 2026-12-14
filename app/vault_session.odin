@@ -148,6 +148,7 @@ session_stop :: proc(ui: ^Ui_State, client: ^marmot.Client, live: ^Live) {
 	contact_nickname_close(ui)
 	contact_edit_close(ui)
 	contact_store_stop()
+	close_link_prompt(ui)
 	photo_cancel(ui)
 	location_cancel(ui)
 	if auth_job != nil {
@@ -261,7 +262,7 @@ lock_scrub_ui :: proc(ui: ^Ui_State) {
 	mem.zero_slice(ui.gemoji_pic.data); pic_draft_free(&ui.gemoji_pic)
 	mem.zero_slice(ui.nc_pic.data); pic_draft_free(&ui.nc_pic)
 	mem.zero_slice(pending_blob); delete(pending_blob); pending_blob = nil
-	for text in ([]^string{&pending_save.group, &pending_save.msg_id, &pending_save.name}) {session_string_forget(text)}
+	for text in ([]^string{&pending_save.group, &pending_save.msg_id, &pending_save.name, &pending_save_account}) {session_string_forget(text)}
 	pending_save = {}
 	profile_load_reset(ui)
 	if ui.qr_tex != nil {rl.UnloadTexture(ui.qr_tex^); free(ui.qr_tex); ui.qr_tex = nil}
@@ -442,6 +443,7 @@ session_media_clear :: proc() {
 	stt_hover = {}
 	att_hover = {}
 	mention_hover, link_hover, img_link_hover, profile_card_hover = "", "", "", ""
+	link_hover_policy = {}
 	reaction_peek_hover = {}
 	img_link_cells = nil
 	md_code_hover = ""

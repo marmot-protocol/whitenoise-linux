@@ -23,18 +23,18 @@ Transcript_Message :: struct {
 
 @(private)
 Transcript_Job :: struct {
-	worker:                ^thread.Thread,
-	client:                ^marmot.Client,
-	account, title:        string,
-	groups:                []string,
-	kind:                  Transcript_Kind,
-	stale, presented:      bool,
-	reading:               bool,
-	pages:                 [dynamic]^marmot.Timeline_Page,
-	messages:              []Transcript_Message,
-	images, completed:     int, // completed is atomic; images is fixed before start
-	bytes:                 []u8,
-	result_allocator:      mem.Allocator,
+	worker:            ^thread.Thread,
+	client:            ^marmot.Client,
+	account, title:    string,
+	groups:            []string,
+	kind:              Transcript_Kind,
+	stale, presented:  bool,
+	reading:           bool,
+	pages:             [dynamic]^marmot.Timeline_Page,
+	messages:          []Transcript_Message,
+	images, completed: int, // completed is atomic; images is fixed before start
+	bytes:             []u8,
+	result_allocator:  mem.Allocator,
 }
 
 // Own only the raw-event projection, never pointers into the live timeline.
@@ -55,23 +55,15 @@ transcript_record_strings :: proc(r: ^marmot.Timeline_Message_Record) -> [10]^cs
 }
 
 @(private)
-transcript_reference_strings :: proc(r: ^marmot.Media_Attachment_Reference) -> [8]^cstring {
-	return {
-		&r.ciphertext_sha256,
-		&r.plaintext_sha256,
-		&r.nonce_hex,
-		&r.file_name,
-		&r.media_type,
-		&r.source_epoch_identity,
-		&r.dim,
-		&r.thumbhash,
-	}
-}
-
-@(private)
 transcript_snapshot :: proc(ui: ^Ui_State, job: ^Transcript_Job, page: ^marmot.Timeline_Page) {
-	Key :: struct {group, id: string}
-	records := make(map[Key]^marmot.Timeline_Message_Record, int(page.messages_len), context.temp_allocator)
+	Key :: struct {
+		group, id: string,
+	}
+	records := make(
+		map[Key]^marmot.Timeline_Message_Record,
+		int(page.messages_len),
+		context.temp_allocator,
+	)
 	for &record in page.messages[:page.messages_len] {
 		if record.message_id_hex != nil {
 			records[{string(record.group_id_hex), string(record.message_id_hex)}] = &record
@@ -132,18 +124,7 @@ transcript_message :: proc(
 			job.images += 1
 			if reference := media_reference(record, j); reference != nil {
 				att.reference = new(marmot.Media_Attachment_Reference)
-				att.reference^ = reference^
-				for field in transcript_reference_strings(att.reference) {
-					if field^ != nil {field^ = strings.clone_to_cstring(string(field^))}
-				}
-				locators := make([]marmot.Media_Locator, reference.locators_len)
-				for &locator, k in locators {
-					locator = {
-						strings.clone_to_cstring(string(reference.locators[k].kind)),
-						strings.clone_to_cstring(string(reference.locators[k].value)),
-					}
-				}
-				att.reference.locators = raw_data(locators)
+				att.reference^ = media_ref_clone(reference)
 			}
 		}
 	}
@@ -173,7 +154,11 @@ transcript_read :: proc(t: ^thread.Thread) {
 // A row export projects just transcript data, without touching the live timeline,
 // selection, media views, or conversation navigation.
 @(private)
-export_pages_snapshot :: proc(ui: ^Ui_State, job: ^Transcript_Job, pages: []^marmot.Timeline_Page) {
+export_pages_snapshot :: proc(
+	ui: ^Ui_State,
+	job: ^Transcript_Job,
+	pages: []^marmot.Timeline_Page,
+) {
 	Row :: struct {
 		record: ^marmot.Timeline_Message_Record,
 		class:  Record_Class,
@@ -185,7 +170,11 @@ export_pages_snapshot :: proc(ui: ^Ui_State, job: ^Transcript_Job, pages: []^mar
 			if class == .Modifier ||
 			   class == .Hidden ||
 			   class == .Webxdc ||
-			   message_hidden(ui.hidden, string(record.group_id_hex), string(record.message_id_hex)) ||
+			   message_hidden(
+				   ui.hidden,
+				   string(record.group_id_hex),
+				   string(record.message_id_hex),
+			   ) ||
 			   ui.blocked[string(record.sender)] {continue}
 			append(&rows, Row{&record, class})
 		}
@@ -212,7 +201,10 @@ export_pages_snapshot :: proc(ui: ^Ui_State, job: ^Transcript_Job, pages: []^mar
 		} else {
 			if row.class == .System && record.group_system != nil {
 				msg.system = true
-				msg.body = system_text(job.kind == .Markdown ? nil : job.client, record.group_system)
+				msg.body = system_text(
+					job.kind == .Markdown ? nil : job.client,
+					record.group_system,
+				)
 			}
 			if record.poll != nil {msg.body = string(record.poll.question)}
 			for outcome in record.media[:record.media_len] {
@@ -221,7 +213,7 @@ export_pages_snapshot :: proc(ui: ^Ui_State, job: ^Transcript_Job, pages: []^mar
 					slot.state = .Rejected
 					slot.rejection = media_rejection_text(outcome.body.rejected.rejection.kind)
 				} else {
-					slot.name = string(outcome.body.accepted.reference.file_name)
+					slot.name = string(outcome.body.accepted.reference.display_name)
 				}
 				append(&msg.attachments, slot)
 			}
@@ -257,9 +249,8 @@ export_stop :: proc(ui: ^Ui_State) {
 		for att in msg.attachments {
 			delete(att.name); delete(att.rejection)
 			if r := att.reference; r != nil {
-				for field in transcript_reference_strings(r) {delete(field^)}
-				for locator in r.locators[:r.locators_len] {delete(locator.kind); delete(locator.value)}
-				delete(r.locators[:r.locators_len]); free(r)
+				media_ref_free(r)
+				free(r)
 			}
 		}
 		delete(msg.attachments)

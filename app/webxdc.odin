@@ -37,20 +37,27 @@ xdc_manifest_name :: proc(manifest: string) -> string {
 	return ""
 }
 
+@(private)
+xdc_archive_open :: proc(data: []u8) -> ^Arc_View {
+	arc := arc_view_make(data)
+	if arc == nil {return nil}
+	for entry in arc.entries {
+		if strings.equal_fold(entry.name, "index.html") {return arc}
+	}
+	arc.data = nil
+	arc_view_free(arc)
+	return nil
+}
+
 // data ownership transfers to the view. nil = not a webxdc app, and
 // the caller falls back to the plain file chip.
 xdc_view_make :: proc(data: []u8, file_name: string, phase: Media_Phase = .Present) -> ^Xdc_View {
-	arc := arc_view_make(data)
-	if arc == nil {
-		return nil
-	}
+	arc := xdc_archive_open(data)
+	if arc == nil {return nil}
 
-	has_index := false
 	manifest_at, icon_at := -1, -1
 	for entry in arc.entries {
 		switch strings.to_lower(entry.name, context.temp_allocator) {
-		case "index.html":
-			has_index = true
 		case "manifest.toml":
 			manifest_at = entry.index
 		case "icon.png", "icon.jpg", "icon.jpeg":
@@ -58,13 +65,6 @@ xdc_view_make :: proc(data: []u8, file_name: string, phase: Media_Phase = .Prese
 				icon_at = entry.index
 			}
 		}
-	}
-
-	// index.html is the whole contract: without it there is no app.
-	if !has_index {
-		arc.data = nil // ownership transfers only on success
-		arc_view_free(arc)
-		return nil
 	}
 
 	view := new(Xdc_View)

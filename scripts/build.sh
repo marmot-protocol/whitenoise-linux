@@ -255,7 +255,6 @@ MDK_PATCHES=(
   "$HERE/patches/mdk-local-signer.patch"
   "$HERE/patches/mdk-client-call-observer.patch"
   "$HERE/patches/mdk-hold-invite-media.patch"
-  "$HERE/patches/mdk-directory-sync.patch"
 )
 
 if [ ! -d "$MDK" ]; then

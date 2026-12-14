@@ -34,7 +34,7 @@ nix --extra-experimental-features 'nix-command flakes' develop -c odin version
 | Odin | upstream dev-2026-10 release binary, the same compiler CI uses |
 | LLVM | 21, including Clang, LLD and `llvm-config` |
 | OLS | dev-2026-10, pinned through the nixpkgs lock |
-| Rust | 1.97.1; install that toolchain with `rustup` if it is not already available |
+| Rust | 1.100.1; install that toolchain with `rustup` if it is not already available |
 | Cargo output | `target/nix` in the working directory, unless `CARGO_TARGET_DIR` is set |
 
 The GUI needs access to your desktop session, display and audio sockets, and GPU devices. Both `nix develop` and the FHS environment use the host graphics driver profile on NixOS and Nix Mesa elsewhere. To enter the FHS environment, run `nix --extra-experimental-features 'nix-command flakes' run .`. It does not require a global `nix-ld` setup. The first build still downloads the pinned dependencies and resource bundles described below.
