@@ -324,7 +324,7 @@ handle_mention :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
 		return true
 	}
 	// The no-match note has nothing to pick: arrows do nothing and Enter
-	// falls through to send, as it did before the note existed.
+	// falls through to the composer.
 	if n == 0 {
 		return false
 	}
@@ -334,7 +334,7 @@ handle_mention :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
 	if key_hit(.DOWN) {
 		ui.mention_sel = (ui.mention_sel + 1) % n
 	}
-	if rl.IsKeyPressed(.ENTER) {
+	if rl.IsEnterPressed() {
 		mention_commit(ui, ui.mention_sel)
 		return true
 	}
