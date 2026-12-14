@@ -79,7 +79,10 @@ catalog_alias :: proc(name, q: string) -> (alias: string, rank: int) {
 
 @(private)
 quick_react_draft :: proc(ui: ^Ui_State) -> bool {
-	return ui.editing == "" && strings.has_prefix(strings.trim_left_space(string(ui.compose[:])), "+:")
+	return(
+		ui.editing == "" &&
+		strings.has_prefix(strings.trim_left_space(string(ui.compose[:])), "+:") \
+	)
 }
 
 @(private)
@@ -92,8 +95,8 @@ quick_react_clear :: proc(ui: ^Ui_State) {
 
 @(private)
 quick_react_pin :: proc(ui: ^Ui_State, id: string, group := "") {
-	if old, armed := ui.quick_react_target.?; armed && old == id &&
-	   ui.quick_react_target_group == group {return}
+	if old, armed := ui.quick_react_target.?;
+	   armed && old == id && ui.quick_react_target_group == group {return}
 	quick_react_clear(ui)
 	ui.quick_react_target = strings.clone(id)
 	ui.quick_react_target_group = strings.clone(group)
@@ -120,10 +123,19 @@ quick_react_new_route :: proc(ui: ^Ui_State) {
 
 @(private)
 quick_react_eligible :: proc(ui: ^Ui_State, msg: ^Msg_Ui) -> bool {
-	return !(ui.selected >= 0 && ui.selected < len(ui.chats) && chat_holds_media(ui.chats[ui.selected])) &&
-	       msg.id != "" && !msg.deleted && !msg.system && !msg.unsupported &&
-	       msg.delivery != .PENDING && msg.delivery != .FAILED &&
-	       !message_hidden(ui.hidden, msg.group, msg.id) && !msg_blocked(ui, msg^)
+	return(
+		!(ui.selected >= 0 &&
+			ui.selected < len(ui.chats) &&
+			chat_holds_media(ui.chats[ui.selected])) &&
+		msg.id != "" &&
+		!msg.deleted &&
+		!msg.system &&
+		!msg.unsupported &&
+		msg.delivery != .PENDING &&
+		msg.delivery != .FAILED &&
+		!message_hidden(ui.hidden, msg.group, msg.id) &&
+		!msg_blocked(ui, msg^) \
+	)
 }
 
 @(private)
@@ -131,7 +143,8 @@ quick_react_message :: proc(ui: ^Ui_State) -> ^Msg_Ui {
 	id, armed := ui.quick_react_target.?
 	if !armed || id == "" {return nil}
 	for &msg in ui.messages {
-		if msg.id == id && msg.group == ui.quick_react_target_group &&
+		if msg.id == id &&
+		   msg.group == ui.quick_react_target_group &&
 		   thread_contains(ui, msg.thread_of, msg.group) &&
 		   quick_react_eligible(ui, &msg) {return &msg}
 	}
