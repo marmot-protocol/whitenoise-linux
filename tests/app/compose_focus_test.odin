@@ -92,6 +92,40 @@ compose_up_edits_latest_own :: proc(t: ^testing.T) {
 	testing.expect_value(t, string(ui.compose[:]), "latest")
 }
 
+@(test)
+reinitialized_notes_cancels_only_affected_controls :: proc(t: ^testing.T) {
+	ui := Ui_State {
+		notes_primary = "notes",
+		picker_open   = true,
+		picker_mode   = .Group_Image,
+	}
+	append(&ui.chats, Chat_Row_Ui{group_id = "notes"})
+	append(&ui.notes_groups, "notes", "older-notes")
+	ed_set(&ui, &ui.compose, "draft")
+	defer {
+		clear_reply(&ui)
+		delete(
+			ui.chats,
+		); delete(ui.notes_groups); delete(ui.notes_reinitialized); delete(ui.compose)
+	}
+	ui.replying = strings.clone("old")
+	ui.replying_group = strings.clone("older-notes")
+	append(&ui.notes_reinitialized, "older-notes")
+	close_reinitialized_composer(&ui)
+	testing.expect_value(t, ui.replying, "")
+	testing.expect_value(t, composer_message_group(&ui), "notes")
+	testing.expect_value(t, string(ui.compose[:]), "draft")
+	testing.expect(t, ui.picker_open && ui.picker_mode == .Group_Image)
+
+	ui.picker_mode = .Message
+	ui.picker_target, ui.picker_target_group = "current", "notes"
+	close_reinitialized_composer(&ui)
+	testing.expect(t, ui.picker_open)
+	ui.picker_target, ui.picker_target_group = "old", "older-notes"
+	close_reinitialized_composer(&ui)
+	testing.expect(t, !ui.picker_open)
+}
+
 // Reply and Edit from the context menu hand the keyboard to the composer.
 @(test)
 ctx_reply_edit_focus :: proc(t: ^testing.T) {

@@ -2032,11 +2032,22 @@ cancel_edit :: proc(ui: ^Ui_State) {
 
 @(private)
 close_reinitialized_composer :: proc(ui: ^Ui_State) {
-	if !composer_reinitialized(ui) {return}
+	read_only := composer_reinitialized(ui)
+	if ui.picker_open && ui.picker_mode == .Message {
+		picker_read_only := read_only
+		if ui.picker_target != "" {
+			picker_read_only = message_group_reinitialized(ui, ui.picker_target_group)
+		}
+		if picker_read_only {close_picker(ui)}
+	}
+	if ui.replying != "" && message_group_reinitialized(ui, ui.replying_group) {
+		clear_reply(ui)
+		quick_react_new_route(ui)
+	}
+	if !read_only {return}
 	poll_close(ui)
 	timestamp_picker_close(ui)
 	if ui.editing != "" {cancel_edit(ui)}
-	if ui.picker_open && ui.picker_target == "" {close_picker(ui)}
 	if ui.location_open {geo_picker_close(ui)}
 	if voice_active() {voice_cancel()}
 	if ui.stt.file != nil && ui.stt.message == "" {stt_stop(ui)}
