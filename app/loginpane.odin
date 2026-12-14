@@ -331,6 +331,20 @@ login_pane :: proc(ui: ^Ui_State) {
 	first_run := login_first_run(ui)
 	first_menu := first_run && menu && !ui.socks5_login_open && !ui.picking_backup
 	across := first_menu && !single_pane()
+	if login_menu_return == "LoginBackup" && (!menu || ui.socks5_login_open) {
+		login_menu_return = ""
+	}
+	if menu &&
+	   !ui.socks5_login_open &&
+	   !ui.picking_backup &&
+	   login_menu_return != "" &&
+	   (login_menu_return != "LoginBackup" || (ui.backup_mode == .None && ui.backup_job == nil)) {
+		if first_run {
+			kb_focus = login_menu_return
+			login_reveal_frames = 2
+		}
+		login_menu_return = ""
+	}
 	if login_reveal_frames > 0 && !ui.socks5_login_open {
 		if starter_phase == .Review {
 			if field := starter_focus(); field != "" {onboard_reveal_field("LoginCard", field)}
@@ -338,6 +352,9 @@ login_pane :: proc(ui: ^Ui_State) {
 		} else if auth_job == nil && ui.login_method in LOGIN_FIELD_METHODS {
 			onboard_reveal_field("LoginCard", login_had_error ? "LoginFieldError" : "LoginInput")
 			if login_had_error {onboard_reveal_field("LoginCard", "LoginButtons")}
+			login_reveal_frames -= 1
+		} else if first_menu {
+			if kb_focus != "" {onboard_reveal_field("LoginCard", kb_focus)}
 			login_reveal_frames -= 1
 		}
 	}
