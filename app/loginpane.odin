@@ -340,6 +340,8 @@ login_pane :: proc(ui: ^Ui_State) {
 	pairing := auth_job != nil && auth_job.method == .Pair && ui.login_uri != ""
 	menu := auth_job == nil && ui.login_method == .Menu
 	first_account := len(ui.accounts) == 0 && !ui.add_account_open
+	first_run := login_first_run(ui)
+	across := first_run && menu && !single_pane()
 	if nendo.box(nendo.id("LoginCard"))(
 	{
 		width = nendo.percent(1, max = first_account && !pairing ? 480 : 660),
@@ -524,22 +526,36 @@ login_pane :: proc(ui: ^Ui_State) {
 					)
 				}
 				login_local_option()
-				if nendo.box(nendo.id("LoginNewAccount"))(
-				{
-					width = nendo.grow(max = 560),
-					direction = .Column,
-					align = {x = .Center},
-					gap = 6,
-				},
-				) {
-					login_big_button("LoginCreate", tr("Create an account"), false)
-					login_caption(
-						tr(
-							"This creates a new Nostr identity, separate from any account you already use.",
-						),
-					)
+				if first_run {
+					if nendo.box(nendo.id("LoginSignInOptions"))(
+					{width = nendo.grow(), direction = .Column, gap = 8},
+					) {
+						for row, i in ([2][2]Login_Method{{.Create, .Import}, {.Bunker, .Pair}}) {
+							if nendo.box(nendo.id("LoginChoiceRow", u32(i)))(
+							{width = nendo.grow(), direction = across ? .Row : .Column, gap = 8},
+							) {
+								for method in row {login_choice(method)}
+							}
+						}
+					}
+				} else {
+					if nendo.box(nendo.id("LoginNewAccount"))(
+					{
+						width = nendo.grow(max = 560),
+						direction = .Column,
+						align = {x = .Center},
+						gap = 6,
+					},
+					) {
+						login_choice(.Create)
+						login_caption(
+							tr(
+								"This creates a new Nostr identity, separate from any account you already use.",
+							),
+						)
+					}
+					login_big_button("LoginExisting", tr("Use an existing account"), false)
 				}
-				login_big_button("LoginExisting", tr("Use an existing account"), false)
 				if ui.add_account_open {login_button("LoginBack", tr("Back"))}
 			}
 			// Under the buttons, not below the extras, so a failed sign-in

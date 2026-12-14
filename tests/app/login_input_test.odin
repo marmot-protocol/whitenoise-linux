@@ -71,19 +71,12 @@ login_input_required :: proc(t: ^testing.T) {
 		forced_release = false
 	}
 	for _ in 0 ..< 3 {frame(&ui)}
-	for name in ([]string{"LoginCreate", "LoginExisting", "LoginImportBtn", "LoginBunkerBtn", "LoginPairBtn", "LoginInput"}) {
+	for name in ([]string{"LoginCreate", "LoginImportBtn", "LoginBunkerBtn", "LoginPairBtn", "LoginInput"}) {
 		testing.expect(t, !nendo.element(nendo.id(name)).found, name)
 	}
 	testing.expect(t, nendo.element(nendo.id("LoginProxy")).found)
 	g_client = &client
 	for _ in 0 ..< 3 {frame(&ui)}
-	testing.expect(t, nendo.element(nendo.id("LoginCreate")).found)
-	testing.expect(t, !nendo.element(nendo.id("LoginImportBtn")).found)
-	testing.expect(t, nendo.element(nendo.id("LoginBackup")).found)
-	click(t, &ui, &client, "LoginExisting")
-	testing.expect(t, auth_job == nil)
-	for _ in 0 ..< 3 {frame(&ui)}
-	testing.expect(t, !nendo.element(nendo.id("LoginBackup")).found)
 	click(t, &ui, &client, "LoginImportBtn")
 	testing.expect_value(t, ui.login_method, Login_Method.Import)
 	for _ in 0 ..< 3 {frame(&ui)}
@@ -139,8 +132,10 @@ login_input_required :: proc(t: ^testing.T) {
 		if !adding {clear(&ui.accounts)} else {append(&ui.accounts, Account_Row_Ui{name = "Offline fixture"})}
 		ui.login_method = .Menu
 		for _ in 0 ..< 3 {frame(&ui)}
-		click(t, &ui, &client, "LoginExisting")
-		for _ in 0 ..< 3 {frame(&ui)}
+		if adding {
+			click(t, &ui, &client, "LoginExisting")
+			for _ in 0 ..< 3 {frame(&ui)}
+		}
 		click(t, &ui, &client, "LoginBunkerBtn")
 		testing.expect_value(t, ui.login_method, Login_Method.Bunker)
 		for language in ([]string{"en", "it", "de", "ja", "ko", "fi"}) {
@@ -341,7 +336,7 @@ login_input_required :: proc(t: ^testing.T) {
 	rl.PushKey(.ENTER, false)
 	testing.expect(t, auth_job == nil && ui.account_ref == "")
 	frame(&ui)
-	testing.expect(t, nendo.element(nendo.id("LoginExisting")).found)
+	testing.expect(t, nendo.element(nendo.id("LoginCreate")).found)
 	accounts: ^marmot.Account_Summary_List
 	if testing.expect_value(
 		   t,
