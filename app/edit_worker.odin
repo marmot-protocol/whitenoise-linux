@@ -62,7 +62,9 @@ edit_restore :: proc(ui: ^Ui_State) {
 	if ui.selected < 0 {return}
 	for i := len(failed_edits) - 1; i >= 0; i -= 1 {
 		done := failed_edits[i]
-		if done.account == ui.account_ref && timeline_group_matches(ui, done.group) {
+		if done.account == ui.account_ref &&
+		   timeline_group_matches(ui, done.group) &&
+		   !message_group_reinitialized(ui, done.group) {
 			for msg in ui.messages {
 				if msg.id == done.target &&
 				   message_group(ui, msg.group) == done.group &&

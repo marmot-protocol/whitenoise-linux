@@ -44,7 +44,10 @@ fwd_visible :: proc(ui: ^Ui_State, index: int, filter: string, title: ^strings.B
 		ui.notes_primary != "" &&
 		chat.group_id != ui.notes_primary &&
 		notes_have_group(ui, chat.group_id)
-	if chat.pending || older_note || (ui.fwd_kind == .Message && index == ui.selected) {
+	if chat.pending ||
+	   chat.reinitialized ||
+	   older_note ||
+	   (ui.fwd_kind == .Message && index == ui.selected) {
 		return false
 	}
 	if ui.fwd_kind == .Add_Member && chat.conversation_kind != .GROUP {return false}
@@ -436,7 +439,7 @@ drain_forwards :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 
 do_forward :: proc(ui: ^Ui_State, client: ^marmot.Client, dest: int) {
 	index := forward_source(ui)
-	if index < 0 || dest < 0 || dest >= len(ui.chats) {return}
+	if index < 0 || dest < 0 || dest >= len(ui.chats) || ui.chats[dest].reinitialized {return}
 	if new_send_paused(ui) {return}
 	msg := ui.messages[index]
 	if msg.body == "" && len(msg.attachments) == 0 && msg.sticker.pack == "" {return}

@@ -301,6 +301,10 @@ edit_completion_scope :: proc(t: ^testing.T) {
 	edit_restore(&ui)
 	testing.expect_value(t, string(ui.compose[:]), "newer typing")
 	ui.messages[0].kind = KIND_CHAT_MESSAGE
+	ui.chats[0].reinitialized = true
+	edit_restore(&ui)
+	testing.expect_value(t, string(ui.compose[:]), "newer typing")
+	ui.chats[0].reinitialized = false
 	edit_restore(&ui)
 	testing.expect_value(t, string(ui.compose[:]), "submitted")
 	testing.expect_value(t, ui.editing, "message")

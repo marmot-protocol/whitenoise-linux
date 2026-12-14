@@ -40,6 +40,8 @@ notes_sources :: proc(ui: ^Ui_State) -> []string {
 
 @(private)
 notes_clear :: proc(ui: ^Ui_State) {
+	delete(ui.notes_reinitialized)
+	ui.notes_reinitialized = {}
 	for id in ui.notes_groups {delete(id)}
 	delete(ui.notes_groups)
 	if ui.notes_archive.group_id != "" {chat_free(ui.notes_archive)}
@@ -164,6 +166,14 @@ notes_find :: proc(
 @(private)
 notes_adopt :: proc(ui: ^Ui_State, job: ^Chat_List_Work) -> bool {
 	rows := job.notes_rows[:]
+	defer {
+		clear(&ui.notes_reinitialized)
+		for row, i in rows {
+			if row.lifecycle_state == .REINITIALIZED {
+				append(&ui.notes_reinitialized, ui.notes_groups[i])
+			}
+		}
+	}
 	same := len(rows) == len(ui.notes_groups)
 	if same {
 		for row, i in rows {same &&= string(row.group_id_hex) == ui.notes_groups[i]}
