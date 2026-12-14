@@ -461,24 +461,23 @@ gs_refresh_results :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				"Couldn't find a sender with that name. Check the name or choose from Known senders.",
 			),
 		)
-		return
 	case .Ambiguous:
 		ui.gs_error = strings.clone(
 			tr("Several senders have that name. Choose a person from Known senders."),
 		)
-		return
 	case .Matched, .Public_Key:
+		if _, _, valid := gs_dates(ui); !valid {
+			ui.gs_error = fmt.aprintf(
+				tr("Enter dates like %s, with the start on or before the end."),
+				gs_date_example(),
+			)
+		}
 	}
-	if _, _, valid := gs_dates(ui); !valid {
-		ui.gs_error = fmt.aprintf(
-			tr("Enter dates like %s, with the start on or before the end."),
-			gs_date_example(),
-		)
-		return
+	if ui.gs_error != "" {
+		if len(ui.gs_chats) == 0 {search_request(ui, client, .Global, catalog_only = true)}
+	} else if len(ui.gs_input) != 0 || gs_has_filters(ui) {
+		search_request(ui, client, .Global)
 	}
-	if len(ui.gs_input) == 0 && !gs_has_filters(ui) {return}
-	ui.gs_loading = true
-	search_request(ui, client, .Global)
 }
 
 @(private)
@@ -1025,7 +1024,9 @@ handle_gsearch :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 	if ui.gs_resume {
 		ui.gs_resume = false
-		if ui.gs_error == "" {search_request(ui, client, .Global)}
+		if ui.gs_error == "" || len(ui.gs_chats) == 0 {
+			search_request(ui, client, .Global, catalog_only = ui.gs_error != "")
+		}
 	}
 	if ui.gs_picker != 0 {
 		if mouse_released() {
