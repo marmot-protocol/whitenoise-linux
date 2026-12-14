@@ -109,6 +109,67 @@ login_input_required :: proc(t: ^testing.T) {
 		if signer {testing.expect(t, fully_in_scroll_view(card_id, nendo.id("LoginLocal")))}
 	}
 	local_signer_found = false
+	press :: proc(ui: ^Ui_State, client: ^marmot.Client, key: rl.KeyboardKey, shift := false) {
+		rl.PushKey(.LEFT_SHIFT, shift)
+		rl.PushKey(key, true)
+		handle_login(ui, client)
+		rl.PushKey(key, false)
+		rl.PushKey(.LEFT_SHIFT, false)
+	}
+	for size in ([2][2]i32{{1024, 360}, {320, 220}}) {
+		resize(&ui, size)
+		kb_focus = ""
+		for _ in 0 ..< 3 {frame(&ui)}
+		for i := len(choices) - 1; i >= 0; i -= 1 {
+			press(&ui, &client, .TAB, true)
+			for _ in 0 ..< 2 {frame(&ui)}
+			testing.expect_value(t, kb_focus, choices[i])
+			testing.expectf(
+				t,
+				fully_in_scroll_view(card_id, nendo.id(choices[i])),
+				"%s must be visible when focused at %v",
+				choices[i],
+				size,
+			)
+		}
+		press(&ui, &client, .TAB, true)
+		for _ in 0 ..< 2 {frame(&ui)}
+		press(&ui, &client, .ENTER)
+		for _ in 0 ..< 2 {frame(&ui)}
+		testing.expect(t, ui.socks5_login_open && nendo.element(nendo.id("LoginProxyHost")).found)
+		press(&ui, &client, .ESCAPE)
+		for _ in 0 ..< 2 {frame(&ui)}
+		testing.expect(
+			t,
+			!ui.socks5_login_open && fully_in_scroll_view(card_id, nendo.id("LoginProxy")),
+		)
+		kb_focus = "" // A mouse press clears the focus before its click.
+		click(t, &ui, &client, "LoginProxy")
+		for _ in 0 ..< 2 {frame(&ui)}
+		testing.expect(t, ui.socks5_login_open)
+		press(&ui, &client, .ESCAPE)
+		for _ in 0 ..< 2 {frame(&ui)}
+		testing.expect(
+			t,
+			kb_focus == "LoginProxy" && fully_in_scroll_view(card_id, nendo.id("LoginProxy")),
+		)
+		press(&ui, &client, .TAB, true)
+		press(&ui, &client, .TAB, true)
+		for _ in 0 ..< 2 {frame(&ui)}
+		press(&ui, &client, .SPACE)
+		for _ in 0 ..< 2 {frame(&ui)}
+		testing.expect_value(t, ui.login_method, Login_Method.Pair)
+		testing.expect(t, fully_in_scroll_view(card_id, nendo.id("LoginInput")))
+		ui.backup_job = nil
+		press(&ui, &client, .ESCAPE)
+		for _ in 0 ..< 2 {frame(&ui)}
+		testing.expect_value(t, ui.login_method, Login_Method.Menu)
+		testing.expect_value(t, kb_focus, "LoginPairBtn")
+		testing.expect(
+			t,
+			len(ui.login_input) == 0 && fully_in_scroll_view(card_id, nendo.id("LoginPairBtn")),
+		)
+	}
 	kb_focus = ""
 	rl.SetWindowSize(1024, 700)
 	UI_ZOOM = 1
