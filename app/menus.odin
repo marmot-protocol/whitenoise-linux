@@ -384,6 +384,7 @@ context_menu :: proc(ui: ^Ui_State, msg: Msg_Ui) {
 					menu = ui,
 				)
 			}
+			ctx_item("CtxDetails", ICON_INFO, tr("Message details"), menu = ui)
 			if !read_only {
 				if nendo.box(nendo.id("CtxDangerRule"))(
 				{

@@ -155,6 +155,7 @@ shell_overlay_open :: proc(ui: ^Ui_State) -> bool {
 		(ui.folder_open && !ui.folder_inline) ||
 		ui.devices.panel != .None ||
 		ui.event_data.id != "" ||
+		ui.message_details.id != "" ||
 		ui.reaction_details_id != "" \
 	)
 }
@@ -806,6 +807,7 @@ build_layout_pass :: proc(ui: ^Ui_State, frame_time: f32) -> []nendo.Render_Comm
 			   ui.event_data.id != "" {
 				event_data_modal(&ui.event_data)
 			}
+			if ui.message_details.id != "" {message_details_modal(ui)}
 			if ui.reaction_details_id != "" {reaction_details_modal(ui)}
 			// The reaction fan and the flights cross everything, so they are
 			// declared last.
@@ -1916,6 +1918,8 @@ app_main :: proc() {
 				handle_device_modal(&ui, client)
 			} else if ui.event_data.id != "" {
 				handle_event_data(&ui)
+			} else if ui.message_details.id != "" {
+				handle_message_details(&ui)
 			} else if ui.reaction_details_id != "" {
 				handle_reaction_modal(&ui)
 			} else if location_captured {

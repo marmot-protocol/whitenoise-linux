@@ -19,6 +19,7 @@ message_matches :: proc(
 	label, picture: string,
 	mine: bool,
 	delivery: marmot.Delivery_State,
+	delivery_detail: Delivery_Detail,
 	origin: Message_Origin,
 ) -> bool {
 	if record.kind != KIND_CHAT_MESSAGE ||
@@ -48,6 +49,7 @@ message_matches :: proc(
 	   old.pic_url != picture ||
 	   old.mine != mine ||
 	   old.delivery != delivery ||
+	   old.delivery_detail != delivery_detail ||
 	   old.origin != origin {
 		return false
 	}

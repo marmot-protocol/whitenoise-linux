@@ -593,6 +593,10 @@ timeline_drain_reads :: proc(ui: ^Ui_State) {
 
 @(private)
 timeline_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
+	if ui.message_details.id != "" &&
+	   (ui.page != .Chats || !timeline_group_matches(ui, ui.message_details.group)) {
+		message_details_clear(ui)
+	}
 	if ui.event_data.id != "" &&
 	   ui.event_data.source == .Timeline &&
 	   (ui.selected < 0 || ui.page != .Chats) {

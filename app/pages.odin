@@ -1334,6 +1334,7 @@ account_workspace_clear :: proc(ui: ^Ui_State) {
 	ui.show_members, ui.group_files_open, ui.search_open, ui.chat_head_menu =
 		false, false, false, false
 	close_msg_menu(ui)
+	message_details_clear(ui)
 	ui.hist_open, ui.raw_open, ui.enc_open = false, false, false
 	ui.peer_open, ui.qr_open, ui.fwd_open, ui.picker_open, ui.sticker_open =
 		false, false, false, false, false

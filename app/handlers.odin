@@ -1914,6 +1914,14 @@ handle_ctx_menu :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 	if key && item.id == 0 {return}
 	return_to := ui.ctx_return
+	if item == nendo.id("CtxDetails") && !msg.deleted {
+		ui.message_details = {ui.ctx_message, ui.ctx_group, return_to}
+		ui.ctx_message, ui.ctx_group = "", ""
+		close_msg_menu(ui)
+		ui.timeline_focus = {}
+		kb_focus = "MessageDetailsClose"
+		return
+	}
 	close_msg_menu(ui)
 	if item == nendo.id("CtxViewReactions") &&
 	   !msg.deleted &&
