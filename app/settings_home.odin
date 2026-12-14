@@ -84,6 +84,12 @@ SETTINGS_TASKS := [?]Settings_Task {
 	{.Language, N_("Change the time format"), "RowTimeFmt", "clock 12 24 hour"},
 	{.Chats, N_("Choose one-tap reactions"), "RowQuick", "emoji messaging quick"},
 	{
+		.Chats,
+		N_("Use Enter for new lines"),
+		"TgEnterNewline",
+		"composer send return keyboard shortcut newline",
+	},
+	{
 		.Composer,
 		N_("Customize composer"),
 		"ComposerSettings",
@@ -771,6 +777,8 @@ settings_open_result :: proc(ui: ^Ui_State, client: ^marmot.Client, index: int) 
 	ui.settings_search_return = task.section
 	ui.settings_result = index + 1
 	switch task.anchor {
+	case "TgEnterNewline":
+		ui.settings_target_focus = task.anchor
 	case "RowGm":
 		ui.focus = .Gm
 		ui.settings_target_focus = "GmBox"
