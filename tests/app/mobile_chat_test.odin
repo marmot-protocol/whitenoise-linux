@@ -1,6 +1,7 @@
 package main
 
 import "base:runtime"
+import "core:fmt"
 import "core:strings"
 import "core:testing"
 import "core:text/edit"
@@ -234,6 +235,130 @@ mobile_chat_layout_boundaries :: proc(t: ^testing.T) {
 		build_layout(ui, 0)
 		forced_press = false
 	}
+	for text in ([]string{"", "Short draft", "Two\nlines"}) {
+		ed_set(&ui, &ui.compose, text)
+		for _ in 0 ..< 3 {build_layout(&ui, 0)}
+		testing.expect(t, !nendo.element(nendo.id("ComposeJumps")).found, text)
+	}
+	draft_text := strings.repeat("Line of draft text 🔥\nabcd\n", 15, context.temp_allocator)
+	ed_set(&ui, &ui.compose, draft_text)
+	ed_begin(&ui, &ui.compose)
+	middle := 7 * len("Line of draft text 🔥\nabcd\n")
+	selection := [2]int{middle, middle + 8}
+	ui.ed.selection = selection
+	ed_end(&ui, &ui.compose)
+	for _ in 0 ..< 3 {build_layout(&ui, 0)}
+	view := nendo.scroll(nendo.id("ComposeClip"))
+	testing.expect(t, view.content.height > view.viewport.height)
+	tap_jump :: proc(ui: ^Ui_State, client: ^marmot.Client, rect: nendo.Rect) {
+		x, y := rect.x + rect.width / 2, rect.y + rect.height / 2
+		rl.InjectFinger(.Down, x, y)
+		_ = rl.WindowShouldClose()
+		nendo.set_pointer(transmute(nendo.Vector2)rl.GetMousePosition(), .Down)
+		build_layout(ui, 0)
+		rl.InjectFinger(.Up, x, y)
+		_ = rl.WindowShouldClose()
+		nendo.set_pointer(transmute(nendo.Vector2)rl.GetMousePosition(), .Up)
+		handle_chat(ui, client)
+		rl.ClearFrameInput()
+		rl.UseMouse()
+	}
+	for id, i in ([2]string{"ComposeStart", "ComposeEnd"}) {
+		button := nendo.element(nendo.id(id))
+		tools := nendo.element(nendo.id("ComposeTools")).rect
+		if !testing.expect(t, button.found && inside(button.rect, tools), id) {return}
+		testing.expect(t, button.rect.width >= 44 && button.rect.height >= 44, id)
+		tap_jump(&ui, &client, button.rect)
+		testing.expect_value(t, ui.focus, Focus.Compose)
+		testing.expect_value(t, string(ui.compose[:]), draft_text)
+		testing.expect_value(t, ui.ed.selection, selection)
+		build_layout(&ui, 0)
+		line := i == 0 ? 0 : len(compose_lines(draft_text)) - 1
+		clip := nendo.element(nendo.id("ComposeClip")).rect
+		row := nendo.element(nendo.id("ComposeLine", u32(line))).rect
+		testing.expect(t, inside(row, clip), "the requested draft edge is visible after the jump")
+	}
+	rl.PushKey(.LEFT_CONTROL, true)
+	for key, i in ([2]rl.KeyboardKey{.HOME, .END}) {
+		edge := i == 0 ? 0 : len(draft_text)
+		line := i == 0 ? 0 : len(compose_lines(draft_text)) - 1
+		clip := nendo.element(nendo.id("ComposeClip")).rect
+		row_id := nendo.id("ComposeLine", u32(line))
+		for attempt in 0 ..< 2 {
+			if attempt == 1 {
+				opposite := nendo.id(i == 0 ? "ComposeEnd" : "ComposeStart")
+				tap_jump(&ui, &client, nendo.element(opposite).rect)
+				build_layout(&ui, 0)
+				testing.expect_value(t, ui.ed.selection, [2]int{edge, edge})
+				testing.expect(
+					t,
+					!inside(nendo.element(row_id).rect, clip),
+					"the tap scrolls away from the caret",
+				)
+			}
+			rl.PushKey(key, true)
+			handle_chat(&ui, &client)
+			rl.PushKey(key, false)
+			testing.expect_value(t, ui.ed.selection, [2]int{edge, edge})
+			for _ in 0 ..< 2 {build_layout(&ui, 0)}
+			testing.expect(
+				t,
+				inside(nendo.element(row_id).rect, clip),
+				"the keyboard jump reveals the caret",
+			)
+		}
+	}
+	rl.PushKey(.LEFT_CONTROL, false)
+
+	dictation: Helper_Ipc
+	ui.stt.file = &dictation
+	build_layout(&ui, 0)
+	testing.expect(
+		t,
+		!nendo.element(nendo.id("ComposeJumps")).found,
+		"dictation owns the composer",
+	)
+	ui.stt.file = nil
+
+	UI_ZOOM = 2
+	refresh_ui_scale()
+	rl.SetWindowSize(360, 360)
+	nendo.set_dimensions({180, 180})
+	for _ in 0 ..< 3 {build_layout(&ui, 0)}
+	compact_tools := nendo.element(nendo.id("ComposeTools")).rect
+	for id in ([3]string{"ComposeStart", "ComposeEnd", "SendBtn"}) {
+		button := nendo.element(nendo.id(id))
+		testing.expect(
+			t,
+			button.found &&
+			inside(button.rect, compact_tools) &&
+			inside(button.rect, {0, 0, 180, 180}),
+			id,
+		)
+		testing.expect(t, button.rect.width * UI_ZOOM >= 44, "touch target at 200% zoom")
+	}
+	UI_ZOOM = 1
+	refresh_ui_scale()
+	rl.SetWindowSize(360, 640)
+	nendo.set_dimensions({360, 640})
+
+	npub := hex_npub("66675158e6338fe89fda418e42a0bf2a7a2b132504dd347f015a18971b644430")
+	defer delete(npub)
+	line := fmt.tprintf("Hi @%s", npub)
+	old_body_fs := BODY_FS
+	BODY_FS = 22
+	lines := strings.repeat(fmt.tprintf("%s\n", line), 6, context.temp_allocator)
+	ed_set(&ui, &ui.compose, fmt.tprintf("%s%s", lines, line))
+	for _ in 0 ..< 3 {build_layout(&ui, 0)}
+	view = nendo.scroll(nendo.id("ComposeClip"))
+	testing.expect(
+		t,
+		view.content.height > view.viewport.height &&
+		nendo.element(nendo.id("ComposeJumps")).found,
+		"tall mention rows overflow",
+	)
+	BODY_FS = old_body_fs
+
 	config := ui.prefs.composer
 	ui.prefs.composer = composer_config(&ui.prefs)^
 	ui.prefs.composer.layout = .Expanded

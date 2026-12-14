@@ -479,16 +479,19 @@ edit_text :: proc(ui: ^Ui_State, buf: ^[dynamic]u8, multiline := false) -> (type
 	if multiline && !inbox_arrow && !slash_arrow && key_hit(.DOWN) {
 		edit.perform_command(ed, shift ? edit.Command.Select_Down : .Down)
 	}
-	if rl.IsKeyPressed(.HOME) {
+	home, end := rl.IsKeyPressed(.HOME), rl.IsKeyPressed(.END)
+	if home {
 		cmd :=
 			ctrl ? (shift ? edit.Command.Select_Start : .Start) : (shift ? edit.Command.Select_Line_Start : .Line_Start)
 		edit.perform_command(ed, cmd)
 	}
-	if rl.IsKeyPressed(.END) {
+	if end {
 		cmd :=
 			ctrl ? (shift ? edit.Command.Select_End : .End) : (shift ? edit.Command.Select_Line_End : .Line_End)
 		edit.perform_command(ed, cmd)
 	}
+	draft_edge := buf == &ui.compose && ctrl && (home || end)
+	if draft_edge {compose_reveal_caret()}
 
 	if cmd && rl.IsKeyPressed(.A) {
 		edit.perform_command(ed, .Select_All)
@@ -513,7 +516,7 @@ edit_text :: proc(ui: ^Ui_State, buf: ^[dynamic]u8, multiline := false) -> (type
 	}
 
 	// ed_view is the live buffer; buf only gets it back in ed_end.
-	if ed.selection != prev_sel || len(ui.ed_view.buf) != prev_len {
+	if draft_edge || ed.selection != prev_sel || len(ui.ed_view.buf) != prev_len {
 		caret_wake()
 	}
 	if ui.focus in SOCKS5_FIELDS &&

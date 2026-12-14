@@ -395,7 +395,8 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 					} else if len(messages) == 0 {
 						has_pending := false
 						for p in ui.pending {
-							if thread_contains(ui, p.thread, p.group_id) && pending_in_timeline(ui, p) {
+							if thread_contains(ui, p.thread, p.group_id) &&
+							   pending_in_timeline(ui, p) {
 								has_pending = true
 								break
 							}
@@ -411,7 +412,8 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 					timeline_rows(ui, messages, profile)
 					// Keep pending sends at the tail until the timeline catches up.
 					for p, i in ui.pending {
-						if thread_contains(ui, p.thread, p.group_id) && pending_in_timeline(ui, p) {
+						if thread_contains(ui, p.thread, p.group_id) &&
+						   pending_in_timeline(ui, p) {
 							pending_row(u32(i), ui, p)
 						}
 					}
@@ -428,11 +430,7 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 }
 
 @(private = "file")
-timeline_rows :: proc(
-	ui: ^Ui_State,
-	messages: []Msg_Ui,
-	profile: ^Device_Profile,
-) {
+timeline_rows :: proc(ui: ^Ui_State, messages: []Msg_Ui, profile: ^Device_Profile) {
 	ui.timeline_metric = {body_wrap_w(), UI_SCALE, R_SCALE, chip_h()}
 	rows := make([dynamic]Timeline_Entry, 0, len(messages), context.temp_allocator)
 	run: Msg_Run
@@ -580,10 +578,19 @@ timeline_draw_entry :: proc(
 		if row.shape.blocked >
 		   0 {blocked_run_row(index, row.shape.blocked, ui.blocked_open[message_scope_key(msg.group, msg.id)])}
 		if .Import in row.shape.parts {
-			history_import_divider(message_scope_key(msg.group, msg.id), messages[row.import_from].origin, profile)
+			history_import_divider(
+				message_scope_key(msg.group, msg.id),
+				messages[row.import_from].origin,
+				profile,
+			)
 		}
 		if .Body in row.shape.parts {
-			timeline_draw_body(index, msg^, row.shape.head, chat_holds_media(ui.chats[ui.selected]))
+			timeline_draw_body(
+				index,
+				msg^,
+				row.shape.head,
+				chat_holds_media(ui.chats[ui.selected]),
+			)
 		}
 	}
 }
@@ -592,13 +599,20 @@ timeline_draw_entry :: proc(
 timeline_draw_body :: proc(index: u32, msg: Msg_Ui, head: Msg_Head, hold_media: bool) {
 	if hold_media {
 		if nendo.box(nendo.id(msg.system ? "SysRow" : "MsgRow", index))(
-		{width = nendo.grow(), padding = {left = 16, right = 16, top = 6, bottom = 6}, direction = .Column, gap = 4, clip = {x = true}},
+		{
+			width = nendo.grow(),
+			padding = {left = 16, right = 16, top = 6, bottom = 6},
+			direction = .Column,
+			gap = 4,
+			clip = {x = true},
+		},
 		) {
 			if msg.sender != "" {
 				nendo.text(msg.sender, {font = FONT_TITLE, size = 14, color = TEXT})
 			}
 			cover, _ := hidden_message(msg.body)
-			text := msg.deleted ? tr("This message was deleted") : msg.theme_name != "" ? msg.theme_name : cover
+			text :=
+				msg.deleted ? tr("This message was deleted") : msg.theme_name != "" ? msg.theme_name : cover
 			nendo.text(text, {font = FONT_BODY, size = 14, color = TEXT})
 		}
 	} else if msg.system {
@@ -728,6 +742,11 @@ compose_view: struct {
 	row:          u32,
 }
 
+@(private)
+compose_reveal_caret :: proc() {
+	compose_view.head = -1
+}
+
 // Follow edits and caret moves, but leave manual scrolling alone.
 @(private)
 compose_scroll :: proc(ui: ^Ui_State) {
@@ -748,7 +767,7 @@ compose_scroll :: proc(ui: ^Ui_State) {
 	}
 	data := nendo.scroll(nendo.id("ComposeClip"))
 	if ui.focus != focus || !data.found {
-		compose_view.head = -1
+		compose_reveal_caret()
 		return
 	}
 	_, _, head := field_sel(ui, buf)
@@ -975,9 +994,7 @@ info_settings_page :: proc(ui: ^Ui_State, col_w: f32) {
 	if nendo.box(nendo.id("InfoTimerCard"))(info_card()) {
 		row_labels(
 			tr("Disappearing messages"),
-			merged_notes ? tr("This timer applies to the shared notes group. Earlier copies keep their own timers.") :
-			notes ? tr("Your existing and new notes are deleted after this time.") :
-			tr("Messages already in the chat, and new ones, are deleted for everyone after this time."),
+			merged_notes ? tr("This timer applies to the shared notes group. Earlier copies keep their own timers.") : notes ? tr("Your existing and new notes are deleted after this time.") : tr("Messages already in the chat, and new ones, are deleted for everyone after this time."),
 		)
 		// Members see the current timer without controls to change it.
 		if !admin {
@@ -1030,8 +1047,7 @@ info_settings_page :: proc(ui: ^Ui_State, col_w: f32) {
 		if deleting {
 			row_labels(
 				merged_notes ? tr("Delete shared group") : tr("Delete group"),
-				merged_notes ? tr("Remove the shared group from this device. Notes from earlier copies stay available.") :
-				tr("Remove the conversation from this device."),
+				merged_notes ? tr("Remove the shared group from this device. Notes from earlier copies stay available.") : tr("Remove the conversation from this device."),
 				DANGER,
 			)
 		} else {
@@ -2181,7 +2197,12 @@ new_chat_pane :: proc(ui: ^Ui_State) {
 					tr("New group"),
 					tr("Start a group and invite people."),
 				)
-				nc_action_row("NCNotes", ICON_PENCIL, tr("Notes to self"), tr("Open your private notepad."))
+				nc_action_row(
+					"NCNotes",
+					ICON_PENCIL,
+					tr("Notes to self"),
+					tr("Open your private notepad."),
+				)
 				nc_contact_list(ui)
 			} else {
 				if nendo.box(nendo.id("NCForm"))(
@@ -2571,15 +2592,17 @@ composer_edit :: proc(ui: ^Ui_State, width: f32, can_send: bool) {
 			if slash_open(ui) {slash_popover(ui)}
 			if open_now(nendo.id("FxPanel"), ui.fx_open) {effect_picker(ui)}
 		}
+		jumps: Composer_Jumps
 		if !inline {
-			composer_draft(
-				ui,
-				buf,
-				focus,
-				placeholder,
-				width,
-				compose_draft_height(24 + plan.size),
-			)
+			height := compose_draft_height(24 + plan.size)
+			if len(text) > 0 &&
+			   !ui.poll_open &&
+			   (ui.stt.file == nil || ui.stt.message != "") &&
+			   nendo.element(nendo.id("ComposeText")).rect.height > height {
+				jumps = composer_measure_jumps(&plan, width)
+				composer_fit_tools(ui, &plan, width - jumps.width - f32(plan.gap))
+			}
+			composer_draft(ui, buf, focus, placeholder, width, height)
 		}
 		if nendo.box(nendo.id("ComposeTools"))(
 		{
@@ -2607,7 +2630,10 @@ composer_edit :: proc(ui: ^Ui_State, width: f32, can_send: bool) {
 			}
 			if inline {
 				composer_draft(ui, buf, focus, placeholder, inline_width, 20)
-			} else if nendo.box(nendo.id("ComposeGap"))({width = nendo.grow()}) {}
+			} else {
+				if jumps.width > 0 {composer_jumps(jumps, plan)}
+				if nendo.box(nendo.id("ComposeGap"))({width = nendo.grow()}) {}
+			}
 			if !ui.poll_open && can_send {composer_tools(ui, plan, .Right)}
 			if can_send {composer_primary(ui, plan)}
 		}
