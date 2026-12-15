@@ -588,7 +588,7 @@ chat_send_state :: proc(group_id: string) -> Send_State {
 		// Worst news wins: a failure is what the row should say even if
 		// another send is still in flight behind it.
 		switch {
-		case p.failed:
+		case p.failed || (p.queued && pending_send_read_only(g_ui, p)):
 			return .Failed
 		case p.queued:
 			state = .Queued

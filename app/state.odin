@@ -253,6 +253,7 @@ Chat_Row_Ui :: struct {
 	archived:            bool,
 	pending:             bool, // invite awaiting accept/decline
 	departed:            bool,
+	reinitialized:       bool,
 	accepted:            bool,
 	unread_mention:      bool,
 	unread_mentions:     u64, // native unread mention count; a rise alerts an Only mentions chat
@@ -725,6 +726,7 @@ Ui_State :: struct {
 	chat_list_stale:                       bool, // drain_live owes a worker read (chat_list_request)
 	notes_primary:                         string, // borrowed from notes_groups
 	notes_groups:                          [dynamic]string, // verified sources, smallest group ID first
+	notes_reinitialized:                   [dynamic]string, // borrowed from notes_groups
 	notes_archive:                         Chat_Row_Ui, // canonical Notes when the archive pane has not been loaded
 	notes_open_pending:                    bool,
 	notes_incomplete:                      bool,
@@ -788,6 +790,7 @@ Ui_State :: struct {
 	replying_group:                        string,
 	reply_revision:                        u64, // changes even when the same message is selected again
 	reply_hint:                            string, // preview text for the reply banner
+	composer_cancelled_frame:              Maybe(u32),
 	show_members:                          bool, // group info page open
 	info_tab:                              Info_Tab, // which half of it
 	group_files_open:                      bool,

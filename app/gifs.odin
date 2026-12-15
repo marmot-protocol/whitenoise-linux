@@ -209,7 +209,10 @@ giphy_message :: proc(index: u32, load_id: nendo.Id, url: string) -> bool {
 		}
 		if pending {
 			if nendo.box(nendo.id("MsgGiphyPending", index))({direction = .Column, gap = 4}) {
-				nendo.text(tr("Loading GIF from GIPHY…"), {font = FONT_BODY, size = 12, color = TEXT_DIM})
+				nendo.text(
+					tr("Loading GIF from GIPHY…"),
+					{font = FONT_BODY, size = 12, color = TEXT_DIM},
+				)
 				busy_bar("MsgGiphyProgress", min(180, att_w()), index)
 			}
 		} else {
@@ -655,20 +658,22 @@ gif_file_name :: proc(title, ext: string) -> string {
 
 @(private)
 drain_gif_sends :: proc(ui: ^Ui_State, client: ^marmot.Client) {
+	offline_changed := false
 	for i := len(ui.pending) - 1; i >= 0; i -= 1 {
 		p := &ui.pending[i]
 		job := p.gif
 		if job == nil || job.worker == nil || p.failed || !thread.is_done(job.worker) {continue}
 		if !p.dismissed && !p.purged && account_send_paused(ui, p.account_ref) {continue}
 		thread.join(job.worker)
-		if !pending_send_allowed(
-			ui,
-			p^,
-		) {free_pending(p); ordered_remove(&ui.pending, i); continue}
+		if !pending_send_owner_available(ui, p^) {
+			free_pending(p); ordered_remove(&ui.pending, i); continue
+		}
+		p.group_read_only = pending_send_read_only(ui, p^)
 		if job.error != "" {
 			p.failed = true
-			if p.account_ref ==
-			   ui.account_ref {send_failure_notice(ui, strings.clone(tr(job.error)))}
+			if !p.group_read_only && p.account_ref == ui.account_ref {
+				send_failure_notice(ui, strings.clone(tr(job.error)))
+			}
 			continue
 		}
 		name := gif_file_name(job.item.title, string(job.data[:4]) == "RIFF" ? ".webp" : ".gif")
@@ -691,8 +696,14 @@ drain_gif_sends :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		)
 		job.data = nil
 		gif_job_free(job); p.gif = nil
-		spawn_send(ui, client, p)
+		if p.group_read_only {
+			p.failed = true
+			offline_changed = true
+		} else {
+			spawn_send(ui, client, p)
+		}
 	}
+	if offline_changed {save_offline(ui)}
 }
 
 @(private)

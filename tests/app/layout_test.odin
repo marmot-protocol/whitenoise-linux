@@ -1,5 +1,7 @@
 package main
 
+import "base:runtime"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -10,6 +12,85 @@ import "nendo"
 
 @(private)
 nendo_test_mutex: sync.Mutex
+
+@(test)
+reinitialized_pending_retry_is_discardable :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_context().allocator
+	sync.lock(&nendo_test_mutex)
+	defer sync.unlock(&nendo_test_mutex)
+	sync.lock(&test_home_lock)
+	defer sync.unlock(&test_home_lock)
+	previous := nendo.current_context()
+	previous_ui := g_ui
+	memory: []u8
+	init_layout(&memory, 32768, {800, 600})
+	defer {g_ui = previous_ui; nendo.set_context(previous); delete(memory)}
+
+	ui := Ui_State {
+		account_ref = "account",
+	}
+	g_ui = &ui
+	append(&ui.accounts, Account_Row_Ui{id_hex = ui.account_ref})
+	append(&ui.chats, Chat_Row_Ui{group_id = "selected"})
+	append(&ui.archived, Chat_Row_Ui{group_id = "older", archived = true})
+	append(&ui.notes_reinitialized, "notes-source")
+	append(
+		&ui.pending,
+		Pending_Send {
+			account_ref = strings.clone(ui.account_ref),
+			group_id = strings.clone("older"),
+			body = strings.clone("unsent caption"),
+			ticket = 5,
+			failed = true,
+		},
+	)
+	defer {
+		for &p in ui.pending {free_pending(&p)}
+		delete(ui.pending); delete(ui.accounts); delete(ui.chats)
+		delete(ui.archived); delete(ui.notes_reinitialized)
+	}
+	append(
+		&ui.pending[0].atts,
+		Pending_Att{name = strings.clone("file.txt"), data = slice.clone([]u8{1, 2})},
+	)
+	retry := pending_retry_id(ui.pending[0].ticket)
+	nendo.begin()
+	pending_row(0, &ui, ui.pending[0])
+	nendo.end(0)
+	testing.expect(t, nendo.element(retry).found)
+
+	ui.archived[0].reinitialized = true
+	for queued in ([]bool{true, false}) {
+		ui.pending[0].failed, ui.pending[0].queued = !queued, queued
+		testing.expect_value(t, chat_send_state("older"), Send_State.Failed)
+		nendo.begin()
+		pending_row(0, &ui, ui.pending[0])
+		commands := nendo.end(0)
+		testing.expect(t, !nendo.element(retry).found)
+		testing.expect(t, nendo.element(nendo.id("PendingDelete", 0)).found)
+		read_only, body := false, false
+		for command in commands {
+			if command.kind != .Text {continue}
+			text := command.text.text
+			read_only ||= text == tr("Chat is read-only")
+			body ||= text == "unsent caption"
+			testing.expect(t, text != tr("Will retry automatically"))
+		}
+		testing.expect(t, read_only && body)
+	}
+	testing.expect_value(t, ui.pending[0].atts[0].data[1], u8(2))
+	discard_pending(&ui, 0)
+	testing.expect_value(t, len(ui.pending), 0)
+
+	notes := Pending_Send {
+		account_ref = ui.account_ref,
+		group_id    = "notes-source",
+	}
+	testing.expect(t, !pending_send_allowed(&ui, notes))
+	append(&ui.accounts, Account_Row_Ui{id_hex = "other-account"})
+	notes.account_ref = "other-account"
+	testing.expect(t, pending_send_allowed(&ui, notes))
+}
 
 @(test)
 pending_delete_clicks :: proc(t: ^testing.T) {

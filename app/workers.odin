@@ -719,6 +719,7 @@ Pending_Send :: struct {
 	atts:               [dynamic]Pending_Att, // upload payloads, owned until drained
 	failed:             bool,
 	thread_unavailable: bool,
+	group_read_only:    bool,
 	queued:             bool, // waiting for the auto-retry timer (offline.odin)
 	acknowledged:       bool, // sent; preview retained until the timeline contains its replacement
 	dismissed:          bool, // hidden during an active send; freed when its worker completes
@@ -768,6 +769,7 @@ Send_Done :: struct {
 	ticket:             int,
 	status:             marmot.Status, // classifies a failure as queued vs failed
 	thread_unavailable: bool,
+	group_read_only:    bool,
 	err:                string, // "" = ok
 	ids:                [dynamic]string, // hide a dismissed send even if publishing succeeds
 	refresh_requested:  bool,
@@ -972,6 +974,17 @@ send_thread_available :: proc(job: ^Send_Job) -> (marmot.Status, bool) {
 	return status, available != 0
 }
 
+@(private = "file")
+send_group_read_only :: proc(job: ^Send_Job) -> bool {
+	state: ^marmot.Group_Mls_State_Head
+	if marmot.group_mls_state(job.client, job.account, job.group, &state) != .OK {return false}
+	defer marmot.app_group_mls_state_free(state)
+	return(
+		state.lifecycle_state == .REINITIALIZED ||
+		string(state.group_id_hex) != string(job.group) \
+	)
+}
+
 send_worker :: proc(t: ^thread.Thread) {
 	timing_start := time.tick_now()
 	defer local_timing_end(.message_send, timing_start)
@@ -979,12 +992,13 @@ send_worker :: proc(t: ^thread.Thread) {
 	defer frame_wake()
 	job := (^Send_Job)(t.data)
 	status := marmot.Status.OK
+	group_read_only := send_group_read_only(job)
 	available := true
-	if job.thread != nil && len(job.atts) > 0 {
+	if !group_read_only && job.thread != nil && len(job.atts) > 0 {
 		// Offline attempts may belong to a different chat than the open timeline.
 		status, available = send_thread_available(job)
 	}
-	execute := status == .OK && available
+	execute := !group_read_only && status == .OK && available
 	thread_unavailable := status == .OK && !available
 	ids: [dynamic]string
 	if execute {status = send_job_execute(job, &ids)}
@@ -999,7 +1013,9 @@ send_worker :: proc(t: ^thread.Thread) {
 			thread_unavailable = check == .OK && !still_available
 		}
 	}
-	if thread_unavailable {
+	if group_read_only {
+		err = strings.clone(N_("Chat is read-only"))
+	} else if thread_unavailable {
 		delete(err)
 		err = strings.clone(N_("Original message unavailable"))
 	}
@@ -1011,6 +1027,7 @@ send_worker :: proc(t: ^thread.Thread) {
 			ticket = job.ticket,
 			status = status,
 			thread_unavailable = thread_unavailable,
+			group_read_only = group_read_only,
 			err = err,
 			ids = ids,
 		},
@@ -1313,6 +1330,7 @@ drain_sends :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			fmt.eprintfln("send: ticket=%d settled err=%s", d.ticket, d.err)
 			offline_changed = true
 			p.thread_unavailable = d.thread_unavailable
+			p.group_read_only ||= d.group_read_only
 			if p.purged || account_revoked(ui, p.account_ref) {
 				if !p.purged && !p.dismissed && d.err != "" && (p.queued || p.attempts > 0) {
 					p.failed = true
@@ -1345,7 +1363,9 @@ drain_sends :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				// Transport-shaped failures queue for auto-retry until
 				// the attempt cap; definitive errors fail outright.
 				p.attempts += 1
-				if !p.thread_unavailable &&
+				p.group_read_only = pending_send_read_only(ui, p)
+				if !p.group_read_only &&
+				   !p.thread_unavailable &&
 				   send_retryable(d.status) &&
 				   p.attempts < MAX_SEND_ATTEMPTS {
 					p.queued = true
@@ -1356,7 +1376,8 @@ drain_sends :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 					}
 				}
 				if current && p.failed {
-					detail := p.thread_unavailable ? tr("Original message unavailable") : d.err
+					detail :=
+						p.group_read_only ? tr("Chat is read-only") : p.thread_unavailable ? tr("Original message unavailable") : d.err
 					send_failure_notice(ui, fmt.aprintf(tr("Send failed: %s"), detail))
 				}
 			}

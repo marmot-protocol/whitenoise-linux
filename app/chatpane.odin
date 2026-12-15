@@ -1733,7 +1733,9 @@ empty_timeline :: proc(ui: ^Ui_State) {
 			)
 		}
 		nendo.text(title, {font = FONT_TITLE, size = 18, color = TEXT})
-		nendo.text(hint, {font = FONT_BODY, size = 13, color = TEXT_DIM})
+		if searched || !composer_reinitialized(ui) {
+			nendo.text(hint, {font = FONT_BODY, size = 13, color = TEXT_DIM})
+		}
 		if searched {
 			micro_button("TimelineClearSearch", tr("Clear search"))
 		}
@@ -2428,14 +2430,14 @@ multiline_field :: proc(
 
 @(private)
 chat_composer :: proc(ui: ^Ui_State) {
-	if ui.selected >= 0 && ui.chats[ui.selected].archived {
-		if nendo.box(nendo.id("ArchivedCompose"))(
+	reinitialized := composer_reinitialized(ui)
+	if reinitialized || (ui.selected >= 0 && ui.chats[ui.selected].archived) {
+		text := REINITIALIZED_SEND_TEXT
+		if !reinitialized {text = N_("This chat is archived. Restore it from Archive to send messages.")}
+		if nendo.box(nendo.id(reinitialized ? "ReinitializedCompose" : "ArchivedCompose"))(
 		{width = nendo.grow(), padding = nendo.pad(16), color = RAIL_BG},
 		) {
-			nendo.text(
-				tr("This chat is archived. Restore it from Archive to send messages."),
-				{font = FONT_BODY, size = 13, color = TEXT_DIM},
-			)
+			nendo.text(tr(text), {font = FONT_BODY, size = 13, color = TEXT_DIM})
 		}
 		return
 	}

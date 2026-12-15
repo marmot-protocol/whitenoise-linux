@@ -16,9 +16,13 @@ notes_have_group :: proc(ui: ^Ui_State, group: string) -> bool {
 
 @(private)
 notes_unverified :: proc(ui: ^Ui_State, group: string) -> bool {
-	return ui.notes_incomplete && group != "" &&
-		(notes_have_group(ui, group) || ui.prefs.notes_group == group ||
-		 ui.prefs.notes_known[draft_key(ui.account_ref, group)])
+	return(
+		ui.notes_incomplete &&
+		group != "" &&
+		(notes_have_group(ui, group) ||
+				ui.prefs.notes_group == group ||
+				ui.prefs.notes_known[draft_key(ui.account_ref, group)]) \
+	)
 }
 
 @(private)
@@ -28,13 +32,16 @@ notes_destination :: proc(ui: ^Ui_State, group: string) -> string {
 
 @(private)
 notes_sources :: proc(ui: ^Ui_State) -> []string {
-	if ui.selected < 0 || ui.selected >= len(ui.chats) ||
+	if ui.selected < 0 ||
+	   ui.selected >= len(ui.chats) ||
 	   ui.chats[ui.selected].group_id != ui.notes_primary {return nil}
 	return ui.notes_groups[:]
 }
 
 @(private)
 notes_clear :: proc(ui: ^Ui_State) {
+	delete(ui.notes_reinitialized)
+	ui.notes_reinitialized = {}
 	for id in ui.notes_groups {delete(id)}
 	delete(ui.notes_groups)
 	if ui.notes_archive.group_id != "" {chat_free(ui.notes_archive)}
@@ -46,7 +53,7 @@ notes_clear :: proc(ui: ^Ui_State) {
 @(private)
 Notes_Probe :: struct {
 	updated, activity: u64,
-	solo: bool,
+	solo:              bool,
 }
 
 @(private)
@@ -60,26 +67,31 @@ notes_probes_free :: proc(probes: ^map[string]Notes_Probe) {
 @(private = "file")
 notes_previous_title :: proc(job: ^Chat_List_Work, group: cstring) -> (found, read: bool) {
 	query := marmot.Timeline_Message_Query {
-		group_id_hex = group,
-		search = NOTES_TITLE,
-		has_limit = true,
-		limit = TL_PAGE,
+		group_id_hex      = group,
+		search            = NOTES_TITLE,
+		has_limit         = true,
+		limit             = TL_PAGE,
 		search_wall_clock = true,
 	}
 	for {
 		page: ^marmot.Timeline_Page
-		if marmot.timeline_messages(job.client, job.account, &query, &page) != .OK {return false, false}
+		if marmot.timeline_messages(job.client, job.account, &query, &page) !=
+		   .OK {return false, false}
 		defer marmot.timeline_page_free(page)
 		for &record in page.messages[:page.messages_len] {
 			event := record.group_system
-			if event != nil && event.provenance == .Authenticated_Group_State &&
+			if event != nil &&
+			   event.provenance == .Authenticated_Group_State &&
 			   string(event.system_type) == "group_renamed" &&
 			   string(event.old_name) == NOTES_TITLE {return true, true}
 		}
 		if !page.has_more_before || page.messages_len == 0 {return false, true}
 		first := &page.messages[0]
 		query.has_before, query.before = true, first.timeline_at
-		query.before_message_id = strings.clone_to_cstring(string(first.message_id_hex), context.temp_allocator)
+		query.before_message_id = strings.clone_to_cstring(
+			string(first.message_id_hex),
+			context.temp_allocator,
+		)
 	}
 }
 
@@ -89,20 +101,28 @@ notes_previous_title :: proc(job: ^Chat_List_Work, group: cstring) -> (found, re
 notes_find :: proc(
 	job: ^Chat_List_Work,
 	rows: ^marmot.Presented_Chat_List,
-) -> (found: [dynamic]^marmot.Chat_List_Row, complete: bool) {
+) -> (
+	found: [dynamic]^marmot.Chat_List_Row,
+	complete: bool,
+) {
 	if rows == nil {return nil, false}
 	complete = true
 	account := string(job.account)
 	for &presented in rows.rows[:rows.rows_len] {
 		row := &presented.row
 		id := string(row.group_id_hex)
-		if row.pending_confirmation || row.leave_request_pending || row.disbanding ||
-		   row.self_membership != .MEMBER || row.lifecycle_state == .DISBANDED ||
+		if row.pending_confirmation ||
+		   row.leave_request_pending ||
+		   row.disbanding ||
+		   row.self_membership != .MEMBER ||
+		   row.lifecycle_state == .DISBANDED ||
 		   row.conversation_kind == .DIRECT {continue}
 		identified := string(row.group_name) == NOTES_TITLE || job.notes_known[id]
 		if !identified {
 			if row.group_name == nil || string(row.group_name) == "" {continue}
-			if probe, known := job.notes_probes[id]; known && probe.updated == row.updated_at &&
+			if probe, known := job.notes_probes[id];
+			   known &&
+			   probe.updated == row.updated_at &&
 			   (!probe.solo || probe.activity == row.activity_sort_at) {continue}
 		}
 		if id not_in job.members {
@@ -146,14 +166,25 @@ notes_find :: proc(
 @(private)
 notes_adopt :: proc(ui: ^Ui_State, job: ^Chat_List_Work) -> bool {
 	rows := job.notes_rows[:]
+	defer {
+		clear(&ui.notes_reinitialized)
+		for row, i in rows {
+			if row.lifecycle_state == .REINITIALIZED {
+				append(&ui.notes_reinitialized, ui.notes_groups[i])
+			}
+		}
+	}
 	same := len(rows) == len(ui.notes_groups)
 	if same {
 		for row, i in rows {same &&= string(row.group_id_hex) == ui.notes_groups[i]}
 	}
 	if same && len(job.notes_shared) == 0 {return false}
 	destination := len(rows) == 0 ? NOTES_DRAFT_HOLD : string(rows[0].group_id_hex)
-	open := ui.selected >= 0 && ui.selected < len(ui.chats) &&
-		ui.chats[ui.selected].group_id == destination && ui.editing == ""
+	open :=
+		ui.selected >= 0 &&
+		ui.selected < len(ui.chats) &&
+		ui.chats[ui.selected].group_id == destination &&
+		ui.editing == ""
 	if open {
 		stash_draft(ui)
 		stash_staged(ui)
@@ -168,7 +199,8 @@ notes_adopt :: proc(ui: ^Ui_State, job: ^Chat_List_Work) -> bool {
 		key, known := delete_key(&ui.prefs.notes_known, draft_key(ui.account_ref, id))
 		delete(key)
 		ui.settings_dirty ||= known
-		if ui.prefs.notes_group == id {delete(ui.prefs.notes_group); ui.prefs.notes_group = ""; ui.settings_dirty = true}
+		if ui.prefs.notes_group ==
+		   id {delete(ui.prefs.notes_group); ui.prefs.notes_group = ""; ui.settings_dirty = true}
 	}
 	if same {return false}
 	for id in ui.notes_groups {notes_keep_draft(ui, id, destination)}

@@ -1,6 +1,7 @@
 package main
 
 import marmot "../marmot"
+import "core:slice"
 import "core:strings"
 
 @(private)
@@ -12,6 +13,44 @@ chat_is_dm :: proc(chat: Chat_Row_Ui) -> bool {
 chat_holds_media :: proc(chat: Chat_Row_Ui) -> bool {
 	return chat.pending || chat.departed
 }
+
+@(private)
+notes_group_reinitialized :: proc(ui: ^Ui_State, group: string) -> bool {
+	return slice.contains(ui.notes_reinitialized[:], group)
+}
+
+@(private)
+chat_group_reinitialized :: proc(ui: ^Ui_State, group: string) -> bool {
+	if group == "" {return false}
+	for &chat in ui.chats {
+		if chat.group_id == group {return chat.reinitialized}
+	}
+	if notes_group_reinitialized(ui, group) {return true}
+	for &chat in ui.archived {
+		if chat.group_id == group {return chat.reinitialized}
+	}
+	return false
+}
+
+@(private)
+message_group_reinitialized :: proc(ui: ^Ui_State, source := "") -> bool {
+	if ui == nil || ui.selected < 0 || ui.selected >= len(ui.chats) {return false}
+	chat := &ui.chats[ui.selected]
+	if source == "" || source == chat.group_id {return chat.reinitialized}
+	return chat.group_id == ui.notes_primary && notes_group_reinitialized(ui, source)
+}
+
+@(private)
+composer_reinitialized :: proc(ui: ^Ui_State) -> bool {
+	if ui.editing != "" {return message_group_reinitialized(ui, ui.editing_group)}
+	group := composer_message_group(ui)
+	return group != "" && message_group_reinitialized(ui, group)
+}
+
+@(private)
+REINITIALIZED_SEND_TEXT := N_(
+	"You can read this chat's history, but you can't send messages here anymore.",
+)
 
 @(private)
 selected_chat_is_dm :: proc(ui: ^Ui_State) -> bool {

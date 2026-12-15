@@ -75,6 +75,105 @@ compose_up_edits_latest_own :: proc(t: ^testing.T) {
 	press_up(&ui, &client)
 	testing.expect_value(t, ui.editing, "e")
 	testing.expect_value(t, string(ui.compose[:]), "in thread")
+
+	clear_edit_target(&ui)
+	clear(&ui.compose)
+	clear(&ui.thread_stack)
+	ui.notes_primary = "g"
+	append(&ui.notes_groups, "g", "older-notes")
+	append(&ui.notes_reinitialized, "older-notes")
+	defer {delete(ui.notes_groups); delete(ui.notes_reinitialized)}
+	append(
+		&ui.messages,
+		Msg_Ui{id = "closed", group = "older-notes", body = "Read only", mine = true},
+	)
+	press_up(&ui, &client)
+	testing.expect_value(t, ui.editing, "b")
+	testing.expect_value(t, string(ui.compose[:]), "latest")
+}
+
+@(test)
+reinitialized_notes_cancels_only_affected_controls :: proc(t: ^testing.T) {
+	sync.lock(&nendo_test_mutex)
+	defer sync.unlock(&nendo_test_mutex)
+	ui := Ui_State {
+		notes_primary = "notes",
+		picker_open   = true,
+		picker_mode   = .Group_Image,
+	}
+	append(&ui.chats, Chat_Row_Ui{group_id = "notes"})
+	append(&ui.notes_groups, "notes", "older-notes")
+	ed_set(&ui, &ui.compose, "draft")
+	defer {
+		clear_reply(&ui)
+		delete(
+			ui.chats,
+		); delete(ui.notes_groups); delete(ui.notes_reinitialized); delete(ui.compose)
+	}
+	ui.replying = strings.clone("old")
+	ui.replying_group = strings.clone("older-notes")
+	append(&ui.notes_reinitialized, "older-notes")
+	close_reinitialized_composer(&ui)
+	testing.expect_value(t, ui.replying, "")
+	testing.expect_value(t, composer_message_group(&ui), "notes")
+	testing.expect_value(t, string(ui.compose[:]), "draft")
+	testing.expect(t, ui.picker_open && ui.picker_mode == .Group_Image)
+
+	ui.picker_mode = .Message
+	ui.picker_target, ui.picker_target_group = "current", "notes"
+	close_reinitialized_composer(&ui)
+	testing.expect(t, ui.picker_open)
+	ui.picker_target, ui.picker_target_group = "old", "older-notes"
+	close_reinitialized_composer(&ui)
+	testing.expect(t, !ui.picker_open)
+}
+
+@(test)
+reinitialized_reply_discards_stale_send_actions :: proc(t: ^testing.T) {
+	sync.lock(&nendo_test_mutex)
+	defer sync.unlock(&nendo_test_mutex)
+	previous := nendo.current_context()
+	previous_confirm := confirm_shown
+	memory: []u8
+	init_layout(&memory, 32768, {800, 600})
+	defer {
+		nendo.set_context(previous)
+		delete(memory)
+		confirm_shown = previous_confirm
+		forced_release = false
+	}
+	ui := Ui_State {
+		notes_primary = "notes",
+	}
+	append(&ui.chats, Chat_Row_Ui{group_id = "notes"})
+	append(&ui.notes_groups, "notes", "old")
+	ui.replying, ui.replying_group = strings.clone("message"), strings.clone("old")
+	ed_set(&ui, &ui.compose, "draft")
+	defer {
+		clear_reply(&ui)
+		delete(
+			ui.chats,
+		); delete(ui.notes_groups); delete(ui.notes_reinitialized); delete(ui.compose)
+		delete(ui.confirm.arg); delete(ui.confirm.name); delete(ui.confirm.account)
+		confirm_close(&ui)
+	}
+	nendo.begin()
+	if nendo.box(nendo.id("ComposeTools"))({width = nendo.fixed(40), height = nendo.fixed(40)}) {
+		if nendo.box(nendo.id("SendBtn"))({width = nendo.fixed(32), height = nendo.fixed(32)}) {}
+	}
+	nendo.end(0)
+	nendo.set_pointer({8, 8}, .Down)
+	composer_capture_press(&ui)
+	forced_release = true
+	testing.expect(t, composer_clicked("SendBtn"))
+	confirm_ask(&ui, .Say_GM, "notes")
+	append(&ui.notes_reinitialized, "old")
+	close_reinitialized_composer(&ui)
+	testing.expect_value(t, ui.confirm.kind, Confirm_Kind.None)
+	testing.expect(t, !composer_clicked("SendBtn"))
+	composer_capture_press(&ui)
+	testing.expect(t, !composer_clicked("SendBtn"))
+	testing.expect_value(t, string(ui.compose[:]), "draft")
 }
 
 // Reply and Edit from the context menu hand the keyboard to the composer.

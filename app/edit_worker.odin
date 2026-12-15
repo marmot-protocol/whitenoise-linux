@@ -12,10 +12,18 @@ queue_edit :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	group := message_group(ui, ui.editing_group)
 	if group == "" {return}
 	for msg in ui.messages {
-		if msg.id == ui.editing && message_group(ui, msg.group) == group &&
+		if msg.id == ui.editing &&
+		   message_group(ui, msg.group) == group &&
 		   !message_can_edit(msg) {return}
 	}
-	ui.edit_ticket = spawn_op(ui, client, .Edit, ui.editing, string(ui.compose[:]), source_group = group)
+	ui.edit_ticket = spawn_op(
+		ui,
+		client,
+		.Edit,
+		ui.editing,
+		string(ui.compose[:]),
+		source_group = group,
+	)
 }
 
 @(private)
@@ -54,10 +62,14 @@ edit_restore :: proc(ui: ^Ui_State) {
 	if ui.selected < 0 {return}
 	for i := len(failed_edits) - 1; i >= 0; i -= 1 {
 		done := failed_edits[i]
-		if done.account == ui.account_ref && timeline_group_matches(ui, done.group) {
+		if done.account == ui.account_ref &&
+		   timeline_group_matches(ui, done.group) &&
+		   !message_group_reinitialized(ui, done.group) {
 			for msg in ui.messages {
-				if msg.id == done.target && message_group(ui, msg.group) == done.group &&
-				   message_can_edit(msg) && thread_contains(ui, msg.thread_of, done.group) {
+				if msg.id == done.target &&
+				   message_group(ui, msg.group) == done.group &&
+				   message_can_edit(msg) &&
+				   thread_contains(ui, msg.thread_of, done.group) {
 					timestamp_picker_close(ui)
 					set_edit_target(ui, msg)
 					ed_set(ui, &ui.compose, done.content)

@@ -471,12 +471,14 @@ group_file_preview_clicks :: proc(t: ^testing.T) {
 	) {return}
 	defer marmot.deployment_free(deployment)
 	client: ^marmot.Client
+	store := vault_secret_store()
 	if !testing.expect_value(
 		t,
-		marmot.client_new(
+		marmot.client_new_with_secret_store(
 			strings.clone_to_cstring(dir, context.temp_allocator),
 			nil,
 			0,
+			&store,
 			deployment,
 			&client,
 		),

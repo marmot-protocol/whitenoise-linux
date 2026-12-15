@@ -281,7 +281,9 @@ context_menu :: proc(ui: ^Ui_State, msg: Msg_Ui) {
 			nendo.text(msg.at_full, {font = FONT_BODY, size = 11, color = TEXT_DIM})
 		}
 		if !msg.deleted {
-			if ui.selected < 0 || !ui.chats[ui.selected].archived {
+			reinitialized := message_group_reinitialized(ui, msg.group)
+			read_only := reinitialized || (ui.selected >= 0 && ui.chats[ui.selected].archived)
+			if !read_only {
 				if nendo.box(nendo.id("CtxStrip"))(
 				{
 					width = nendo.grow(),
@@ -342,7 +344,6 @@ context_menu :: proc(ui: ^Ui_State, msg: Msg_Ui) {
 				}
 
 			}
-			read_only := ui.selected >= 0 && ui.chats[ui.selected].archived
 			if !read_only &&
 			   !single_pane() {ctx_item("CtxReact", ICON_SMILE, tr("Add reaction"), menu = ui)}
 			if has_reaction_senders(msg.reactions[:]) {
@@ -352,7 +353,12 @@ context_menu :: proc(ui: ^Ui_State, msg: Msg_Ui) {
 				ctx_item("CtxReply", ICON_REPLY, tr("Reply"), menu = ui)
 			}
 			if msg.id != thread_cur(ui) || msg.group != thread_source(ui) {
-				ctx_item("CtxThread", ICON_COMMENTS, tr("Reply in thread"), menu = ui)
+				ctx_item(
+					"CtxThread",
+					ICON_COMMENTS,
+					tr(reinitialized ? N_("View thread") : N_("Reply in thread")),
+					menu = ui,
+				)
 			}
 			if !read_only && message_can_edit(msg) {
 				ctx_item("CtxEdit", ICON_PENCIL, tr("Edit message"), menu = ui)

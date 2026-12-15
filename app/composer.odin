@@ -555,10 +555,17 @@ handle_composer_menu :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
 composer_press: u32
 
 @(private)
+composer_cancel_press :: proc(ui: ^Ui_State) {
+	composer_press = 0
+	ui.composer_cancelled_frame = anim_frame
+}
+
+@(private)
 composer_capture_press :: proc(ui: ^Ui_State) {
 	// The hit list belongs to the last displayed layout, before tools move.
 	composer_press = 0
 	if ui.ctx_open {return}
+	if cancelled, ok := ui.composer_cancelled_frame.?; ok && cancelled == anim_frame {return}
 	for name in COMPOSE_JUMP_IDS {
 		id := nendo.id(name)
 		if nendo.pointer_over(id) {

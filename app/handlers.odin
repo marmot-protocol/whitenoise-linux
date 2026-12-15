@@ -836,6 +836,7 @@ handle_chat :: proc(
 	// A DM with someone you blocked has no composer to type into.
 	blocked_dm := blocked_peer(ui)
 	read_only := ui.chats[ui.selected].archived || hold_media
+	compose_read_only := read_only || composer_reinitialized(ui)
 	info_blocks_text :=
 		ui.show_members &&
 		(selected_chat_is_dm(ui) ||
@@ -845,7 +846,7 @@ handle_chat :: proc(
 	typed_len := -1
 	if ui.focus != .Filter &&
 	   ui.focus != .Timestamp &&
-	   (!read_only || ui.focus == .Search || ui.show_members) &&
+	   (!compose_read_only || ui.focus == .Search || ui.show_members) &&
 	   !info_blocks_text &&
 	   !web_modal.open &&
 	   (ui.stt.file == nil || ui.stt.message != "") &&
@@ -886,11 +887,11 @@ handle_chat :: proc(
 		return
 	}
 	if !ui.poll_open &&
-	   !read_only &&
+	   !compose_read_only &&
 	   blocked_dm == "" &&
 	   nendo.element(nendo.id("ComposeClip")).found &&
 	   handle_slash_menu(ui, typed_len) {return}
-	if !read_only && blocked_dm == "" && handle_composer_action(ui) {return}
+	if !compose_read_only && blocked_dm == "" && handle_composer_action(ui) {return}
 	for _, i in ui.staged {
 		if mouse_released() && nendo.pointer_over(nendo.id("StagedX", u32(i))) {
 			remove_staged(ui, i)
@@ -1017,7 +1018,7 @@ handle_chat :: proc(
 
 	if hold_media {return}
 	if ui.poll_open &&
-	   !read_only &&
+	   !compose_read_only &&
 	   blocked_dm == "" &&
 	   !web_modal.open &&
 	   nendo.element(nendo.id("PollFields")).found &&
@@ -1092,7 +1093,8 @@ handle_chat :: proc(
 			}
 			// Wave button on a member_added row: greet the new member
 			// with a wave emoji plus the composer's mention format.
-			if !read_only &&
+			msg_read_only := read_only || message_group_reinitialized(ui, msg.group)
+			if !compose_read_only &&
 			   len(msg.sys_added_hex) > 0 &&
 			   nendo.pointer_over(nendo.id("SysWave", u32(i))) {
 				if npub := hex_npub(msg.sys_added_hex); len(npub) > 0 && !thread_send_paused(ui) {
@@ -1100,21 +1102,21 @@ handle_chat :: proc(
 				}
 				return
 			}
-			if !read_only && nendo.pointer_over(nendo.id("MsgReply", u32(i))) {
+			if !msg_read_only && nendo.pointer_over(nendo.id("MsgReply", u32(i))) {
 				start_reply(ui, msg)
 				return
 			}
-			if !read_only &&
+			if !msg_read_only &&
 			   message_can_edit(msg) &&
 			   nendo.pointer_over(nendo.id("MsgEdit", u32(i))) {
 				start_edit(ui, msg)
 				return
 			}
-			if !read_only && msg.mine && nendo.pointer_over(nendo.id("MsgDel", u32(i))) {
+			if !msg_read_only && msg.mine && nendo.pointer_over(nendo.id("MsgDel", u32(i))) {
 				confirm_ask(ui, .Delete_All, msg.id, msg_preview(msg), source_group = msg.group)
 				return
 			}
-			if !read_only && len(msg.reactions) > 0 {
+			if !msg_read_only && len(msg.reactions) > 0 {
 				seed := message_seed(msg.id, msg.group)
 				for chip in msg.reactions {
 					if nendo.pointer_over(reaction_chip_id(seed, chip.emoji)) {
@@ -1131,7 +1133,8 @@ handle_chat :: proc(
 				}
 			}
 			for _, j in msg.poll_opts {
-				if !read_only && nendo.pointer_over(nendo.id("PollOptRow", u32(i) * 64 + u32(j))) {
+				if !msg_read_only &&
+				   nendo.pointer_over(nendo.id("PollOptRow", u32(i) * 64 + u32(j))) {
 					poll_vote(ui, client, &ui.messages[i], j)
 					return
 				}
@@ -1153,6 +1156,11 @@ handle_chat :: proc(
 		}
 	}
 
+	if compose_read_only {
+		test_send_now = false
+		if rl.IsKeyPressed(.ESCAPE) {clear_reply(ui)}
+		return
+	}
 	if ui.poll_open || ui.timestamp.open {return}
 
 	// The @-mention and :shortcode: popovers consume Escape/Enter/arrows
@@ -1181,7 +1189,9 @@ handle_chat :: proc(
 	   len(ui.editing) == 0 &&
 	   rl.IsKeyPressed(.UP) {
 		#reverse for msg in ui.messages {
-			if thread_contains(ui, msg.thread_of, msg.group) && message_can_edit(msg) {
+			if thread_contains(ui, msg.thread_of, msg.group) &&
+			   message_can_edit(msg) &&
+			   !message_group_reinitialized(ui, msg.group) {
 				start_edit(ui, msg)
 				return
 			}
@@ -1204,12 +1214,12 @@ handle_chat :: proc(
 
 	send := blocked_dm == "" && (submit_key || composer_clicked("SendBtn") || test_send_now)
 	test_send_now = false
-	if send {send_composer(ui, client, read_only)}
+	if send {send_composer(ui, client)}
 }
 
 @(private)
-send_composer :: proc(ui: ^Ui_State, client: ^marmot.Client, read_only: bool) {
-	if new_send_paused(ui) {return}
+send_composer :: proc(ui: ^Ui_State, client: ^marmot.Client) {
+	if composer_reinitialized(ui) || new_send_paused(ui) {return}
 	// Staged attachments send on their own only outside an edit (an
 	// edit needs text and never sends them). A composer of only
 	// whitespace counts as empty: it stays put rather than sending a
@@ -1222,9 +1232,7 @@ send_composer :: proc(ui: ^Ui_State, client: ^marmot.Client, read_only: bool) {
 		cancel_edit(ui)
 		return
 	}
-	if !read_only &&
-	   stage_files_ready(ui) &&
-	   (has_text || (len(ui.staged) > 0 && len(ui.editing) == 0)) {
+	if stage_files_ready(ui) && (has_text || (len(ui.staged) > 0 && len(ui.editing) == 0)) {
 		if ui.editing == "" && thread_send_paused(ui) {return}
 		if ui.editing == "" && len(ui.staged) == 0 {
 			if emoji := reaction_emoji(body); emoji != "" {
@@ -1954,7 +1962,9 @@ activate_ctx_item :: proc(
 	msg: Msg_Ui,
 	item: nendo.Id,
 ) -> bool {
-	read_only := ui.selected >= 0 && ui.chats[ui.selected].archived
+	read_only :=
+		message_group_reinitialized(ui, msg.group) ||
+		(ui.selected >= 0 && ui.chats[ui.selected].archived)
 
 	for emoji, i in ui.prefs.quick_reactions {
 		if !read_only && item == nendo.id("CtxQuick", u32(i)) {
@@ -2088,6 +2098,41 @@ cancel_edit :: proc(ui: ^Ui_State) {
 	timestamp_picker_close(ui)
 	clear_edit_target(ui)
 	ed_set(ui, &ui.compose, ui.drafts[draft_key(ui.account_ref, ui.chats[ui.selected].group_id)])
+}
+
+@(private)
+close_reinitialized_composer :: proc(ui: ^Ui_State) {
+	read_only := composer_reinitialized(ui)
+	if ui.picker_open && ui.picker_mode == .Message {
+		picker_read_only := read_only
+		if ui.picker_target != "" {
+			picker_read_only = message_group_reinitialized(ui, ui.picker_target_group)
+		}
+		if picker_read_only {close_picker(ui)}
+	}
+	reply_closed := ui.replying != "" && message_group_reinitialized(ui, ui.replying_group)
+	if reply_closed {
+		clear_reply(ui)
+		quick_react_new_route(ui)
+	}
+	if read_only || reply_closed {
+		composer_cancel_press(ui)
+		if ui.confirm.kind == .Say_GM {confirm_close(ui)}
+	}
+	if !read_only {return}
+	poll_close(ui)
+	timestamp_picker_close(ui)
+	if ui.editing != "" {cancel_edit(ui)}
+	if ui.location_open {geo_picker_close(ui)}
+	if voice_active() {voice_cancel()}
+	if ui.stt.file != nil && ui.stt.message == "" {stt_stop(ui)}
+	ui.compose_more, ui.fx_open = false, false
+	ui.mention_active, ui.shortcode_active = false, false
+	ui.slash = {}
+	if ui.focus == .Compose {
+		touch_field = {}
+		compose_keyboard = false
+	}
 }
 
 // Stash the composer as the selected chat's draft (whitespace-only
@@ -3087,7 +3132,7 @@ message_op :: proc(
 	source_group: string,
 ) {
 	group := message_group(ui, source_group)
-	if group == "" {return}
+	if group == "" || message_group_reinitialized(ui, group) {return}
 	if op == .React {
 		react_burst(message_id, emoji, source_group)
 		react_fly(ui, message_id, emoji, source_group)
