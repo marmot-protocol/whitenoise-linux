@@ -25,7 +25,7 @@ offline_relay_test_client :: proc(t: ^testing.T, home: string) -> ^marmot.Client
 		strings.clone_to_cstring(home, context.temp_allocator),
 		raw_data(relays[:]),
 		uint(len(relays)),
-		&marmot.Client_Options{store = &store, relay_policy = 1},
+		&marmot.Client_Options{store = &store, relay_policy = .ALLOW_LOOPBACK},
 		deployment,
 		&client,
 	)
@@ -79,6 +79,8 @@ relay_input_dispatch :: proc(t: ^testing.T) {
 	client_dir, client_err := os.make_directory_temp("", "wn-relay-policy", context.temp_allocator)
 	if !testing.expect(t, client_err == nil) {return}
 	defer os.remove_all(client_dir)
+	sync.lock(&test_home_lock)
+	defer sync.unlock(&test_home_lock)
 	previous_home := data_home
 	data_home = client_dir
 	defer {vault_lock(); data_home = previous_home}
@@ -200,8 +202,6 @@ relay_input_dispatch :: proc(t: ^testing.T) {
 			testing.expect(t, visible, "empty relay feedback is rendered on the next frame")
 		}
 	}
-	sync.lock(&test_home_lock)
-	defer sync.unlock(&test_home_lock)
 	home, err := os.make_directory_temp("", "wn-fetch-relay", context.temp_allocator)
 	if !testing.expect(t, err == nil) {return}
 	defer os.remove_all(home)
