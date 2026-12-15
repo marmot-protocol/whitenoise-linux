@@ -169,7 +169,7 @@ notes_open_adopts_existing_native_groups :: proc(t: ^testing.T) {
 	store := vault_secret_store()
 	options := marmot.Client_Options {
 		store        = &store,
-		relay_policy = 1,
+		relay_policy = .ALLOW_LOOPBACK,
 	}
 	status := marmot.client_new_with_configuration(
 		strings.clone_to_cstring(dir, context.temp_allocator),

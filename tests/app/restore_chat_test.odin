@@ -60,7 +60,7 @@ restore_chat_dispatch :: proc(t: ^testing.T) {
 	relays := []cstring{"wss://127.0.0.1:9", "wss://127.0.0.1:9/", long_relay}
 	options := marmot.Client_Options {
 		store        = &store,
-		relay_policy = 1,
+		relay_policy = .ALLOW_LOOPBACK,
 	}
 	if !testing.expect_value(
 		t,
