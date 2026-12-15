@@ -8,11 +8,22 @@ import "core:testing"
 
 @(private)
 notes_test_apply :: proc(
-	t: ^testing.T, ui: ^Ui_State, source: []marmot.Presented_Chat_Row,
-	archived := false, shared := "", incomplete := false,
+	t: ^testing.T,
+	ui: ^Ui_State,
+	source: []marmot.Presented_Chat_Row,
+	archived := false,
+	shared := "",
+	incomplete := false,
 ) {
-	rows := marmot.Presented_Chat_List{rows = raw_data(source), rows_len = uint(len(source))}
-	job := Chat_List_Work{account = "mine", rows = &rows, include_archived = archived}
+	rows := marmot.Presented_Chat_List {
+		rows     = raw_data(source),
+		rows_len = uint(len(source)),
+	}
+	job := Chat_List_Work {
+		account          = "mine",
+		rows             = &rows,
+		include_archived = archived,
+	}
 	for &row in source {
 		id := string(row.row.group_id_hex)
 		members := make([]string, id == "shared" || id == shared ? 2 : 1)
@@ -40,7 +51,12 @@ notes_converges_on_arrival_and_preserves_draft :: proc(t: ^testing.T) {
 	if !test_isolated("notes_converges_on_arrival_and_preserves_draft") {return}
 	context.allocator = runtime.default_context().allocator
 	defer profile_session_clear()
-	ui := Ui_State{account_ref = "mine", selected = -1, row_menu = -1, page = .Chats}
+	ui := Ui_State {
+		account_ref = "mine",
+		selected    = -1,
+		row_menu    = -1,
+		page        = .Chats,
+	}
 	defer {
 		notes_clear(&ui)
 		notes_probes_free(&ui.notes_probes)
@@ -58,7 +74,9 @@ notes_converges_on_arrival_and_preserves_draft :: proc(t: ^testing.T) {
 		settings_discard_private(nil, ui.drafts, {})
 		delete(ui.compose); delete(ui.filter_hits)
 	}
-	title := marmot.Presentation_Text{tag = .Literal}
+	title := marmot.Presentation_Text {
+		tag = .Literal,
+	}
 	title.body.literal = NOTES_TITLE
 	first := marmot.Presented_Chat_Row {
 		row = {group_id_hex = "z-local", group_name = "Renamed", conversation_created_at = 1},
@@ -96,7 +114,9 @@ notes_converges_on_arrival_and_preserves_draft :: proc(t: ^testing.T) {
 	jump_clear(&ui)
 	third := remote
 	third.row.group_id_hex = "zz-synced"
-	ui.drafts[strings.clone(draft_key(ui.account_ref, "zz-synced"))] = strings.clone("A draft from another copy")
+	ui.drafts[strings.clone(draft_key(ui.account_ref, "zz-synced"))] = strings.clone(
+		"A draft from another copy",
+	)
 	notes_test_apply(t, &ui, []marmot.Presented_Chat_Row{third, first, remote, shared})
 	if !testing.expect(t, ui.selected >= 0) {return}
 	testing.expect_value(t, ui.chats[ui.selected].group_id, "a-linked")
@@ -116,7 +136,12 @@ notes_converges_on_arrival_and_preserves_draft :: proc(t: ^testing.T) {
 
 	if !testing.expect(t, select_by_id(&ui, nil, "shared")) {return}
 	remote.row.archived = false
-	notes_test_apply(t, &ui, []marmot.Presented_Chat_Row{first, remote, shared}, shared = "a-linked")
+	notes_test_apply(
+		t,
+		&ui,
+		[]marmot.Presented_Chat_Row{first, remote, shared},
+		shared = "a-linked",
+	)
 	if !testing.expect(t, !notes_have_group(&ui, "a-linked")) {return}
 	testing.expect_value(t, ui.drafts[draft_key(ui.account_ref, "a-linked")], "")
 	if !testing.expect(t, select_by_id(&ui, nil, "a-linked")) {return}
@@ -142,10 +167,17 @@ notes_open_adopts_existing_native_groups :: proc(t: ^testing.T) {
 	client: ^marmot.Client
 	relays := []cstring{"wss://127.0.0.1:9"}
 	store := vault_secret_store()
-	options := marmot.Client_Options{store = &store, relay_policy = 1}
+	options := marmot.Client_Options {
+		store        = &store,
+		relay_policy = 1,
+	}
 	status := marmot.client_new_with_configuration(
-		strings.clone_to_cstring(dir, context.temp_allocator), raw_data(relays), 1,
-		&options, deployment, &client,
+		strings.clone_to_cstring(dir, context.temp_allocator),
+		raw_data(relays),
+		1,
+		&options,
+		deployment,
+		&client,
 	)
 	if !testing.expect(t, status == .OK, marmot.last_error()) {return}
 	defer marmot.client_free(client)
@@ -167,7 +199,14 @@ notes_open_adopts_existing_native_groups :: proc(t: ^testing.T) {
 	defer marmot.group_creation_free(created)
 	other := string(created.group_id_hex)
 	result: ^marmot.Send_Summary
-	status = marmot.update_group_profile(client, account, created.group_id_hex, "Notebook", nil, &result)
+	status = marmot.update_group_profile(
+		client,
+		account,
+		created.group_id_hex,
+		"Notebook",
+		nil,
+		&result,
+	)
 	if result != nil {marmot.send_summary_free(result)}
 	if !testing.expect(t, status == .OK, marmot.last_error()) {return}
 	job := Account_Job {
