@@ -242,7 +242,11 @@ restore_chat_dispatch :: proc(t: ^testing.T) {
 	{
 		// Hold back the drain on a warm reopen, just as a slow SDK would.
 		// The production layout must paint the previous page without it.
-		chat := Ui_State{account_ref = account, prefs = ui.prefs, page = .Chats}
+		chat := Ui_State {
+			account_ref = account,
+			prefs       = ui.prefs,
+			page        = .Chats,
+		}
 		append(&chat.chats, Chat_Row_Ui{group_id = target, title = "Restored conversation"})
 		append(&chat.chats, Chat_Row_Ui{group_id = other, title = "Other conversation"})
 		g_ui, g_prefs = &chat, &chat.prefs
@@ -258,7 +262,11 @@ restore_chat_dispatch :: proc(t: ^testing.T) {
 		}
 		account_c := strings.clone_to_cstring(account, context.temp_allocator)
 		group_c := strings.clone_to_cstring(target, context.temp_allocator)
-		send :: proc(t: ^testing.T, client: ^marmot.Client, account, group, text: cstring) -> bool {
+		send :: proc(
+			t: ^testing.T,
+			client: ^marmot.Client,
+			account, group, text: cstring,
+		) -> bool {
 			summary: ^marmot.Send_Summary
 			status := marmot.send_text(client, account, group, text, &summary)
 			if summary != nil {marmot.send_summary_free(summary)}
@@ -684,7 +692,8 @@ restore_chat_dispatch :: proc(t: ^testing.T) {
 	defer undo_clear(&ui)
 	for kind in ([]Confirm_Kind{.Leave_Chat, .Leave_Group, .Remove_Member, .Delete_All}) {
 		if kind != .Leave_Chat {ui.chats[ui.selected].conversation_kind = .GROUP}
-		arg := kind == .Remove_Member ? "test-member" : kind == .Delete_All ? "missing-message" : target
+		arg :=
+			kind == .Remove_Member ? "test-member" : kind == .Delete_All ? "missing-message" : target
 		confirm_ask(&ui, kind, arg, "Undo fixture")
 		run_confirm(&ui, client)
 		undo_drain(&ui, client)
@@ -707,7 +716,10 @@ restore_chat_dispatch :: proc(t: ^testing.T) {
 		ui.selected = 1 - undo_origin
 		ui.undo_actions[0].until = rl.GetTime() - 0.1
 		undo_drain(&ui, client)
-		if !testing.expect(t, len(ui.undo_actions) == 1 && ui.undo_actions[0].running && len(send_threads) == 1) {return}
+		if !testing.expect(
+			t,
+			len(ui.undo_actions) == 1 && ui.undo_actions[0].running && len(send_threads) == 1,
+		) {return}
 		thread.join(send_threads[0])
 		thread.destroy(send_threads[0])
 		clear(&send_threads)
