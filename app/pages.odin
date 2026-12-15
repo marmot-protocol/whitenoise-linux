@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:thread"
 import "core:time"
 import "core:unicode"
@@ -1807,10 +1808,21 @@ convert_blocks :: proc(
 // the UI thread leaves it alone meanwhile.
 @(private = "file")
 Boot_Job :: struct {
-	home:   string,
-	client: ^marmot.Client,
-	status: marmot.Status,
-	error:  string, // marmot's last_error is per thread
+	home:          string,
+	client:        ^marmot.Client,
+	status:        marmot.Status,
+	error:         string, // marmot's last_error is per thread
+	invalid_relay: int,
+}
+
+// Each loaded library reads the environment once. The list belongs to the
+// reload heap, so every unlock reuses it and a dev reload frees it.
+@(private = "file")
+dev_boot: struct {
+	once:          sync.Once,
+	relays:        []cstring,
+	invalid_relay: int,
+	loopback:      bool,
 }
 
 @(private = "file")
@@ -1818,6 +1830,18 @@ boot_worker :: proc(t: ^thread.Thread) {
 	context.allocator = reload_allocator()
 	defer free_all(context.temp_allocator)
 	job := (^Boot_Job)(t.data)
+	sync.once_do(&dev_boot.once, proc() {
+		dev_boot.relays, dev_boot.invalid_relay = boot_relay_list(
+			os.get_env("WN_RELAYS", context.temp_allocator),
+		)
+		dev_boot.loopback = boot_relay_loopback_enabled(
+			os.get_env("WN_ALLOW_LOOPBACK_RELAYS", context.temp_allocator),
+		)
+	})
+	if dev_boot.invalid_relay != 0 {
+		job.invalid_relay = dev_boot.invalid_relay
+		return
+	}
 	relays := DEFAULT_RELAYS
 
 	// The account signing keys land in the vault (vault_gate.odin), not
@@ -1841,6 +1865,19 @@ boot_worker :: proc(t: ^thread.Thread) {
 	when DEVICE_PLATFORM != "" {
 		options.device_platform = DEVICE_PLATFORM
 	}
+	if dev_boot.loopback {options.relay_policy = .ALLOW_LOOPBACK}
+	if dev_boot.relays != nil {
+		relays = dev_boot.relays
+		job.status = marmot.deployment_set_discovery_indexer_relays(
+			deployment,
+			raw_data(relays),
+			len(relays),
+		)
+		if job.status != .OK {
+			job.error = marmot.last_error()
+			return
+		}
+	}
 	job.status = marmot.client_new_with_configuration(
 		strings.clone_to_cstring(job.home),
 		raw_data(relays),
@@ -1854,6 +1891,7 @@ boot_worker :: proc(t: ^thread.Thread) {
 		job.error = marmot.last_error()
 		return
 	}
+	if dev_boot.relays != nil {DEFAULT_RELAYS, ONBOARDING_RELAYS = relays, relays}
 
 	// Configure the destination before startup restores the saved consent.
 	local_timing_bind(job.client)
@@ -1891,6 +1929,14 @@ boot_marmot :: proc(home: string, ui: ^Ui_State) -> ^marmot.Client {
 	client := job.client
 	defer delete(job.error)
 	switch {
+	case job.invalid_relay != 0:
+		delete(ui.login_error)
+		ui.login_error = fmt.aprintf(
+			tr("Couldn't use WN_RELAYS entry %d. Check the relay URL and restart the app."),
+			job.invalid_relay,
+		)
+		fmt.eprintln(ui.login_error)
+		return nil
 	case client == nil:
 		set_status(ui, fmt.aprintf(tr("Runtime failed: %s"), job.error), .Error)
 		return nil

@@ -1161,7 +1161,7 @@ Ui_State :: struct {
 	login_error:                           string,
 }
 
-// Relays a new account starts with.
+// Relays a new account starts with. WN_RELAYS can replace both boot lists.
 DEFAULT_RELAYS := []cstring{"wss://relay.eu.whitenoise.chat", "wss://relay.us.whitenoise.chat"}
 
 // Imported and remote identities use these when discovery cannot find their lists.
