@@ -17,54 +17,47 @@ just dev           # rebuild and reload in-process, preserving the window
 just run           # run against ~/.local/share/whitenoise
 ```
 
-  itself does not have to finish in that time. If it takes longer for any
-  reason, the UI MUST show a visual indication within that same budget that
-  work is happening, and keep its ongoing status visible until completion.
-  Match the feedback to the UI element: the start of an animation can be
-  enough; a spinner MUST include details of what is happening and a progress
-  bar, not just spin without explanation. Show measured progress when known;
-  use an explicitly indeterminate bar otherwise. Never invent percentages.
-  More than two frames without visible feedback is S L O W. The user WILL
-  notice, WILL call it lag, and WILL think White Noise sucks. This is a
-  requirement, not optional polish.
-- **Data first.** Design the layout of `Ui_State` and how a frame reads it
-  before writing procs. Flat arrays and structs, not object graphs.
-- **No speculative generality.** No interface with one implementation, no
-  config for a constant, no helper that only forwards arguments. A layer earns
-  its place at the second call site, not the first.
-- **Deliberate corner cuts get a `ponytail:` comment** naming the ceiling and
-  the upgrade path (see `sdlrl.odin`'s per-glyph textures for the shape).
-- **MDK changes ship as patch files.** When a task needs a change in MDK,
-  write it as `patches/mdk-<topic>.patch` against the `mdk-commit` pin and
-  add it to `MDK_PATCHES` in `scripts/build.sh`. Never leave the change as
-  uncommitted edits in `vendor/mdk`.
-- Keep visibility tight: `@(private)` / `@(private = "file")` unless another
-  file genuinely needs the symbol.
-- Comments explain *what* a block does and *why*, with an example or an ASCII
-  diagram where a system needs one. Don't annotate code you didn't touch.
-- When committing work that closes ngit issues, add a `fixes nevent1…` trailer per issue (full bech32, one per line). Do not use GitHub `Fixes #N`.
+`scripts/lint-repo.py` and `.githooks/` mechanically enforce copy-voice prohibitions,
+i18n/PO rules, no theme-identity branching, C/helper/MDK-patch boundaries, worker
+`reload_allocator()` usage, and test-fixture lock rules.
 
-## Commits
+For `WN_RELAYS` and `WN_ALLOW_LOOPBACK_RELAYS`, see
+[testing against a local relay and signer](docs/development.md#test-against-your-own-relay-and-signer).
 
-Install the hooks once per clone: `scripts/install-hooks.sh`. The pre-commit
-hook formats staged Odin files when `odinfmt` is installed and C sources and
-headers when `clang-format` is installed, normalizes and validates staged
-gettext catalogs, and keeps
-`.github/workflows/pr-precommit.yml` byte-identical to its canonical copy at
-`.ngit/act/workflows/pr-precommit.yml` (ngit is the primary forge; GitHub
-cannot run workflows through symlinks).
+## Architecture & design judgment
 
-Commit messages: imperative subject under 50 characters, capitalized, no
-trailing period, a blank line, then a body wrapped at 72 explaining what and
-why rather than how.
+- **Data first, flat immediate mode.** `app/state.odin` owns `Ui_State` and live
+  theme globals (`BG`, `TEXT`, `ACCENT`, ...). Panes are flat procs that read
+  `Ui_State` and lay out with `nendo.box` / `nendo.text`. No widget objects, no
+  retained view tree, no observer graph.
+- **No speculative generality.** No single-impl interfaces, no config for a constant,
+  no forwarding wrappers. Add a layer at the second call site.
+- **Tight visibility & rationale.** Mark internal symbols `@(private)` or
+  `@(private = "file")`. Tag deliberate corner cuts with `ponytail:` naming the
+  ceiling and upgrade path.
+- **Data-driven themes.** Read theme globals; if no token covers a need, add a
+  field to `Theme_Pack` (`app/theme.odin`) and set it in packs rather than
+  special-casing a theme.
+- **Runtime assets & MDK patches.** New runtime data files go under `res_dir()`
+  (`app/paths.odin`) and `scripts/install-tree.sh`. Helpers go in `lib/`, never
+  `share/`. Changes to `vendor/mdk` must be committed as `patches/mdk-*.patch`
+  listed in `MDK_PATCHES` (`scripts/build.sh`).
+- **SVG isolation.** Link `svg-decoder/`'s resvg archive only into
+  `build/wn-image`. See [the image helper boundary](docs/security.md#which-helper-parses-what).
 
-Open PRs on ngit (`origin`), not on the GitHub mirror. For daily work, push
-`pr/<topic>` to `origin` with `-o target-branch=develop`, or use
-`ngit send --target-branch develop`. Omit the target option for release PRs
-to the default `master` branch. Merge them only after review.
+## Two-frame UI feedback contract
 
-A non-release quick fix can go directly to `master` only if the committer's
-Nostr `npub` is Danny's
-(`npub1ven4zk8xxw873876gx8y9g9l9fazkye9qnwnglcptgvfwxmygscqsxddfh`)
-and Danny explicitly approves that specific push. Each commit must have
-fewer than 100 added and deleted lines combined.
+- Every user action MUST produce visible feedback within 0 to 2 frames at 60 fps
+  (at most 33 ms). Longer work does not need to finish in that budget, but MUST
+  enter a visible pending state before expensive work and stay visibly pending
+  until completion, failure, or cancellation.
+- Move blocking I/O, network calls, decoding, database work, and Marmot calls to
+  workers (see `app/workers.odin` and `app/*_worker.odin`). Use
+  `reload_allocator()` unless the worker uses a job's captured allocator to
+  transfer ownership. Deliver results at frame boundaries via `*_drain` and
+  join workers on shutdown or reload via `*_stop`.
+- Match feedback to the element. Any spinner MUST pair activity details with a
+  progress bar (measured when known, explicitly indeterminate otherwise). Never
+  show a bare spinner, never invent percentages, and never imply success before
+  completion. Guard against stale worker results overwriting a newer action or
+  closed view.
