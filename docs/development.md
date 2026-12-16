@@ -89,94 +89,16 @@ All tests live under `tests/`; `just test` runs the same checks as CI. For a foc
 
 End-to-end testing (a QEMU VM harness, a headless control daemon, and multi-VM messaging scenarios) lives in the separate [`darkmatter-automated-testing`](https://github.com/marmot-protocol/darkmatter-automated-testing) repo, which builds this checkout.
 
-On Linux, the tray needs a StatusNotifier host. Without one, the app starts with its window visible and closing it quits. To check the tray, enable **Close to tray**, close the window, then use the icon to reopen it. Close the window again and choose **Quit** from the tray menu.
+`svg-decoder/` has its own `Cargo.lock` and uses MDK's pinned Rust toolchain
+to build `libwn_svg.a` for `build/wn-image`. Stage `vendor/fonts` before
+building the archive so it can embed the Liberation faces.
 
-## Fixture rules that keep the suite from stalling
+MDK migrates account databases to schema 257. Older builds cannot open a
+migrated database.
 
-- **Release the vault before the home lock.** Vault fixtures must release `g_vault` with `vault_lock()` or `vault_delete()` before releasing `test_home_lock`. The test allocator resets after each test; strings left in the vault let a later worker free them with the wrong allocator.
-- **Registries use the runtime allocator.** Theme and font registries outlive individual tests, so fixtures that populate them use `runtime.default_context().allocator`.
-- **Take `nendo_test_mutex` first.** Tests that replace `g_ui` take `nendo_test_mutex` before `test_home_lock` when both are needed.
-- **Expect, do not fail, under a lock.** Use nonfatal expectations while holding these locks: Odin's `fail_now` skips deferred unlocks and can stall the suite.
-- **Mention chips touch the profile caches.** Mention-chip fixtures also populate the global profile caches. Use the runtime allocator and defer `profile_session_clear()` while holding `nendo_test_mutex`.
-- **Composer wrapping uses the process heap.** It allocates its cache there without changing the caller's allocator. Mention measurement can queue profile reads; those IDs must stay on the UI heap that frees completed batches.
-- **Closed avatar covers stay in layout flow.** That way sidebar mentions retain both the preview's horizontal clip and the chat list's vertical clip. Only a partly open cover floats over its revealed fingerprint.
+## Remotes, PR gate, and CI
 
-## Translations go through `tr()`
-
-Use `tr("text")` for UI strings and `tr("%d item", "%d items", count)` for counted labels, then format the returned string with the count. The counted form selects the first catalog entry for one and the second for every other count. A translation pass extracts both entries with `just translations`; a branch that changes code leaves `lang/` alone.
-
-| Language | Singular and plural |
-| --- | --- |
-| English, Italian, German, Finnish | Distinct entries |
-| Japanese, Korean | Same translation for both |
-
-`tr()` does not interpret gettext `Plural-Forms` expressions. Adding a language with other count rules requires extending `tr()`.
-
-## Install the git hooks before your first commit
-
-The hooks are **required**:
-
-```sh
-scripts/install-hooks.sh
-```
-
-This points `core.hooksPath` at the tracked `.githooks/` directory and registers the `po-clean` catalog filter, so the same checks CI enforces run locally before you commit. The `pre-commit` hook normalizes and validates staged gettext catalogs (stripping source-line references and the volatile `POT-Creation-Date` header so unrelated line shifts never surface as diffs), and keeps the GitHub mirror of the ngit-ci gate in sync. Needs `gettext`.
-
-In a real emergency you can bypass a single commit with `git commit --no-verify`, but CI runs the same checks, so the bypass only defers them.
-
-## One file pins MDK and every other dependency
-
-To build against a different Marmot revision, edit `mdk-commit` in `DEPS_PIN`; the next `just build` re-checks it out and rebuilds the C bundle. Every pinned third-party revision lives in that one file.
-
-The build applies the patches listed in `scripts/build.sh`.
-
-- **Device groups.** MDK turns on linked devices automatically in eligible chats and names blocking accounts only to active admins. Linux keeps local epoch events so open chat settings refresh after activation. MDK's [Welcome fix](https://github.com/marmot-protocol/mdk/pull/3896) lets invitees join even when a current member's original KeyPackage has expired.
-- **Upstream now carries the old patches.** NIP-46 C sessions, Windows portability, OpenBSD sandbox support, SOCKS5 routing, and Markdown timestamps come from upstream MDK.
-- **Deployments are explicit.** The app supplies White Noise's deployment services when creating the Marmot client; every C constructor requires a deployment.
-- **History uses MDK's replay.** History catch-up uses MDK's ordered replay and account-owned recovery. Partial epoch advances reassess retained unreadable messages after local replay settles, carrying recovery forward without reopening the account. The `retry-convergence` dev command retries convergence for the selected group.
-- **MDK places thread messages.** `marmot_send_thread_message` builds the NIP-22 tags from the selected parent. The thread pane groups rows by the projected parent, so nested replies stay under the message they answer.
-- **Polls are native.** Poll creation, voting, and tallies use MDK's native poll APIs and timeline projection. `marmot_create_tagged_poll` preserves thread and issue context through native creation. MDK supports poll creation in direct and group conversations, and a multiple-choice vote must retain at least one selection. Poll cards stay compact in wide chats and wrap option labels in narrow panes; checkmarks identify your selections.
-
-MDK migrates account databases to schema 257. Older builds cannot open a migrated database.
-
-<details>
-<summary><b>Staging and validating the patch series</b></summary>
-
-Staging recognizes an already-applied prefix of the patch series and applies only the remaining patches. Appending a patch does not require resetting `vendor/mdk`, even when earlier patches overlap. Local edits outside the files touched by the patches are preserved. Conflicting local edits still stop staging.
-
-Validate MDK patch changes by applying the full `MDK_PATCHES` list, in order, to a clean checkout of `mdk-commit`, then checking the already-patched tree. A successful reverse check alone can hide an invalid old-file path.
-
-Run `bash tests/mdk-patches-test.sh` to check fresh staging, reruns, appended overlapping patches, preserved unrelated source edits, and conflicting local edits.
-
-</details>
-
-## Keep the build caches between builds
-
-Keep `build/cargo/native` and `build/cross/<target>/cargo` between builds. Cargo checks MDK's inputs on each build and reuses unchanged crates across MDK pin and patch changes.
-
-<details>
-<summary><b>What each cache key covers, and what invalidates it</b></summary>
-
-- **Cargo.** Rust and C/C++ compiler versions, target, and build flags select separate cache directories. `CARGO_TARGET_DIR` selects the native cache root; the build appends its compiler-environment fingerprint.
-- **Cross dependencies.** Cross builds also retain the target sysroot, SDL, speech runtime, and vcpkg outputs. Their stamps include the inputs that produced them; changing those inputs rebuilds the affected dependency.
-- **CI restores.** GitHub's macOS jobs cache Cargo state, the installed vcpkg prefix, libmpv, and other C dependencies by dependency and toolchain inputs, not by app commit. Cargo still checks its inputs, and the cross build checks the C dependency stamps before reuse.
-- **Windows CI.** Production builds save and restore vcpkg binary archives for the Boat SDK and dependency recipe. vcpkg checks each package's ABI before reuse. Packaging, signing, and smoke checks still run.
-- **OpenBSD CI.** Production builds reuse MDK sources and Cargo state when the guest SDK matches. A successful cold build saves the cache. Cargo checks the staged source, and every run builds and boots the package. On Boat build failures, the `failure-openbsd-amd64-*` artifact holds the guest console, QEMU output, and available host memory diagnostics.
-- **Orchard CI.** GitHub `master` saves the publisher executable by source digest, Rust version, and build recipe. Push jobs reuse it on a cache hit. The Flatpak job still builds the bundle and boots the app from both release formats.
-- **Flatpak CI.** The module cache key uses the resolved manifest, the builder version, and the installed runtime commits. Workflow-only edits no longer invalidate it. Only `master` saves the cache, before the app module runs.
-- **C/C++ helpers and Odin outputs.** Native and cross builds cache these by input contents, compiler, target, and flags. Output manifests detect missing or corrupted files and reject dangling links.
-- **SDK symlinks.** Dangling SDK symlinks contribute their link metadata to input keys; resolving or retargeting them invalidates the cache.
-- **SDK headers.** The build streams header paths through the fingerprint check. It still hashes file contents, so an edit invalidates its key even if the modification time stays the same.
-- **Native Linux app.** Odin compiles separate LLVM modules at `-o:speed` and links them with LLD. The cache stores the executable. A change to the Marmot archive rebuilds the app, even if no Odin source changed.
-- **Odin objects.** Native Linux helpers, OpenBSD builds, and cross builds cache Odin objects separately from linking.
-- **Packages.** Linux and Windows package caches cover bundled runtime libraries and archives; release downloads, signing, and update feeds still run when requested.
-
-</details>
-
-## Where the build checks run
-
-For contribution and release commands, use the canonical ngit remote, not
-the HTTPS source mirror:
+Use the canonical ngit remote for contributions and releases:
 
 ```sh
 git remote set-url origin nostr://cyberguy.fyi/relay.ngit.dev/darkmatter-linux
