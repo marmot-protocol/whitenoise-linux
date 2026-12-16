@@ -78,3 +78,48 @@ FIRST_PERSON_RE = re.compile(r"\b(I|I'm|I've|I'll|[Mm]y|[Mm]e|[Mm]ine)\b")
 ASCII_ALPHA_RE = re.compile(r"[A-Za-z]")
 
 
+def strip_odin_comments(src: str) -> str:
+    """Replace // line comments with spaces while preserving line numbers and strings."""
+    out: list[str] = []
+    i, n = 0, len(src)
+    in_str = False
+    in_raw = False
+    while i < n:
+        c = src[i]
+        if in_raw:
+            out.append(c)
+            if c == "`":
+                in_raw = False
+            i += 1
+        elif in_str:
+            out.append(c)
+            if c == "\\" and i + 1 < n:
+                out.append(src[i + 1])
+                i += 2
+            else:
+                if c == '"':
+                    in_str = False
+                i += 1
+        else:
+            if c == '"':
+                in_str = True
+                out.append(c)
+                i += 1
+            elif c == "`":
+                in_raw = True
+                out.append(c)
+                i += 1
+            elif c == "/" and i + 1 < n and src[i + 1] == "/":
+                while i < n and src[i] != "\n":
+                    out.append(" ")
+                    i += 1
+            else:
+                out.append(c)
+                i += 1
+    return "".join(out)
+
+
+def rel(path: Path) -> str:
+    return path.relative_to(ROOT).as_posix()
+
+
