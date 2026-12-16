@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Commit message policy hook (core.hooksPath=.githooks).
+# Enforces hard ngit trailer rules that CI/git cannot infer from diffs alone.
+set -euo pipefail
+
+msg_file="${1:?}"
+
+# Strip comment lines and diff trailers (--verbose).
+msg="$(awk '/^# ------------------------ >8 ------------------------$/ {exit} !/^#/ {print}' "$msg_file")"
+
+# Reject GitHub-style `Fixes #123` / `Closes #123` trailers; ngit uses `fixes nevent1...`.
+if grep -qiE '^[[:space:]]*(fixes|closes|resolves)[[:space:]]+#[0-9]+\b' <<<"$msg"; then
+    echo "commit-msg: use 'fixes nevent1...' (full ngit bech32) instead of GitHub 'Fixes #N'." >&2
+    exit 1
+fi
+
+exit 0
