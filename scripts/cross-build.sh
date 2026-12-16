@@ -201,9 +201,14 @@ fi
   env -u CC -u CXX -u AR -u PKG_CONFIG_LIBDIR -u PKG_CONFIG_SYSROOT_DIR \
     CARGO_TARGET_DIR="$OUT/cargo/$MARMOT_STAMP" cargo rustc \
     --locked --release --target "$RUST_TARGET" -p marmot-c --lib --crate-type staticlib,lib --features otlp-export
+  # resvg for wn-image (svg-decoder/lib.rs), with the same toolchain.
+  env -u CC -u CXX -u AR -u PKG_CONFIG_LIBDIR -u PKG_CONFIG_SYSROOT_DIR \
+    CARGO_TARGET_DIR="$OUT/cargo/$MARMOT_STAMP" cargo build \
+    --locked --release --target "$RUST_TARGET" --manifest-path "$HERE/svg-decoder/Cargo.toml"
 )
 MARMOT_ARCHIVE="$OUT/cargo/$MARMOT_STAMP/$RUST_TARGET/release/libmarmot_c.a"
 if ! cmp -s "$MARMOT_ARCHIVE" "$OUT/libmarmot_c.a"; then cp "$MARMOT_ARCHIVE" "$OUT/libmarmot_c.a"; fi
+SVG_ARCHIVE="$OUT/cargo/$MARMOT_STAMP/$RUST_TARGET/release/libwn_svg.a"
 
 mkdir -p "$OUT/fbx" "$OUT/math" "$OUT/stb"
 KEY="$(cross_key ufbx "$HERE/vendor/ufbx/ufbx.c" "$HERE/vendor/ufbx/ufbx.h")"
@@ -278,9 +283,9 @@ ODIN_ROOT="$(env -u ODIN_ROOT odin root)"
 ODIN_ROOT="${ODIN_ROOT%/}"
 IMAGE_KEY="$(cross_pkg_key libwebp)"
 STB_ID="$(cross_key stb-sources "$ODIN_ROOT/vendor/stb/src")"
-KEY="$(cross_key "$LINK_ID image $IMAGE_KEY $STB_ID" "$HERE/app/image.c" "${APP_HEADERS[@]}")"
+KEY="$(cross_key "$LINK_ID image $IMAGE_KEY $STB_ID" "$HERE/app/image.c" "${APP_HEADERS[@]}" "$SVG_ARCHIVE")"
 if ! cross_fresh image "$KEY" "$OUT/wn-image$EXE"; then
-  "$CC" "${CFLAGS[@]}" -I"${ODIN_ROOT%/}/vendor/stb/src" "$HERE/app/image.c" \
+  "$CC" "${CFLAGS[@]}" -I"${ODIN_ROOT%/}/vendor/stb/src" "$HERE/app/image.c" "$SVG_ARCHIVE" \
     $(pkg-config --cflags --libs libwebp) -lm \
     "${HELPER_ENTRY[@]}" "${SYSTEM_LIBS[@]}" "${RPATH[@]}" -o "$OUT/wn-image$EXE"
   cross_store image "$KEY" "$OUT/wn-image$EXE"

@@ -943,14 +943,22 @@ clipboard_copy_worker :: proc(job: ^Clipboard_Copy) {
 		sync.atomic_store(&job.done, true)
 		frame_wake()
 	}
-	original := job.offer.original
-	image := rl.LoadImageFromMemory("", raw_data(original), i32(len(original)))
-	if image.data == nil {return}
+	job.offer.png = clipboard_image_png(job.offer.original, job.allocator)
+}
+
+@(private)
+clipboard_image_png :: proc(original: []u8, allocator: mem.Allocator) -> []u8 {
+	image := rl.LoadImageFromMemory(
+		"",
+		raw_data(original),
+		i32(len(original)),
+		vector_edge = rl.IMAGE_VECTOR_MAX,
+	)
+	if image.data == nil {return nil}
+	defer rl.UnloadImage(image)
 	// PNG readers ignore EXIF, so turn the pixels the way the photo shows.
-	if photo_apply_orientation(&image, photo_orientation(original)) {
-		job.offer.png = image_png(image, job.allocator)
-	}
-	rl.UnloadImage(image)
+	if !photo_apply_orientation(&image, photo_orientation(original)) {return nil}
+	return image_png(image, allocator)
 }
 
 @(private)

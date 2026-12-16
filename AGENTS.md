@@ -35,6 +35,10 @@ output is already present, so only the first run is slow:
   STL, OBJ, GLB and G-code. Neither parser library is linked into the UI.
   `nes-decoder/` builds `build/wn-nes`, the NES emulator session behind
   the player modal (`app/nes.odin`).
+- `svg-decoder/`, a Rust crate around resvg with its own `Cargo.lock`,
+  builds `libwn_svg.a` with MDK's pinned toolchain. It is linked only into
+  `build/wn-image`, which draws SVG attachments with the Liberation faces
+  embedded from `vendor/fonts`, so fonts are staged before it builds.
 - `vendor/emoji/{noto,twemoji,openmoji}`, the three 128x128 PNG sets the user
   picks between in Appearance, come from the `emoji-bundle-file` pin.
   `scripts/build-emoji.sh` verifies and extracts the zstd archive, including
@@ -148,8 +152,9 @@ the offline queue. UI prefs are a separate JSON blob at
 Odin dev-2026-10 (the upstream release binary, pinned in
 `packaging/ci/Containerfile`; MDK's Markdown parser requires `odin version`
 to report commit `84bc3fc`), a C and
-C++ compiler, CMake, a Rust toolchain for `marmot-c`, and `zstd` to stage
-the emoji bundle. `rsvg-convert` is only needed to regenerate that bundle.
+C++ compiler, CMake, a Rust toolchain for `marmot-c` and `svg-decoder`, and
+`zstd` to stage the emoji bundle. `rsvg-convert` is only needed to regenerate
+that bundle.
 Then SDL3 plus
 `libarchive` (`archive.c`), `libmpv` (`mpv.odin`), `poppler-glib` + `glib` +
 `gobject` + `fontconfig` (`pdf.c`), `cairo` (`pdf.c`, `math.odin`) and `libcurl`

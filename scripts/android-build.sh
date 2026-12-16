@@ -78,13 +78,16 @@ build_backend() {
   (
     cd "$HERE/vendor/mdk"
     rustup target add "$TRIPLE"
-    env -u CC -u CXX -u AR -u RANLIB -u PKG_CONFIG_LIBDIR -u PKG_CONFIG_PATH -u PKG_CONFIG_SYSROOT_DIR \
-      "CC_$key=$CC" "CXX_$key=$CXX" "AR_$key=$AR" "RANLIB_$key=$RANLIB" \
-      "CARGO_TARGET_${upper}_LINKER=$CC" \
-      "CARGO_TARGET_${upper}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384" \
-      cargo rustc --locked --release --target "$TRIPLE" -p marmot-c --lib --crate-type staticlib,lib --features otlp-export -j "${CARGO_BUILD_JOBS:-6}"
+    local -a cargo_env=(env -u CC -u CXX -u AR -u RANLIB -u PKG_CONFIG_LIBDIR -u PKG_CONFIG_PATH -u PKG_CONFIG_SYSROOT_DIR
+      "CC_$key=$CC" "CXX_$key=$CXX" "AR_$key=$AR" "RANLIB_$key=$RANLIB"
+      "CARGO_TARGET_${upper}_LINKER=$CC"
+      "CARGO_TARGET_${upper}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384")
+    "${cargo_env[@]}" cargo rustc --locked --release --target "$TRIPLE" -p marmot-c --lib --crate-type staticlib,lib --features otlp-export -j "${CARGO_BUILD_JOBS:-6}"
+    # resvg for wn-image (svg-decoder/lib.rs).
+    "${cargo_env[@]}" cargo build --locked --release --target "$TRIPLE" --manifest-path "$HERE/svg-decoder/Cargo.toml" -j "${CARGO_BUILD_JOBS:-6}"
   )
   ln -sf "$CARGO_TARGET_DIR/$TRIPLE/release/libmarmot_c.a" "$OUT/libmarmot_c.a"
+  ln -sf "$CARGO_TARGET_DIR/$TRIPLE/release/libwn_svg.a" "$OUT/libwn_svg.a"
 }
 
 prepare_odin() {
@@ -147,8 +150,8 @@ build_native() {
     -lSDL3 -lmpv -lcurl -llog -landroid -ldl -lm -o "$OUT/libmain.so"
 
   # These parsers retain their existing bounded, separate-process protocols.
-  "$CC" "${CFLAGS[@]}" "$HERE/app/image.c" -I"$ODIN_REAL/vendor/stb/src" \
-    "${LDFLAGS[@]}" -lwebp -lm -o "$OUT/wn-image"
+  "$CC" "${CFLAGS[@]}" "$HERE/app/image.c" -I"$ODIN_REAL/vendor/stb/src" "$OUT/libwn_svg.a" \
+    "${LDFLAGS[@]}" -lwebp -llog -ldl -lm -o "$OUT/wn-image"
   "$CC" "${CFLAGS[@]}" "$HERE/app/font.c" $(pkg-config --cflags --libs freetype2) \
     "${LDFLAGS[@]}" -lm -o "$OUT/wn-font"
   "$CC" "${CFLAGS[@]}" "$HERE/app/archive.c" "${LDFLAGS[@]}" -larchive -lm -o "$OUT/wn-archive"
