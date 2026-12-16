@@ -4,27 +4,35 @@
 
 ### Reload the code, keep the window, and let the caches remember the rest.
 
-This page covers the `just` commands, the rules tests must follow, and how builds stay fast. Install the git hooks before your first commit.
+Install the git hooks once per clone before your first commit:
 
-<picture>
-  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../assets/docs/development-reload-narrow-dark.svg">
-  <source media="(max-width: 600px)" srcset="../assets/docs/development-reload-narrow-light.svg">
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/docs/development-reload-dark.svg">
-  <img alt="What just dev does across a code reload. Kept: the SDL window, the vault unlock, saved settings and drafts. Rebuilt: the UI and the runtime, so transient dialogs and playback reset. The reload waits for active writes, open file pickers, staged attachments and message edits. A failed build leaves the current app running; a change to the C window host or the Rust library restarts the host while the vault stays unlocked." src="../assets/docs/development-reload-light.svg" width="880">
-</picture>
+```sh
+scripts/install-hooks.sh
+```
 
-## Six commands cover the daily loop
+## Daily commands
 
 ```sh
 just                   # list commands
-just build             # build
-just test              # build, then run the tests
-just dev               # rebuild code in-process, keeping the window
+just build             # build build/{app,smoke}
+just stage             # stage dependencies and native helpers
+just test              # build, then run the same checks as CI
+just lint              # static repository invariants and unused-import checks
+just run [data-dir]    # launch the app
+just dev [data-dir]    # rebuild code in-process, keeping window and vault unlock
 just test-reload       # check reload, unlock, and failed-build recovery
-just translations      # merge new strings into the catalogs, on a translation branch
+just translations      # merge new strings into lang/*.po on a translation branch
 ```
 
-`just dev [data-dir]` and `just run [data-dir]` accept an optional data directory. The shell implementations live under `scripts/`; CI and packaging call them directly.
+Run `just stage` in the same checkout before running focused Odin tests.
+Use `tests/odin.sh app -- -tests:<name>` for one app test or
+`tests/odin.sh app/sdlrl` for the SDL shim. `tests/odin.sh app --isolated`
+also runs each test that uses `test_isolated` in its own process. End-to-end
+QEMU tests live in [`darkmatter-automated-testing`](https://github.com/marmot-protocol/darkmatter-automated-testing).
+
+On Linux, testing the system tray requires a StatusNotifier host. Enable
+**Close to tray**, close the window, and reopen from the icon. Close the window
+again and choose **Quit** from the tray menu.
 
 ## Test against your own relay and signer
 
@@ -56,8 +64,8 @@ Run the relay, signer, and app in separate terminals:
 # Terminal 1: start the local relay.
 nak serve --port 10547
 
-# Terminal 2: start the signer.
-nak bunker --sec <signer-key> ws://localhost:10547
+# Terminal 2: replace <signer-key> with the generated hex key.
+nak bunker --sec '<signer-key>' ws://localhost:10547
 
 # Terminal 3: start the app with a temporary profile.
 d=$(mktemp -d)
@@ -67,27 +75,44 @@ XDG_CONFIG_HOME="$d/config" WN_ALLOW_LOOPBACK_RELAYS=1 WN_RELAYS=ws://localhost:
 Paste the `bunker://` URI from terminal 2 into the app. A bunker's
 `switch_relays` response is subject to the same relay policy.
 
-## What `just dev` keeps across a reload
+## `just dev` reload behavior
 
-`just dev` keeps the SDL window and vault unlock across code reloads. It rebuilds the UI and runtime from saved settings and drafts, so transient dialogs and playback reset.
+`just dev` keeps the SDL window and vault unlock (via an inherited anonymous
+memory file ignored by release builds) while reloading the Odin shared library.
+Reload waits for active writes, file pickers, staged attachments, and active
+message edits. Failed builds keep the running app alive. Changes to
+`scripts/dev-host.c` or `vendor/mdk`, or a lost X display, restart the host while
+keeping the vault unlocked.
 
-On Linux, `just dev` uses LLD when available. Set `WN_DEV_OPT='-o:minimal -linker:default'` to use the system linker instead. The unused-import check reports warnings after the new module is ready to load; it does not hold up the reload.
+On Linux, set `WN_DEV_OPT='-o:minimal -linker:default'` to use the system linker
+instead of LLD. The unused-import check reports warnings after the new module is
+ready to load.
 
-The watcher skips existing build and vendor trees at startup. If a packaging command creates a new tree such as `.flatpak-builder` during the session, its events are ignored, but it can still consume watches. Restart `just dev` to prune it.
+## Test fixture rules
 
-- **Reload waits for you.** It holds for active writes and file pickers, and until you send or clear staged attachments and finish message edits.
-- **Failed builds change nothing.** The current app keeps running.
-- **Native changes restart the host.** Editing the small C window host or the Rust library restarts the host; the vault stays unlocked for the `just dev` session.
-- **A lost X display restarts the host.** Restarting the compositor (and Xwayland with it) ends the host; `just dev` starts a new one once the display accepts connections again, with the vault still unlocked.
-- **Release builds ignore the dev unlock cache.** Normal release builds do not accept it.
+- **Release the vault before `test_home_lock`.** Call `vault_lock()` or
+  `vault_delete()` before releasing `test_home_lock` so vault strings do not
+  outlive the test allocator.
+- **Registries use the runtime allocator.** Theme, font, and profile caches
+  outlive individual tests. Use `runtime.default_context().allocator` and
+  `defer profile_session_clear()` while holding `nendo_test_mutex`.
+- **Lock order and expectations.** `scripts/lint-repo.py` checks that tests take
+  `nendo_test_mutex` before `test_home_lock` and do not call `testing.fail_now`
+  under either lock.
 
-## Tests run the same checks as CI
+## Translations
 
-All tests live under `tests/`; `just test` runs the same checks as CI. For a focused Odin run, use `tests/odin.sh app [odin test flags]` or `tests/odin.sh app/sdlrl`. The runner assembles a temporary package so tests retain access to private symbols.
+Mark literals with `tr("...")` or `N_("...")`. Counted labels select the entry at
+the call site: `tr(n == 1 ? N_("%d reply") : N_("%d replies"))`. Code branches
+leave `lang/*.po` untouched. Run `just translations` on a dedicated branch.
+See `app/i18n.odin` and `scripts/update-translations.sh`.
 
-`tests/odin.sh app` runs the shared suite. `tests/odin.sh app --isolated` adds every test that opens with `test_isolated`, each in a fresh process, up to `WN_BUILD_JOBS` at a time (one per CPU by default). On Linux the test executable links with LLD when the Clang that Odin uses provides it. Pass `-linker=default` for the system linker.
+## Dependencies and MDK patches
 
-End-to-end testing (a QEMU VM harness, a headless control daemon, and multi-VM messaging scenarios) lives in the separate [`darkmatter-automated-testing`](https://github.com/marmot-protocol/darkmatter-automated-testing) repo, which builds this checkout.
+`DEPS_PIN` pins every third-party commit and download. `scripts/build.sh`
+applies `MDK_PATCHES` in order. Validate patch staging with
+`bash tests/mdk-patches-test.sh`. Keep `build/cargo/native` and
+`build/cross/<target>/cargo` between builds so Cargo reuses unchanged crates.
 
 `svg-decoder/` has its own `Cargo.lock` and uses MDK's pinned Rust toolchain
 to build `libwn_svg.a` for `build/wn-image`. Stage `vendor/fonts` before
