@@ -220,7 +220,7 @@ thread_offline_retry_preflights_destination :: proc(t: ^testing.T) {
 	store := vault_secret_store()
 	options := marmot.Client_Options {
 		store        = &store,
-		relay_policy = 1,
+		relay_policy = .ALLOW_LOOPBACK,
 	}
 	relays := []cstring{"wss://127.0.0.1:9"}
 	if !testing.expect_value(

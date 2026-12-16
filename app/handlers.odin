@@ -229,6 +229,11 @@ handle_login :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		rl.OpenFileDialog(false)
 		return
 	}
+	// Copy the raw error even if runtime construction failed.
+	if ui.login_error != "" && clicked("LoginErrorCopy") {
+		copy_text(ui, ui.login_error, tr("Error copied"))
+		return
+	}
 	if client == nil {return}
 	if auth_job != nil && auth_job.method == .Create {
 		switch auth_job.starter_phase {
@@ -287,13 +292,6 @@ handle_login :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			login_input_error = false
 		}
 		if clicked("LoginShow") {login_show = !login_show}
-	}
-
-	// The raw runtime error, not the friendlier nip46_detail line, so a bug
-	// report carries the exact failure.
-	if clicked("LoginErrorCopy") && len(ui.login_error) > 0 {
-		copy_text(ui, ui.login_error, tr("Error copied"))
-		return
 	}
 
 	if ui.login_method == .Menu {

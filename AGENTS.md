@@ -141,6 +141,8 @@ drive the app into a given state for screenshots and harness runs.
 | `WN_TEST_LINK` | Raise the external-link guard on a URL at frame 12. |
 | `WN_TEST_UPDATE_FEED` | Windows: point the Velopack updater at a local feed directory instead of GitHub releases (`updater.odin`). |
 | `WN_WS_DEBUG` | Log the websocket handshake behind nevent cards (`ws_shim.c`). |
+| `WN_RELAYS` | Dev/test: replace default, onboarding, and discovery indexer relays with a comma-separated list (`pages.odin`). Media endpoints keep the White Noise presets. |
+| `WN_ALLOW_LOOPBACK_RELAYS` | Dev/test: let the runtime dial loopback relays. LAN, private, link-local, CGNAT, and plaintext public hosts stay blocked. |
 
 The data dir is the app's first argument, defaulting to
 `~/.local/share/whitenoise`. It holds `vault.db`, the media cache, and

@@ -10,6 +10,7 @@ import "core:time"
 import marmot "../marmot"
 import "nendo"
 import rl "sdlrl"
+import sdl "vendor:sdl3"
 
 // SDL and nendo have process globals; run this in its own test invocation.
 @(test)
@@ -76,6 +77,24 @@ login_input_required :: proc(t: ^testing.T) {
 		testing.expect(t, !nendo.element(nendo.id(name)).found, name)
 	}
 	testing.expect(t, nendo.element(nendo.id("LoginProxy")).found)
+	{
+		clipboard := sdl.GetClipboardText()
+		defer {
+			if clipboard != nil {sdl.SetClipboardText(cstring(clipboard))}
+			sdl.free(clipboard)
+		}
+		sdl.SetClipboardText("previous clipboard contents")
+		ui.login_error = strings.clone(
+			"Couldn't use WN_RELAYS entry 2. Check the relay URL and restart the app.",
+		)
+		for _ in 0 ..< 3 {frame(&ui)}
+		click(t, &ui, nil, "LoginErrorCopy")
+		copied := sdl.GetClipboardText()
+		defer sdl.free(copied)
+		testing.expect_value(t, string(cstring(copied)), ui.login_error)
+		delete(ui.login_error)
+		ui.login_error, ui.toast_until = "", 0
+	}
 	g_client = &client
 	resize :: proc(ui: ^Ui_State, size: [2]i32) {
 		rl.SetWindowSize(size[0], size[1])
@@ -450,7 +469,7 @@ login_input_required :: proc(t: ^testing.T) {
 		strings.clone_to_cstring(home, context.temp_allocator),
 		raw_data(local_relays),
 		uint(len(local_relays)),
-		&marmot.Client_Options{store = &store, relay_policy = 1},
+		&marmot.Client_Options{store = &store, relay_policy = .ALLOW_LOOPBACK},
 		deployment,
 		&runtime_client,
 	)
