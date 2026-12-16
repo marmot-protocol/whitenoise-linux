@@ -199,3 +199,90 @@ def check_copy_and_i18n(errors: list[str]) -> None:
                     errors.append(f"{rpath}:{idx}: msgid_plural is unsupported by app/i18n.odin:po_parse.")
 
 
+def check_theme_identity(errors: list[str]) -> None:
+    app_dir = ROOT / "app"
+    if not app_dir.is_dir():
+        return
+    for path in sorted(app_dir.glob("*.odin")):
+        if path.name in THEME_MANAGEMENT_FILES:
+            continue
+        rpath = rel(path)
+        src = strip_odin_comments(path.read_text(encoding="utf-8", errors="replace"))
+        for idx, line in enumerate(src.splitlines(), 1):
+            if re.search(
+                r"(theme_packs\[[^\]]+\]\.(name|mode|slug)|pack\.(name|mode|slug))\s*[!=]=",
+                line,
+            ):
+                if path.name == "main.odin" and "pack.mode == tt" in line:
+                    continue
+                errors.append(
+                    f"{rpath}:{idx}: branching on theme identity ({line.strip()}); read theme globals or add a Theme_Pack token."
+                )
+            if re.search(r"\bui\.theme\s*[!=]=\s*[0-9]+", line):
+                errors.append(
+                    f"{rpath}:{idx}: branching on theme index ({line.strip()}); read theme globals or add a Theme_Pack token."
+                )
+
+
+def check_architecture_boundaries(errors: list[str]) -> None:
+    app_dir = ROOT / "app"
+    if app_dir.is_dir():
+        for path in sorted(app_dir.rglob("*.odin")):
+            rpath = rel(path)
+            src = strip_odin_comments(path.read_text(encoding="utf-8", errors="replace"))
+            for m in re.finditer(r"foreign\s+import\b[^\n]+", src):
+                stmt = m.group(0)
+                line = src[: m.start()].count("\n") + 1
+                for lib in FORBIDDEN_APP_FOREIGN_LIBS:
+                    if lib in stmt:
+                        errors.append(
+                            f"{rpath}:{line}: forbidden foreign import '{lib}' in app/ ({stmt.strip()}); keep isolated in marmot/ or a wn-* helper."
+                        )
+
+    # Every helper_path("wn-*") in app/ must be installed into $LIB by scripts/install-tree.sh.
+    install_tree = ROOT / "scripts/install-tree.sh"
+    if app_dir.is_dir() and install_tree.is_file():
+        install_src = install_tree.read_text(encoding="utf-8", errors="replace")
+        install_code = re.sub(r"(?m)^[ \t]*#.*$", "", install_src)
+        helpers = set()
+        for cp in re.finditer(r"(?:^|;|\bthen\b)[ \t]*cp[ \t]+((?:\\\n|[^;\n])+)", install_code, re.M):
+            args = shlex.split(cp.group(1).replace("\\\n", ""), comments=True)
+            if len(args) < 2:
+                continue
+            destination = args[-1]
+            for source in args[:-1]:
+                match = re.fullmatch(r"\$HERE/build/(wn-[a-z0-9-]+)", source)
+                if not match:
+                    continue
+                helper = match.group(1)
+                if destination in ("$LIB", "$LIB/", "$LIB/" + helper):
+                    helpers.add(helper)
+                elif destination == "$RES" or destination.startswith("$RES/"):
+                    idx = install_code.count("\n", 0, cp.start()) + 1
+                    errors.append(
+                        f"scripts/install-tree.sh:{idx}: helper binary copied into $RES (share/); helpers belong in $LIB."
+                    )
+        for path in sorted(app_dir.rglob("*.odin")):
+            rpath = rel(path)
+            src = strip_odin_comments(path.read_text(encoding="utf-8", errors="replace"))
+            for m in re.finditer(r'helper_path\(\s*"(wn-[^"]+)"\s*\)', src):
+                helper = m.group(1)
+                line = src[: m.start()].count("\n") + 1
+                if helper not in helpers:
+                    errors.append(
+                        f"{rpath}:{line}: helper_path({helper!r}) is not installed by scripts/install-tree.sh."
+                    )
+
+    # Every patches/mdk-*.patch must match MDK_PATCHES in scripts/build.sh.
+    patches_dir = ROOT / "patches"
+    build_sh = ROOT / "scripts/build.sh"
+    if patches_dir.is_dir() and build_sh.is_file():
+        disk_patches = sorted(p.name for p in patches_dir.glob("mdk-*.patch"))
+        build_src = build_sh.read_text(encoding="utf-8", errors="replace")
+        listed_patches = re.findall(r'patches/(mdk-[^"\s]+\.patch)', build_src)
+        for p in sorted(set(disk_patches) - set(listed_patches)):
+            errors.append(f"patches/{p}: patch exists on disk but is missing from MDK_PATCHES in scripts/build.sh.")
+        for p in sorted(set(listed_patches) - set(disk_patches)):
+            errors.append(f"scripts/build.sh: MDK_PATCHES references missing file patches/{p}.")
+
+
