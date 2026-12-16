@@ -1,20 +1,20 @@
 # AGENTS.md
 
-Guidance for AI coding agents working in this repository.
+White Noise Linux is an Odin desktop client for Marmot (MLS group messaging over
+Nostr relays), rendered via SDL3 (`app/sdlrl/`) and nendo (`app/nendo/`).
 
-White Noise Linux is an Odin desktop client, laid out by nendo, White Noise's
-layout engine (`app/nendo/`), for
-[Marmot](https://github.com/marmot-protocol/mdk): MLS group
-messaging over Nostr relays. It talks to the Marmot runtime through
-`marmot-c`, the same C API the Android, iOS, and macOS apps use.
+## Commands
 
-## Build & run
+Run inside the Nix flake FHS shell when host tools are absent (`nix run . -- <cmd>`):
 
 ```sh
-just build         # build build/{app,smoke}
-just test          # build, then run the app package's tests
-just dev           # rebuild and reload in-process, preserving the window
-just run           # run against ~/.local/share/whitenoise
+just build                        # stage deps + build build/{app,smoke}
+just test                         # build + run full C/Odin/lint suite (matches CI)
+just lint                         # static repo invariants + unused-import check
+just dev                          # hot-reload in-process, keeping window & unlock
+just test-reload                  # required after changing reload or shutdown paths
+just stage                       # stage deps and helpers before focused tests
+tests/odin.sh app -- -tests:<name> # run one Odin test in this checkout
 ```
 
 `scripts/lint-repo.py` and `.githooks/` mechanically enforce copy-voice prohibitions,
@@ -61,3 +61,43 @@ For `WN_RELAYS` and `WN_ALLOW_LOOPBACK_RELAYS`, see
   show a bare spinner, never invent percentages, and never imply success before
   completion. Guard against stale worker results overwriting a newer action or
   closed view.
+
+## Copy voice & i18n
+
+- Mark every user-visible literal with `tr("...")` at the call site, or `N_("...")`
+  in tables/copy procs translated downstream. Counted labels select at the call
+  site: `tr(n == 1 ? N_("%d reply") : N_("%d replies"))`. UI helpers never call
+  `tr()` on parameters.
+- Banner messages use `set_status(ui, text, .Error | .Info)` (`app/shell.odin`).
+- **Voice:** plain, calm, factual; address the user as "you"/"your".
+- **Error ladder:** `"Couldn't <what failed>. <recovery>."` where recovery is
+  `Please try again.` (transient default), `Check your relay settings and try again.`
+  (only when relay config bears on it), or a specific bare imperative
+  (`Double-check it and try again.`).
+- **Casing ladder:** eyebrows ALL CAPS; row titles, buttons, toggles, and menu
+  items sentence case; sublabels and descriptions full sentences ending with a
+  period.
+- Leave `lang/*.po` untouched on code branches. Translation passes run on their
+  own branch (`just translations`) keeping one register per locale (`it` *tu*,
+  `de` *du*, `ja` です/ます, `ko` 합니다체 with noun buttons, `fi` *sinä* with
+  imperative buttons).
+
+## Test fixtures
+
+- Use `runtime.default_context().allocator` for theme, font, and profile caches,
+  and `defer profile_session_clear()` while holding `nendo_test_mutex`.
+- Write deterministic state/layout tests; avoid wall-clock threshold assertions.
+
+## Git & PR workflow
+
+- Install hooks once per clone: `scripts/install-hooks.sh`.
+- Commits: imperative subject under 50 chars, capitalized, no trailing period.
+  Leave a blank line before the body, which explains what and why, wrapped at
+  72 columns. Keep each commit under 100 added and deleted lines combined.
+  Add one `fixes nevent1...` trailer with the full bech32 ID per closed issue.
+- Open PRs on ngit (`origin`), not the GitHub mirror: push `pr/<topic>` with
+  `-o target-branch=develop` (or omit for release PRs to `master`).
+  Merge only after review.
+- Direct non-release quick fixes to `master` (< 100 changed lines) require Danny's
+  Nostr `npub` (`npub1ven4zk8xxw873876gx8y9g9l9fazkye9qnwnglcptgvfwxmygscqsxddfh`)
+  and explicit approval for that push.
