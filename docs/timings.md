@@ -168,49 +168,4 @@ WN_TIMINGS=/absolute/path/timings.json build/app
 
 The report can also be copied alongside MDK counters from Debug > Timings. Record the build, hardware, renderer/display, window size, dataset, workload, network, cache state, sample counts, and warm-up policy with each comparison. Run the same workload on the other apps before making comparative claims.
 
-## Emoji memory and drawing buffers
-
-- **The emoji pack is mapped, not copied.** The active emoji pixel pack is mapped read-only, and catalog entries borrow pixel slices from that mapping.
-- **Switching sets cleans up first.** It clears those slices and the texture cache before unmapping the old pack. App shutdown and development module reload release the active mapping.
-- **Mapping is not a residency promise.** Validation still scans every record, and textures upload on demand, so mapping avoids the whole-pack heap copy without guaranteeing that only displayed tiles become resident.
-- **Small shapes stay on the stack.** Rounded rectangles and border arcs use stack buffers through 64 segments; larger shapes allocate exact-size temporary buffers.
-- **Corners share endpoints.** Rounded corners share adjacent segment endpoints instead of calculating and submitting them twice. The chalk renderer uses its separate drawing path.
-
-## Chat switching
-
-<picture>
-  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../assets/docs/timings-switch-narrow-dark.svg">
-  <source media="(max-width: 600px)" srcset="../assets/docs/timings-switch-narrow-light.svg">
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/docs/timings-switch-dark.svg">
-  <img alt="Chat switching with 700 ms delayed dependencies, measured from input to the first rendered selection highlight. SDL Ctrl+Tab: 702.30 ms before, 1.31 ms after. Cold and warm row switches: 701.90 to 703.18 ms before, 1.25 to 1.81 ms after. The delayed run added 700 ms to settings writes, timeline subscription opening and automatic read marks." src="../assets/docs/timings-switch-light.svg" width="880">
-</picture>
-
-Chat selection restores the draft and staged attachments before rendering. The timeline shows "Loading messages…" with an indeterminate bar until its worker returns. Load failures stay in that chat's timeline, so an unrelated worker cannot replace the error with a different operation's status.
-
-- **Preference saves wait until after presentation.** Switch-triggered preference snapshots are queued after presentation. One settings writer keeps the latest pending snapshot behind the current write, so an older switch cannot overwrite later preference changes. Shutdown flushes the queue.
-- **`settings_save` measures less here.** For these saves it measures serialization and enqueueing, not the background filesystem write. Other saves keep their synchronous path unless a switch write is already outstanding.
-- **Read marks run on the timeline worker.** Automatic read marks run after the selected window has been applied. They use the newest MLS order in that window, preserve the unread-divider snapshot, and do not mark unseen newer pages read. Retired subscriptions cannot apply their results to a later selection.
-- **Avatars are prepared off the frame loop.** Avatars a newly opened chat needs are decoded and cropped to 256 px on the picture worker; the frame loop only uploads the pixels.
-- **One media texture per frame.** Finished message media publishes one texture per frame, because uploading a 12-megapixel photo took 6 to 12 ms on the UI thread.
-- **Timeline images are capped at 1280 px.** The media worker scales them so their longest side is at most 1280 px. Full-size textures (48 MB for a 12-megapixel photo) stalled later draws while the driver caught up.
-- **The lightbox upgrades in place.** It shows the scaled texture at once, labels the slide "Loading full resolution" with an indeterminate bar, and swaps in the original at the same on-screen size. Originals are freed when the lightbox closes.
-
-An isolated Linux SDL offscreen run at 1024 by 700 measured these input-to-render intervals with temporary timestamp probes:
-
-| Scenario | Before | After |
-| --- | --- | --- |
-| SDL Ctrl+Tab, delayed dependencies | 702.30 ms | 1.31 ms |
-| Cold/warm row switches, delayed dependencies | 701.90–703.18 ms (3 samples) | 1.25–1.81 ms (4 samples) |
-| Normal row switches | Not measured | 1.49–2.58 ms (3 samples) |
-| Returning to a 100-row window after 110 fixture sends | Not measured | 1.60 ms |
-
-<details>
-<summary><b>What the probes saw, and what they could not</b></summary>
-
-The delayed run added 700 ms to settings writes, timeline subscription opening and automatic read marks. Rapid switches completed in the latest chat with its draft and preference intact. A forced subscription failure cleared loading and displayed the local error. The normal run completed with the expected 100-row window and no timeline error.
-
-The keyboard probe timestamps SDL event enqueueing; row probes timestamp devctl's injected mouse release before input dispatch. The endpoint is the first rendered selection highlight, before SDL presentation. Screenshots confirmed the pending bar and terminal states, but did not supply the timings. These samples exclude external devctl command-file delivery and do not measure compositor presentation, display scanout, or physical input latency. The temporary probes and dependency delays are not shipped.
-
-</details>
-
 <sub>[Back to the README](../README.md#further-reading)</sub>

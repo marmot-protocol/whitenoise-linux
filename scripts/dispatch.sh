@@ -4,7 +4,6 @@
 # turns a task into a commit, and it refuses an unreviewed tree, a path
 # outside the claim, a checkout with commits of its own, a diff over budget,
 # a failed check, a drifted tree or an unsigned commit.
-# .agents/skills/wn-dispatch/SKILL.md drives the agents around it.
 #
 #   intent.md    the request and its spec          commit-msg  subject and body
 #   files        owned paths, one per line          review.md   the reviewer's verdict
