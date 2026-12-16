@@ -12,6 +12,11 @@ build:
 test:
     @scripts/build.sh test
 
+# Run static repository invariant and unused-import lints.
+lint:
+    @python3 scripts/lint-repo.py
+    @scripts/vet-imports.sh
+
 # Reload code in-process, preserving the window and vault unlock.
 dev *args:
     @scripts/dev.sh "$@"
