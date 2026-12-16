@@ -447,3 +447,21 @@ def check_test_fixtures(errors: list[str]) -> None:
                 )
 
 
+def main() -> int:
+    errors: list[str] = []
+    check_copy_and_i18n(errors)
+    check_theme_identity(errors)
+    check_architecture_boundaries(errors)
+    check_worker_allocators(errors)
+    check_test_fixtures(errors)
+
+    if errors:
+        for err in errors:
+            print(f"lint-repo: {err}", file=sys.stderr)
+        print(f"lint-repo: {len(errors)} violation(s) found.", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
