@@ -84,3 +84,61 @@ make_base
 printf 'msgid "One"\nmsgid_plural "Many"\nmsgstr[0] "Eins"\n' >"$fixture/repo/lang/de/LC_MESSAGES/wnl-ui.po"
 expect_fail "msgid_plural in PO" "msgid_plural"
 
+# Theme identity rule
+make_base
+printf 'package main\nf :: proc() { if theme_packs[0].name == "Dark" {} }\n' >"$fixture/repo/app/chatpane.odin"
+expect_fail "theme identity branch" "branching on theme identity"
+
+make_base
+printf 'package main\nf :: proc() { if ui.theme == 2 {} }\n' >"$fixture/repo/app/chatpane.odin"
+expect_fail "theme index branch" "branching on theme index"
+
+# Architecture & packaging boundaries
+make_base
+printf 'package main\nforeign import lib "system:poppler"\n' >"$fixture/repo/app/bad.odin"
+expect_fail "forbidden foreign import" "forbidden foreign import"
+
+make_base
+printf 'package main\nf :: proc() { _ = helper_path("wn-missing") }\n' >"$fixture/repo/app/bad.odin"
+expect_fail "uninstalled helper" "not installed by scripts/install-tree.sh"
+
+make_base
+printf 'package main\nf :: proc() { _ = helper_path("wn-math") }\n' >"$fixture/repo/app/bad.odin"
+printf '# wn-math is packaged beside the Bragi license\n' >>"$fixture/repo/scripts/install-tree.sh"
+expect_fail "helper mentioned but not installed" "not installed by scripts/install-tree.sh"
+printf 'cp "$HERE/build/wn-math" "$RES/"\n' >>"$fixture/repo/scripts/install-tree.sh"
+expect_fail "helper installed to resources" 'helper binary copied into \$RES'
+printf 'cp "$HERE/build/wn-image" \\\n  "$HERE/build/wn-math" "$LIB/"\n' >"$fixture/repo/scripts/install-tree.sh"
+python3 "$HERE/scripts/lint-repo.py" "$fixture/repo"
+
+make_base
+: >"$fixture/repo/patches/mdk-unlisted.patch"
+expect_fail "unlisted MDK patch" "missing from MDK_PATCHES"
+
+# Worker reload_allocator rule
+make_base
+cat >"$fixture/repo/app/bad_worker.odin" <<'EOF'
+package main
+bg :: proc(t: ^thread.Thread) {
+	do_work()
+}
+start :: proc() {
+	_ = thread.create(bg)
+}
+EOF
+expect_fail "worker missing reload_allocator" "reload_allocator"
+
+make_base
+cat >"$fixture/repo/app/bad_worker.odin" <<'EOF'
+package main
+bg :: proc(t: ^thread.Thread) {
+	context.allocator = context.temp_allocator
+}
+start :: proc() {
+	_ = thread.create(
+		bg,
+	)
+}
+EOF
+expect_fail "multiline worker with wrong allocator" "worker proc 'bg'"
+
