@@ -119,4 +119,19 @@ if staged -- '*.odin' | grep -qz . && ! scripts/vet-imports.sh; then
     echo "pre-commit: warning: unused imports in app/ (fatal in CI)." >&2
 fi
 
+# --- 6. Keep translation passes separate from code commits --------------
+# Only check incremental commits (HEAD exists); CI's pr-precommit.yml stages
+# the entire tree into an empty bare repo where both code and lang/ appear.
+if git rev-parse --verify HEAD >/dev/null 2>&1; then
+    # Count both paths of a rename so moving a file across the boundary can't hide it.
+    po_paths="$(git diff --cached --no-renames --name-only -- ':(glob)lang/**/*.po')"
+    if [ -n "$po_paths" ]; then
+        other_paths="$(git diff --cached --no-renames --name-only -- ':(glob,exclude)lang/**/*.po')"
+        if [ -n "$other_paths" ]; then
+            echo "pre-commit: do not mix lang/*.po updates with non-translation changes; run translation passes on their own branch." >&2
+            exit 1
+        fi
+    fi
+fi
+
 exit 0
