@@ -2,6 +2,7 @@
 // Run: ODIN_ROOT=build/odin-root tests/odin.sh app
 package main
 
+import "core:strings"
 import "core:testing"
 
 @(test)
@@ -61,6 +62,12 @@ msgstr "Ultima"`
 @(test)
 po_catalogs :: proc(t: ^testing.T) {
 	for pair in CATALOGS {
+		testing.expect(t, !strings.contains(pair[1], "\nmsgctxt "), "catalog must not use msgctxt")
+		testing.expect(
+			t,
+			!strings.contains(pair[1], "\nmsgid_plural "),
+			"catalog must not use msgid_plural",
+		)
 		out: map[string]string
 		defer {
 			for id, str in out {
