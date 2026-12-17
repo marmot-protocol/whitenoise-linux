@@ -310,17 +310,19 @@ if ! cross_fresh fbx "$KEY" "$OUT/wn-fbx$EXE"; then
     "$OUT/fbx/ufbx.o" -lm "${HELPER_ENTRY[@]}" "${SYSTEM_LIBS[@]}" "${RPATH[@]}" -o "$OUT/wn-fbx$EXE"
   cross_store fbx "$KEY" "$OUT/wn-fbx$EXE"
 fi
-SPEECH_KEY="$(cross_pkg_key sdl3 libcurl glib-2.0 libcrypto libavformat libavcodec libavutil libswresample)"
 TTS_LIBRARY="$TTS/lib/libsherpa-onnx-c-api.so"
 if [ "$SYSTEM" = Darwin ]; then
   TTS_LIBRARY="$TTS/lib/libsherpa-onnx-c-api.dylib"
 elif [ "$SYSTEM" = Windows ]; then TTS_LIBRARY="$TTS/lib/libsherpa-onnx-c-api.dll.a"; fi
 for speech in tts stt; do
+  SPEECH_PKGS=(sdl3 libcurl glib-2.0 libcrypto)
+  if [ "$speech" = stt ]; then SPEECH_PKGS+=(libavformat libavcodec libavutil libswresample); fi
+  SPEECH_KEY="$(cross_pkg_key "${SPEECH_PKGS[@]}")"
   KEY="$(cross_key "$LINK_ID $speech $SPEECH_KEY" "$HERE/app/$speech.c" "${APP_HEADERS[@]}" "$TTS/include" "$TTS_LIBRARY" "$OUT/libwnipc.a")"
   if ! cross_fresh "$speech" "$KEY" "$OUT/wn-$speech$EXE"; then
     "$CC" "${CFLAGS[@]}" -I"$TTS/include" "$HERE/app/$speech.c" "$OUT/libwnipc.a" \
       -L"$TTS/lib" -lsherpa-onnx-c-api \
-      $(pkg-config --cflags --libs sdl3 libcurl glib-2.0 libcrypto libavformat libavcodec libavutil libswresample) \
+      $(pkg-config --cflags --libs "${SPEECH_PKGS[@]}") \
       "${HELPER_ENTRY[@]}" "${SYSTEM_LIBS[@]}" "${RPATH[@]}" -o "$OUT/wn-$speech$EXE"
     cross_store "$speech" "$KEY" "$OUT/wn-$speech$EXE"
   fi

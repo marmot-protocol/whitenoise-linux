@@ -565,12 +565,14 @@ if [ "${1:-}" != sources ]; then
     TTS="$HERE/vendor/sherpa-onnx"
     TTS_LIB_KEY="$(build_cache_key tts-lib "$TTS/include" "$TTS/lib")"
     for speech in tts stt; do
-      SPEECH_KEY="$(native_key "speech $speech O2 Wall Wextra sdl3 curl glib av crypto pthread m ORIGIN/tts-lib $TTS_LIB_KEY" "$HERE/app/$speech.c" "$HERE/build/libwnipc.a")"
+      SPEECH_PKGS=(sdl3 libcurl glib-2.0 libcrypto)
+      if [ "$speech" = stt ]; then SPEECH_PKGS+=(libavformat libavcodec libavutil libswresample); fi
+      SPEECH_KEY="$(native_key "speech $speech O2 Wall Wextra ${SPEECH_PKGS[*]} pthread m ORIGIN/tts-lib $TTS_LIB_KEY" "$HERE/app/$speech.c" "$HERE/build/libwnipc.a")"
       if ! build_cache_fresh "$SPEECH_KEY" "$HERE/build/$speech.stamp" "$HERE/build/wn-$speech"; then
         rm -f "$HERE/build/$speech.stamp" "$HERE/build/wn-$speech"
         cc -O2 -Wall -Wextra -I"$TTS/include" "$HERE/app/$speech.c" "$HERE/build/libwnipc.a" \
           -L"$TTS/lib" -lsherpa-onnx-c-api -Wl,-rpath,'$ORIGIN/tts-lib' \
-          $(pkg-config --cflags --libs sdl3 libcurl glib-2.0 libavformat libavcodec libavutil libswresample libcrypto) -pthread -lm -o "$HERE/build/wn-$speech"
+          $(pkg-config --cflags --libs "${SPEECH_PKGS[@]}") -pthread -lm -o "$HERE/build/wn-$speech"
         build_cache_store "$SPEECH_KEY" "$HERE/build/$speech.stamp" "$HERE/build/wn-$speech"
       fi
     done
