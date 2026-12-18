@@ -69,9 +69,13 @@ Paste the `bunker://` URI from terminal 2 into the app. A bunker's
 
 ## What `just dev` keeps across a reload
 
-`just dev` keeps the SDL window and vault unlock across code reloads. If you edit only `app/nendo/layout.odin` or only `app/motion/curves.odin`, it replaces that module between frames. The running app keeps its UI state and playback. Changes to shared declarations, both modules together, or other app code rebuild the full app library. A full reload restores saved settings and drafts but resets transient dialogs and playback.
+On Linux x86-64, `just dev` can replace procedure bodies across the app between frames. You can keep an edit open, leave a video playing, or change several files in one save. The terminal prints `dev: switched 1 procedure` when the new code is ready. Calls already in progress finish in the old code. The next call uses the new body.
 
-`just dev` and local `just build` compile the app with `-o:none -thread-count:6`. To measure runtime performance, run `scripts/build.sh` instead of `just build`. It writes an optimized binary to `build/app`.
+The first run builds a pinned development compiler with LLVM 17 through 22, `ld.lld`, `patch` and a C++ compiler. The Nix shell includes these tools. Set `LLVM_CONFIG` if your distribution uses a versioned name such as `llvm-config-21`. If LLVM lacks the targets Odin needs, `llvm-config` or `ld.lld` is missing, or you set `WN_DEV_OPT`, `just dev` uses stock Odin. Only the layout pass and motion curves can reload independently in that mode.
+
+Changes to types, signatures, imports, globals or startup code rebuild the app library. So do changes that need new runtime type information, and edits to procedures with static locals, local types or `::` declarations. A full reload keeps the window and vault unlock and restores saved settings and drafts, but resets transient dialogs and playback. It also releases earlier versions of procedures kept in memory for active calls and callbacks.
+
+`just dev` and local `just build` compile the app with `-o:none`. To measure runtime performance, run `scripts/build.sh` instead of `just build`. It writes an optimized binary to `build/app`.
 
 On Linux, `just build` and `just dev` reuse dependencies from the last local build. Changes to project dependency inputs or missing helpers trigger staging. After changing the system toolchain, SDK, or files under `vendor/` directly, run `just stage` and restart `just dev`.
 
@@ -79,7 +83,7 @@ On Linux, `just dev` uses LLD when available. Set `WN_DEV_OPT='-o:none -thread-c
 
 The watcher skips existing build and vendor trees at startup. If a packaging command creates a new tree such as `.flatpak-builder` during the session, its events are ignored, but it can still consume watches. Restart `just dev` to prune it.
 
-- **Reload waits for you.** It holds for active writes and file pickers, and until you send or clear staged attachments and finish message edits.
+- **Full reload waits for you.** It holds for active writes and until you send or clear staged attachments and finish message edits. All reloads wait for file pickers to close.
 - **Failed builds change nothing.** The current app keeps running.
 - **Native changes restart the host.** Editing the small C window host or the Rust library restarts the host; the vault stays unlocked for the `just dev` session.
 - **A lost X display restarts the host.** Restarting the compositor (and Xwayland with it) ends the host; `just dev` starts a new one once the display accepts connections again, with the vault still unlocked.

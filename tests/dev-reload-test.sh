@@ -66,7 +66,17 @@ wait_model_helper() {
 	return 1
 }
 probe one
-build_module "$TASK_DIR/app-one.so"
+source "$HERE/scripts/dev-odin.sh"
+if use_dev_odin; then
+	"$HERE/scripts/build-dev-odin.sh" {WN_DEV_VAULT_FD}>&-
+	dev_source=$TASK_DIR
+	DEV_DIR=$TASK_DIR
+	dev_root=$(odin root)
+	hot_compile "$TASK_DIR/app-one.so" {WN_DEV_VAULT_FD}>&-
+	mv app.next app.index
+else
+	build_module "$TASK_DIR/app-one.so"
+fi
 printf '%s\n' "$TASK_DIR/app-one.so" > module
 coproc HOST { exec ./host --watcher "$TASK_DIR/module" "$TASK_DIR/data" > host.log 2>&1; }
 pid=$! host_fd=${HOST[1]}
@@ -74,6 +84,41 @@ echo 'get page' >> cmd
 wait_log 'devctl: page = Chats'
 # An animated preview owns a live decoder even while its pane is not mounted.
 helper_before=$(wait_model_helper)
+
+if use_dev_odin; then
+	# Both edits must run while the nonempty editing field blocks full reload.
+	echo 'set editing keep-this-edit' >> cmd
+	wait_log 'devctl: editing = "keep-this-edit"'
+	changes=()
+	for item in shell:banner_tick workers:live_tick; do
+		name=${item#*:}
+		sed -i "/^$name :: proc(/a\\	if ui.editing == \"keep-this-edit\" {fmt.eprintln(\"hot:$name\")}" "app/${item%:*}.odin"
+		output="$TASK_DIR/$name.so"
+		hot_compile "$output" "$TASK_DIR/change.o" {WN_DEV_VAULT_FD}>&-
+		hot_link "$output" "$TASK_DIR/app-one.so" {WN_DEV_VAULT_FD}>&-
+		mv app.next app.index
+		changes+=("$output")
+		printf '%s\n' "$TASK_DIR/app-one.so" '' '' "${changes[@]}" > module.next
+		mv module.next module
+		printf r >&"$host_fd"
+		wait_log "hot:$name"
+	done
+	test "$(grep -c 'dev: switched 1 procedure,' host.log)" -eq 2
+	echo 'set editing ' >> cmd
+	wait_log 'devctl: editing = ""'
+	# The sort specialization in the base still uses the original row stride.
+	sed -i '/Row :: struct {/a\		padding: u64,
+	s/Row{&record, class}/Row{0, \&record, class}/' app/export_worker.odin
+	result=0
+	hot_compile "$TASK_DIR/stride.so" "$TASK_DIR/change.o" {WN_DEV_VAULT_FD}>&- || result=$?
+	test "$result" = 75
+	cp "$HERE/app/export_worker.odin" app/export_worker.odin
+	# A change outside a procedure body cannot use the running app's ABI.
+	echo 'Reload_Extra :: struct {value: int}' >> app/reload_probe.odin
+	result=0
+	hot_compile "$TASK_DIR/rejected.so" "$TASK_DIR/change.o" {WN_DEV_VAULT_FD}>&- || result=$?
+	test "$result" = 75
+fi
 
 # Probe the first call from a live frame, not just the library constructor.
 part_probe() {
@@ -108,6 +153,7 @@ printf '%s\n' "$TASK_DIR/broken.so" > module.next
 mv module.next module
 printf r >&"$host_fd"
 wait_log 'dev: load failed:'
+test -f broken.so.rejected
 echo 'get selected' >> cmd
 wait_log 'devctl: selected = -1'
 
@@ -135,7 +181,7 @@ test "$(grep -c '^dev: window=' host.log)" -eq 1
 window=$(sed -n 's/^dev: window=//p' host.log)
 grep -q "^dev: reloaded, window=$window$" host.log
 grep -q '/app-two.so' "/proc/$pid/maps"
-if grep -qE '/(app-one|nendo|motion)\.so( |$)' "/proc/$pid/maps"; then exit 1; fi
+if grep -qE '/(app-one|nendo|motion|banner_tick|live_tick)\.so( |$)' "/proc/$pid/maps"; then exit 1; fi
 echo 'set editing quitting-edit' >> cmd
 wait_log 'devctl: editing = "quitting-edit"'
 exec {host_fd}>&-

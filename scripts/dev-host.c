@@ -248,15 +248,96 @@ static void load_part(FILE *file, struct Part *part, const char *symbol) {
     fprintf(stderr, "dev: reloaded %s, window=%u\n", symbol, SDL_GetWindowID(window));
 }
 
+// A worker can still be returning through an older body. Keep every generation
+// mapped until the app has joined its threads and run its finalizers.
+struct Revision {
+    struct Revision *previous;
+    void *handle;
+    char path[PATH_MAX];
+};
+static struct Revision *revisions;
+static long revision_offset;
+
+static void close_revisions(void) {
+    revision_offset = 0;
+    while (revisions) {
+        struct Revision *old = revisions;
+        revisions = old->previous;
+        dlclose(old->handle);
+        unlink(old->path);
+        free(old);
+    }
+}
+
+static bool load_revision(const char *path) {
+    struct Revision *revision = malloc(sizeof(*revision));
+    if (!revision)
+        return false;
+    void *candidate = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (!candidate)
+        fprintf(stderr, "dev: patch needs a full reload: %s\n", dlerror());
+    void **changes = candidate ? dlsym(candidate, "wn_changes") : NULL;
+    void **originals = dlsym(module, "wn_originals");
+    size_t *count = dlsym(module, "wn_dispatch_count");
+    _Atomic(void **) *dispatch = dlsym(module, "wn_dispatch_table");
+    if (!changes || !originals || !count || !dispatch ||
+        dlsym(candidate, "wn_originals") != originals) {
+        if (candidate)
+            dlclose(candidate);
+        free(revision);
+        return false;
+    }
+    void **current = atomic_load_explicit(dispatch, memory_order_acquire);
+    size_t changed = 0;
+    for (size_t i = 0; i < *count; i++) {
+        if (changes[i])
+            changed++;
+        else
+            changes[i] = current[i];
+    }
+    revision->previous = revisions;
+    revision->handle = candidate;
+    snprintf(revision->path, sizeof(revision->path), "%s", path);
+    revisions = revision;
+    atomic_store_explicit(dispatch, changes, memory_order_release);
+    fprintf(stderr, "dev: switched %zu procedure%s, window=%u\n", changed, changed == 1 ? "" : "s",
+            SDL_GetWindowID(window));
+    return true;
+}
+
+static void reject_module(const char *path, const char *suffix) {
+    char request[PATH_MAX + 10];
+    snprintf(request, sizeof(request), "%s.%s", path, suffix);
+    FILE *signal = fopen(request, "w");
+    if (signal)
+        fclose(signal);
+}
+
+static void load_revisions(FILE *file) {
+    // The watcher republishes the complete chain so a new host or a host
+    // blocked by a dialog cannot miss an intermediate save.
+    if (revision_offset < 0 || (revision_offset && fseek(file, revision_offset, SEEK_SET)))
+        return;
+    char path[PATH_MAX];
+    while (fgets(path, sizeof(path), file)) {
+        path[strcspn(path, "\r\n")] = 0;
+        if (!load_revision(path)) {
+            revision_offset = -1;
+            reject_module(loaded, "full");
+            return;
+        }
+        revision_offset = ftell(file);
+    }
+}
+
 // Called on the UI thread, between frames. Link a candidate first, so a
 // broken library cannot take down the working session.
 enum ReloadAction wn_dev_reload(enum ReloadGate gate) {
     if (stop_requested()) {
         return STOP_APP;
     }
-    if (gate == RELOAD_BUSY || atomic_load(&dialogs) || atomic_load(&dialog_results)) {
+    if (atomic_load(&dialogs) || atomic_load(&dialog_results))
         return KEEP_RUNNING;
-    }
     if (next_module) {
         return RELOAD_APP;
     }
@@ -279,16 +360,20 @@ enum ReloadAction wn_dev_reload(enum ReloadGate gate) {
     if (path[0] && strcmp(path, loaded) == 0) {
         load_part(file, &layout, "wn_layout_api");
         load_part(file, &motion, "wn_motion_api");
+        load_revisions(file);
         fclose(file);
         return KEEP_RUNNING;
     }
     fclose(file);
+    if (gate == RELOAD_BUSY)
+        return KEEP_RUNNING;
     static char attempted[PATH_MAX];
     if (!path[0] || !strcmp(path, attempted))
         return KEEP_RUNNING;
     snprintf(attempted, sizeof(attempted), "%s", path);
     void *candidate = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!candidate) {
+        reject_module(path, "rejected");
         fprintf(stderr, "dev: load failed: %s\n", dlerror());
         return KEEP_RUNNING;
     }
@@ -296,6 +381,7 @@ enum ReloadAction wn_dev_reload(enum ReloadGate gate) {
     AppInit init = (AppInit)dlsym(candidate, "_odin_entry_point");
     AppInit fini = (AppInit)dlsym(candidate, "_odin_exit_point");
     if (!entry || !init || !fini) {
+        reject_module(path, "rejected");
         fprintf(stderr, "dev: missing app entry points\n");
         dlclose(candidate);
         return KEEP_RUNNING;
@@ -357,6 +443,7 @@ int main(int argc, char **argv) {
         int reload = run(argc - 1, argv + 1, generation++);
         wn_dev_begin_cleanup();
         ((AppInit)dlsym(module, "_odin_exit_point"))();
+        close_revisions();
         dlclose(module);
         close_part(&layout);
         close_part(&motion);
