@@ -24,7 +24,7 @@ native_key() {
 }
 native_compile_key() {
   # Static vendor archives do not link shared libraries. OpenBSD reorders
-  # libc and libcrypto at boot, without changing compilation inputs.
+  # shared libraries at boot, without changing compilation inputs.
   build_cache_key "$NATIVE_COMPILE_ENV $1" "$HERE/scripts/build.sh" "${@:2}"
 }
 native_odin_build() {
@@ -132,7 +132,7 @@ native_env() {
   search_line="$(c++ -print-search-dirs 2>/dev/null | sed -n 's/^libraries: =*//p')"
   IFS=: read -r -a cxx_lib_dirs <<<"$search_line"
   local seen_libs=" "
-  for module in libcurl cairo libwebp libarchive poppler-glib fontconfig freetype2 sdl3 gio-2.0 glib-2.0 libavformat libavcodec libavutil libswresample libcrypto webkit2gtk-4.1 mpv; do
+  for module in libcurl cairo libwebp libarchive poppler-glib fontconfig freetype2 sdl3 gio-2.0 glib-2.0 libavformat libavcodec libavutil libswresample mpv; do
     if pkg-config --exists "$module"; then
       flags+=("$module $(pkg-config --modversion "$module"): $(pkg-config --cflags --libs "$module")")
       dir="$(pkg-config --variable=includedir "$module")"
@@ -386,13 +386,14 @@ if [ "$(uname -s)" = OpenBSD ] && [ "${1:-}" != sources ]; then
     cmake --install "$HERE/build/sdl-cmake"
     build_cache_store "$SDL_STAMP" "$HERE/build/sdl/stamp" "$HERE/build/sdl/lib/libSDL3.a" "$HERE/build/sdl/include"
   fi
-  SANDBOX_KEY="$(native_key 'sandbox O2 PIC pthread' "$HERE/app/main_sandbox.c" "$HERE/app/tool_broker.c" "$HERE/app/helper_broker.c")"
+  SANDBOX_KEY="$(native_key 'sandbox O2 PIC pthread' "$HERE/app/main_sandbox.c" "$HERE/app/tool_broker.c" "$HERE/app/helper_broker.c" "$HERE/app/notify.c")"
   if ! build_cache_fresh "$SANDBOX_KEY" "$HERE/build/sandbox.stamp" "$HERE/build/libwnsandbox.a"; then
     rm -f "$HERE/build/sandbox.stamp" "$HERE/build/libwnsandbox.a"
     cc -O2 -fPIC -pthread -c "$HERE/app/main_sandbox.c" -o "$HERE/build/main_sandbox.o"
     cc -O2 -fPIC -pthread -c "$HERE/app/tool_broker.c" -o "$HERE/build/tool_broker.o"
     cc -O2 -fPIC -c "$HERE/app/helper_broker.c" -o "$HERE/build/helper_broker.o"
-    ar rcs "$HERE/build/libwnsandbox.a" "$HERE/build/main_sandbox.o" "$HERE/build/tool_broker.o" "$HERE/build/helper_broker.o"
+    cc -c -O2 -fPIC $(pkg-config --cflags gio-2.0) "$HERE/app/notify.c" -o "$HERE/build/notify.o"
+    ar rcs "$HERE/build/libwnsandbox.a" "$HERE/build/main_sandbox.o" "$HERE/build/tool_broker.o" "$HERE/build/helper_broker.o" "$HERE/build/notify.o"
     build_cache_store "$SANDBOX_KEY" "$HERE/build/sandbox.stamp" "$HERE/build/libwnsandbox.a"
   fi
 fi
@@ -442,13 +443,14 @@ if [ "${1:-}" != sources ]; then
     build_cache_store "$WS_KEY" "$HERE/build/ws/stamp" "$HERE/build/libwnws.a"
   fi
   if [ "$(uname -s)" = Linux ]; then
-    TRAY_KEY="$(native_key "StatusNotifier O2 PIC staging=${WN_STAGING:-0}" "$HERE/app/tray.c")"
+    TRAY_KEY="$(native_key "StatusNotifier and desktop alerts O2 PIC staging=${WN_STAGING:-0}" "$HERE/app/tray.c" "$HERE/app/notify.c")"
     if ! build_cache_fresh "$TRAY_KEY" "$HERE/build/tray.stamp" "$HERE/build/libwntray.a"; then
       rm -f "$HERE/build/tray.stamp"
       TRAY_FLAGS=()
       if [ "${WN_STAGING:-0}" = 1 ]; then TRAY_FLAGS+=(-DWN_STAGING); fi
       cc -c -O2 -fPIC -Wall -Wextra "${TRAY_FLAGS[@]}" $(pkg-config --cflags gio-2.0) "$HERE/app/tray.c" -o "$HERE/build/tray.o"
-      ar rcs "$HERE/build/libwntray.a" "$HERE/build/tray.o"
+      cc -c -O2 -fPIC -Wall -Wextra $(pkg-config --cflags gio-2.0) "$HERE/app/notify.c" -o "$HERE/build/notify.o"
+      ar rcs "$HERE/build/libwntray.a" "$HERE/build/tray.o" "$HERE/build/notify.o"
       build_cache_store "$TRAY_KEY" "$HERE/build/tray.stamp" "$HERE/build/libwntray.a"
     fi
   fi
@@ -478,7 +480,7 @@ if [ "${1:-}" != sources ]; then
     build_cache_store "$MATH_KEY" "$HERE/build/math/stamp" "$HERE/build/libwnmath.a"
   fi
 
-  # Parent/child IPC is shared by speech and the webxdc host.
+  # Parent/child IPC is used by the speech helpers.
   IPC_KEY="$(native_key 'IPC O2 PIC pthread' "$HERE/app/helper_ipc.c")"
   if ! build_cache_fresh "$IPC_KEY" "$HERE/build/ipc.stamp" "$HERE/build/libwnipc.a"; then
     rm -f "$HERE/build/ipc.stamp" "$HERE/build/libwnipc.a"
@@ -565,7 +567,7 @@ if [ "${1:-}" != sources ]; then
     TTS="$HERE/vendor/sherpa-onnx"
     TTS_LIB_KEY="$(build_cache_key tts-lib "$TTS/include" "$TTS/lib")"
     for speech in tts stt; do
-      SPEECH_PKGS=(sdl3 libcurl glib-2.0 libcrypto)
+      SPEECH_PKGS=(sdl3 libcurl glib-2.0)
       if [ "$speech" = stt ]; then SPEECH_PKGS+=(libavformat libavcodec libavutil libswresample); fi
       SPEECH_KEY="$(native_key "speech $speech O2 Wall Wextra ${SPEECH_PKGS[*]} pthread m ORIGIN/tts-lib $TTS_LIB_KEY" "$HERE/app/$speech.c" "$HERE/build/libwnipc.a")"
       if ! build_cache_fresh "$SPEECH_KEY" "$HERE/build/$speech.stamp" "$HERE/build/wn-$speech"; then
@@ -579,23 +581,6 @@ if [ "${1:-}" != sources ]; then
     bash "$HERE/scripts/build-translation.sh"
   fi
 
-  # wn-webview: the process that runs a webxdc app offscreen and hands
-  # the app its pixels through shared memory. Optional: without
-  # webkit2gtk-4.1 there is no viewer, and .xdc attachments stay inert.
-  # OpenBSD never builds or runs the host, even with WebKit installed.
-  if [ "$(uname -s)" = OpenBSD ]; then
-    echo "==> webxdc apps are disabled on OpenBSD"
-  elif pkg-config --exists webkit2gtk-4.1 2>/dev/null; then
-    WEBVIEW_KEY="$(native_key 'webview O2 pthread webkit2gtk-4.1' "$HERE/app/webview.c" "$HERE/build/libwnipc.a")"
-    if ! build_cache_fresh "$WEBVIEW_KEY" "$HERE/build/webview.stamp" "$HERE/build/wn-webview"; then
-      rm -f "$HERE/build/webview.stamp" "$HERE/build/wn-webview"
-      cc -O2 "$HERE/app/webview.c" "$HERE/build/libwnipc.a" -pthread -o "$HERE/build/wn-webview" \
-        $(pkg-config --cflags --libs webkit2gtk-4.1)
-      build_cache_store "$WEBVIEW_KEY" "$HERE/build/webview.stamp" "$HERE/build/wn-webview"
-    fi
-  else
-    echo "==> webkit2gtk-4.1 not found: webxdc apps will not run"
-  fi
 fi
 
 # Emoji tiles, catalog and pixel packs are generated once by maintainers.
@@ -715,8 +700,7 @@ fi
 # built .a archives (sdlrl needs stb truetype + image, the mesh helper
 # needs cgltf). When either is missing, build them inside a private
 # ODIN_ROOT that symlinks the real install and swaps in writable copies
-# of those two vendor dirs. OpenBSD always takes the overlay: its bindings
-# name the archives for Linux only (below).
+# of those two vendor dirs. OpenBSD also needs private core and SDL bindings.
 SYS_ODIN="$(env -u ODIN_ROOT odin root)"
 SYS_ODIN="${SYS_ODIN%/}"
 ODIN_SYS_KEY="$(native_compile_key 'Odin overlay stb cgltf' "$SYS_ODIN/base" "$SYS_ODIN/core" "$SYS_ODIN/shared" "$SYS_ODIN/vendor/stb" "$SYS_ODIN/vendor/cgltf" "$SYS_ODIN/vendor/sdl3" "$HERE"/patches/odin-openbsd-*.patch)"
@@ -744,14 +728,11 @@ if [ ! -f "$SYS_ODIN/vendor/stb/lib/stb_truetype.a" ] || [ ! -f "$SYS_ODIN/vendo
     done
     ODIN_ROOT="$OVERLAY" "$OVERLAY/vendor/stb/src/build_stb.sh"
     ODIN_ROOT="$OVERLAY" "$OVERLAY/vendor/cgltf/src/build_cgltf.sh"
-    # The bindings pick ../lib/*.a `when ODIN_OS == .Linux` and otherwise
-    # fall back to system:stb_image etc., which no OpenBSD package ships.
-    # build_*.sh build the same ELF archives there; point OpenBSD at them.
+    # Unlike stb, cgltf only selects the local ELF archive on Linux.
     if [ "$(uname -s)" = OpenBSD ]; then
-      for binding in "$OVERLAY"/vendor/stb/*/*.odin "$OVERLAY"/vendor/cgltf/*.odin; do
-        sed 's/when ODIN_OS == \.Linux$/when ODIN_OS == .Linux || ODIN_OS == .OpenBSD/' "$binding" >"$binding.tmp"
-        mv "$binding.tmp" "$binding"
-      done
+      binding="$OVERLAY/vendor/cgltf/cgltf.odin"
+      sed 's/when ODIN_OS == \.Linux$/when ODIN_OS == .Linux || ODIN_OS == .OpenBSD/' "$binding" >"$binding.tmp"
+      mv "$binding.tmp" "$binding"
     fi
   fi
   ODIN_ROOT_ARG=(ODIN_ROOT="$OVERLAY")
@@ -780,9 +761,7 @@ if [ "$(uname -s)" = OpenBSD ]; then
     >"$OVERLAY/vendor/sdl3/sdl3__foreign.odin"
   # OpenBSD has no O_EXEC: Odin's pre-open would require read permission,
   # allowing writable hardlinks to helpers. Probe execute permission instead.
-  # Odin's OpenBSD futex waits also panic on EAGAIN, EINTR and ECANCELED,
-  # which the kernel returns for ordinary lost races and signals, and read
-  # the 32-bit errno as 64 bits. Patch private copies of core/os and core/sync.
+  # OpenBSD's __errno returns a pointer to a 32-bit C int, not a 64-bit Odin int.
   if [ -L "$OVERLAY/core" ]; then
     rm "$OVERLAY/core"
     mkdir -p "$OVERLAY/core"
@@ -890,6 +869,7 @@ echo "==> Done: $HERE/build/{smoke,app}"
 # does after the build.
 if [ "${1:-}" = test ]; then
   bash "$HERE/tests/build-cache-test.sh"
+  bash "$HERE/tests/odin-report-test.sh"
   bash "$HERE/tests/version-test.sh"
   bash "$HERE/tests/mdk-patches-test.sh"
   bash "$HERE/tests/emoji-bundle-test.sh"
@@ -927,9 +907,12 @@ if [ "${1:-}" = test ]; then
     cc -O2 -Wall -Wextra "$HERE/tests/location-portal-test.c" \
       $(pkg-config --cflags --libs gio-2.0) -lm -o "$HERE/build/location-portal-test"
     "$HERE/build/location-portal-test" "$HERE/build/wn-location-test-helper"
+    cc -O2 -Wall -Wextra "$HERE/tests/notify-test.c" "$HERE/app/notify.c" \
+      $(pkg-config --cflags --libs gio-2.0) -o "$HERE/build/notify-test"
+    "$HERE/build/notify-test"
     cc -O2 -Wall -Wextra -I"$TTS/include" "$HERE/tests/stt-test.c" "$HERE/build/libwnipc.a" \
       -L"$TTS/lib" -lsherpa-onnx-c-api -Wl,-rpath,'$ORIGIN/tts-lib' \
-      $(pkg-config --cflags --libs sdl3 libcurl glib-2.0 libavformat libavcodec libavutil libswresample libcrypto) -pthread -lm -o "$HERE/build/stt-test"
+      $(pkg-config --cflags --libs sdl3 libcurl glib-2.0 libavformat libavcodec libavutil libswresample) -pthread -lm -o "$HERE/build/stt-test"
     "$HERE/build/stt-test"
   fi
   cc -O2 -Wall -Wextra "$HERE/tests/speech-decode-test.c" "$HERE/app/helper_ipc.c" \
@@ -939,5 +922,7 @@ if [ "${1:-}" = test ]; then
   WN_ODIN_TEST_BUILD_KEY="$(build_cache_key "$APP_OBJECT_KEY $APP_KEY" "$HERE/tests/odin.sh" "$HERE/tests/app" "$HERE/scripts/build-cache.sh")"
   export WN_ODIN_TEST_BUILD_KEY
   env "${ODIN_ROOT_ARG[@]}" "$HERE/tests/odin.sh" app --isolated
+  WN_TEST_MANIFEST="$HERE/build/odin-xchacha-debug.tsv" \
+    env "${ODIN_ROOT_ARG[@]}" "$HERE/tests/odin.sh" app -debug -o:none -- -tests:xchacha_known_answer
   SDL_VIDEODRIVER=dummy env "${ODIN_ROOT_ARG[@]}" "$HERE/tests/odin.sh" app/sdlrl
 fi

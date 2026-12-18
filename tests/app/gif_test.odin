@@ -115,7 +115,7 @@ gif_ios_message :: proc(t: ^testing.T) {
 
 @(test)
 giphy_load_controls :: proc(t: ^testing.T) {
-	if !test_isolated("giphy_load_controls") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(360, 700, "GIPHY load controls")
 	defer rl.CloseWindow()
@@ -127,18 +127,32 @@ giphy_load_controls :: proc(t: ^testing.T) {
 
 	url :: "https://media3.giphy.com/media/fixture/giphy.gif"
 	image_url :: "https://example.invalid/preview.png"
-	preview_tex := rl.Texture2D{width = 8, height = 8}
+	preview_tex := rl.Texture2D {
+		width  = 8,
+		height = 8,
+	}
 	nev_test_image(image_url, &preview_tex)
 	defer nev_test_image(image_url, nil)
-	owned := Video_View{w = 80, h = 60, looping = true}
-	ui := Ui_State{row_menu = -1, member_menu = -1}
+	owned := Video_View {
+		w       = 80,
+		h       = 60,
+		looping = true,
+	}
+	ui := Ui_State {
+		row_menu    = -1,
+		member_menu = -1,
+	}
 	append(&ui.chats, Chat_Row_Ui{group_id = "fixture"})
-	append(&ui.messages,
+	append(
+		&ui.messages,
 		Msg_Ui{id = "giphy", body = url + " via GIPHY"},
 		Msg_Ui{id = "image", body = image_url},
 		Msg_Ui{id = "owned", mine = true},
 	)
-	append(&ui.messages[2].attachments, Att_Slot{kind = .Loop, state = .Ready, name = "owned.gif", view = &owned})
+	append(
+		&ui.messages[2].attachments,
+		Att_Slot{kind = .Loop, state = .Ready, name = "owned.gif", view = &owned},
+	)
 	ui.prefs.reduce_motion = true
 	g_ui, g_prefs = &ui, &ui.prefs
 	defer {
@@ -155,7 +169,14 @@ giphy_load_controls :: proc(t: ^testing.T) {
 		clear(&drag_targets)
 		nendo.begin()
 		timeline := nendo.id("Timeline")
-		if nendo.box(timeline)({width = nendo.grow(), height = nendo.grow(), direction = .Column, clip = {y = true, scroll = true}}) {
+		if nendo.box(timeline)(
+		{
+			width = nendo.grow(),
+			height = nendo.grow(),
+			direction = .Column,
+			clip = {y = true, scroll = true},
+		},
+		) {
 			for msg, i in ui.messages {message_row(u32(i), msg)}
 			if nendo.box(nendo.id("MoreHistory"))({height = nendo.fixed(700)}) {}
 		}
@@ -173,11 +194,19 @@ giphy_load_controls :: proc(t: ^testing.T) {
 	for previews in ([]bool{true, false}) {
 		ui.prefs.link_previews = previews
 		commands := layout(&ui)
-		if !testing.expect(t, !nev_test_image_requested(url) && len(send_threads) == 0, "cold GIPHY shares must not start generic previews") {return}
+		if !testing.expect(
+			t,
+			!nev_test_image_requested(url) && len(send_threads) == 0,
+			"cold GIPHY shares must not start generic previews",
+		) {return}
 		testing.expect_value(t, len(media_jobs), 0)
 		testing.expect(t, nendo.element(id).found, "Load GIF must not require link previews")
 		testing.expect_value(t, has_image(commands, &preview_tex), previews)
-		testing.expect(t, has_image(commands, &owned.tex), "the GIF setting must not hide attachments")
+		testing.expect(
+			t,
+			has_image(commands, &owned.tex),
+			"the GIF setting must not hide attachments",
+		)
 	}
 
 	finger :: proc(ui: ^Ui_State, phase: rl.Finger_Phase, at: nendo.Vector2) {
@@ -199,7 +228,11 @@ giphy_load_controls :: proc(t: ^testing.T) {
 	layout(&ui)
 	testing.expect(t, nendo.pointer_over(id), "the swipe ends inside Load GIF")
 	finger(&ui, .Up, lift)
-	if !testing.expect(t, len(media_jobs) == 0, "a swipe ending on the button must not load a GIF") {return}
+	if !testing.expect(
+		t,
+		len(media_jobs) == 0,
+		"a swipe ending on the button must not load a GIF",
+	) {return}
 	rl.WindowShouldClose()
 	update_drag_scroll(&ui, false)
 	scroll.position.y = 0
@@ -207,7 +240,11 @@ giphy_load_controls :: proc(t: ^testing.T) {
 	finger(&ui, .Down, at)
 	rl.InjectFinger(.Move, lift.x, lift.y)
 	finger(&ui, .Up, at) // SDL delivers both the move and the lift in this poll.
-	if !testing.expect(t, len(media_jobs) == 0, "a coalesced swipe back to the press is not a tap") {return}
+	if !testing.expect(
+		t,
+		len(media_jobs) == 0,
+		"a coalesced swipe back to the press is not a tap",
+	) {return}
 	rl.WindowShouldClose()
 	update_drag_scroll(&ui, false)
 	finger(&ui, .Down, at)
@@ -215,14 +252,19 @@ giphy_load_controls :: proc(t: ^testing.T) {
 	rl.InjectFinger(.Move, at.x, at.y)
 	rl.InjectFinger(.Up, at.x, at.y)
 	finger(&ui, .Down, at) // A new press arrives in the same poll as the swipe's release.
-	if !testing.expect(t, len(media_jobs) == 0, "a swipe's release cannot activate a new press") {return}
+	if !testing.expect(
+		t,
+		len(media_jobs) == 0,
+		"a swipe's release cannot activate a new press",
+	) {return}
 	finger(&ui, .Up, at)
 	if !testing.expect_value(t, len(media_jobs), 1) {return}
 	testing.expect_value(t, media_jobs[0].key, url)
 	testing.expect_value(t, media_jobs[0].external_gif, External_Gif.Manual)
 	loading := false
 	for command in layout(&ui) {
-		if command.kind == .Text && command.text.text == "Loading GIF from GIPHY…" {loading = true}
+		if command.kind == .Text &&
+		   command.text.text == "Loading GIF from GIPHY…" {loading = true}
 	}
 	testing.expect(t, loading, "the GIF shows loading feedback before the worker starts")
 	testing.expect(t, !ui.prefs.auto_load_gifs && !ui.prefs.link_previews)
@@ -405,10 +447,10 @@ gif_send_failure :: proc(t: ^testing.T) {
 	testing.expect(t, len(ui.pending) == 0, "dismissal must not publish a late GIF")
 }
 
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=gif_keyboard
+// SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:gif_keyboard
 @(test)
 gif_keyboard :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "gif_keyboard" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(900, 760, "GIF keyboard regression"); defer rl.CloseWindow()
 	old_threads, old_done, old_ticket := send_threads, sends_done, send_ticket

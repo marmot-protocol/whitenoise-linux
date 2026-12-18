@@ -21,11 +21,15 @@ if [ "${1:-}" = sources ]; then exit 0; fi
 source "$HERE/scripts/build-cache.sh"
 CC_BIN="${CC:-cc}"
 CXX_BIN="${CXX:-c++}"
-TRANS_ID="$(uname -sm); $($CC_BIN --version | head -n 1); $($CXX_BIN --version | head -n 1); $(cmake --version | head -n 1); $(pkg-config --cflags --libs libcurl glib-2.0 libcrypto); ${CFLAGS:-}; ${CXXFLAGS:-}; ${CPPFLAGS:-}; ${LDFLAGS:-}"
+PKG_CONFIG_BIN="$(command -v pkg-config)"
+TRANS_ID="$(uname -sm); $($CC_BIN --version | head -n 1); $($CXX_BIN --version | head -n 1); $(cmake --version | head -n 1); $PKG_CONFIG_BIN; $("$PKG_CONFIG_BIN" --cflags --libs libcurl glib-2.0); ${CFLAGS:-}; ${CXXFLAGS:-}; ${CPPFLAGS:-}; ${LDFLAGS:-}"
 TRANS_KEY="$(build_cache_key "$TRANS_ID" \
   "$HERE/scripts/build-translation.sh" \
   "$HERE/scripts/translation" \
   "$HERE/app/translate.cpp" \
+  "$HERE/app/speech_download.h" \
+  "$HERE/app/network_proxy.h" \
+  "$HERE/app/proxy_credentials.h" \
   "$HERE/app/helper_ipc.c" \
   "$HERE/app/helper_ipc.h" \
   "$HERE/vendor/llama.cpp/.wn-source" \
@@ -35,6 +39,7 @@ if build_cache_fresh "$TRANS_KEY" "$HERE/build/translation.stamp" "$HERE/build/w
 fi
 rm -f "$HERE/build/translation.stamp"
 cmake -S "$HERE/scripts/translation" -B "$HERE/build/translation" \
+  -DPKG_CONFIG_EXECUTABLE:FILEPATH="$PKG_CONFIG_BIN" -U '*TRANSLATION_IO*' \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="$CC_BIN" \
   -DCMAKE_CXX_COMPILER="$CXX_BIN"
 # The model graph sources can exhaust RAM under an unrestricted -j. Keep this

@@ -25,7 +25,7 @@ press_composer_enter :: proc(
 
 @(test)
 composer_enter_orders_submission_and_navigation :: proc(t: ^testing.T) {
-	if !test_isolated("composer_enter_orders_submission_and_navigation") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(900, 700, "Composer key order")
 	defer rl.CloseWindow()

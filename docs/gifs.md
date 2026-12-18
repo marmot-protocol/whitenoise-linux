@@ -67,13 +67,13 @@ With automatic loading off, choose **Load GIF** in the message. Loading the GIF 
 Run the parser and storage check with:
 
 ```sh
-tests/odin.sh app -define:ODIN_TEST_NAMES=gif_data
+tests/odin.sh app -- -tests:gif_data
 ```
 
 Run the picker, typing, and layout check with:
 
 ```sh
-SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=gif_keyboard
+SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:gif_keyboard
 ```
 
 Add `WN_TEST_GIF_LIVE=1` to also verify keyless search and a real GIF download. The fixture writes screenshots under `/tmp/wn-gifs-*.png` and never sends a message.

@@ -14,10 +14,10 @@ import "core:time"
 import "nendo"
 import rl "sdlrl"
 
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -define:WN_PERF=true -define:ODIN_TEST_NAMES=contacts_layout
+// SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:contacts_layout
 @(test)
 contacts_layout :: proc(t: ^testing.T) {
-	when !#config(WN_PERF, false) {return}
+	if !test_isolated(.Benchmark) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1200, 800, "Contacts regression")
 	defer rl.CloseWindow()
@@ -216,7 +216,7 @@ search_obsolete_filters :: proc(t: ^testing.T) {
 
 @(test)
 timeline_scope_changes :: proc(t: ^testing.T) {
-	if !test_isolated("timeline_scope_changes") {return}
+	if !test_isolated() {return}
 	// Worker results use the process allocator, as in the running app.
 	context.allocator = runtime.default_context().allocator
 	old := timeline_job
@@ -317,7 +317,7 @@ edit_completion_scope :: proc(t: ^testing.T) {
 // SDL and nendo globals need a dedicated run, as with performance_layout.
 @(test)
 performance_sidebar :: proc(t: ^testing.T) {
-	when !#config(WN_PERF, false) {return}
+	if !test_isolated(.Benchmark) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1200, 800, "Sidebar regression")
 	defer rl.CloseWindow()

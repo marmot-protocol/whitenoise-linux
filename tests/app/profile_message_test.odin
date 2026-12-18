@@ -7,7 +7,7 @@ import rl "sdlrl"
 
 @(test)
 profile_message_layout :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "profile_message_layout" {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1024, 700, "Profile message")
 	defer rl.CloseWindow()

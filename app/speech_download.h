@@ -1,5 +1,4 @@
 // Shared by the speech and translation helpers; each supplies its manifest.
-#include <openssl/evp.h>
 #include <glib/gstdio.h>
 #include "network_proxy.h"
 #ifndef WN_MODEL_URL
@@ -14,24 +13,14 @@ static int valid_file(const char *path, const ModelFile *model) {
     if (!file) {
         return 0;
     }
-    EVP_MD_CTX *sum = EVP_MD_CTX_new();
-    int ok = sum && EVP_DigestInit_ex(sum, EVP_sha256(), NULL) == 1;
+    GChecksum *sum = g_checksum_new(G_CHECKSUM_SHA256);
     unsigned char buf[65536];
     size_t n;
-    while (ok && (n = fread(buf, 1, sizeof(buf), file)) > 0) {
-        ok = EVP_DigestUpdate(sum, buf, n) == 1;
+    while ((n = fread(buf, 1, sizeof(buf), file)) > 0) {
+        g_checksum_update(sum, buf, n);
     }
-    unsigned char digest[EVP_MAX_MD_SIZE];
-    unsigned int length = 0;
-    ok = ok && !ferror(file) && EVP_DigestFinal_ex(sum, digest, &length) == 1 && length == 32;
-    EVP_MD_CTX_free(sum);
-    if (ok) {
-        char hex[65];
-        for (unsigned int i = 0; i < length; ++i) {
-            snprintf(hex + i * 2, 3, "%02x", digest[i]);
-        }
-        ok = !strcmp(hex, model->sha256);
-    }
+    int ok = !ferror(file) && !strcmp(g_checksum_get_string(sum), model->sha256);
+    g_checksum_free(sum);
     fclose(file);
     return ok;
 }

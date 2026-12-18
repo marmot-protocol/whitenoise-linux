@@ -223,6 +223,7 @@ forward_modal :: proc(ui: ^Ui_State) {
 Forward_Job :: struct {
 	client:          ^marmot.Client,
 	account, source: cstring,
+	msg_id:          cstring,
 	refs:            []marmot.Media_Attachment_Reference,
 	emoji:           []string, // NIP-30 shortcode per ref, "" for ordinary attachments
 	emoji_set:       []string, // the set address its emoji tag names, ""
@@ -252,6 +253,7 @@ forward_snapshot :: proc(ui: ^Ui_State, client: ^marmot.Client) -> ^Forward_Job 
 	if !timeline_group_matches(ui, ui.fwd_source) {return job}
 	if record := timeline_record(ui.fwd_source, ui.fwd_msg); record != nil && !record.deleted {
 		job.invalid = record.media_len == 0
+		job.msg_id = strings.clone_to_cstring(ui.fwd_msg)
 		job.refs = make([]marmot.Media_Attachment_Reference, record.media_len)
 		job.emoji = make([]string, record.media_len)
 		job.emoji_set = make([]string, record.media_len)
@@ -284,7 +286,7 @@ forward_free :: proc(job: ^Forward_Job) {
 	for code in job.emoji {delete(code)}
 	for set in job.emoji_set {delete(set)}
 	delete(job.emoji); delete(job.emoji_set)
-	delete(job.refs); delete(job.account); delete(job.source); free(job)
+	delete(job.refs); delete(job.account); delete(job.source); delete(job.msg_id); free(job)
 }
 
 @(private)
@@ -303,16 +305,6 @@ forward_attachment :: proc(
 		emoji_set  = strings.clone(emoji_set),
 	}
 	copy(att.data, bytes)
-	if verification.kind == .ZIP &&
-	   verification.open_class == .ARCHIVE &&
-	   is_xdc_name(strings.to_lower(string(result.file_name), context.temp_allocator)) {
-		if arc := xdc_archive_open(bytes); arc != nil {
-			arc.data = nil
-			arc_view_free(arc)
-			att.name = strings.concatenate({strings.trim_suffix(name, ".zip"), ".xdc"})
-			return att
-		}
-	}
 	att.name = strings.clone(name != "" ? name : "attachment")
 	return att
 }
@@ -329,7 +321,15 @@ forward_worker :: proc(t: ^thread.Thread) {
 	if job.invalid {return}
 	for &reference, i in job.refs {
 		result: ^marmot.Media_Download_Result
-		if marmot.download_media(job.client, job.account, job.source, &reference, &result) != .OK {
+		if marmot.download_media(
+			   job.client,
+			   job.account,
+			   job.source,
+			   job.msg_id,
+			   &reference,
+			   &result,
+		   ) !=
+		   .OK {
 			fmt.eprintfln("forward: download failed: %s", marmot.last_error())
 			forward_payload_clear(job)
 			return

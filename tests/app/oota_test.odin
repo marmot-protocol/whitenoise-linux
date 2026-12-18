@@ -16,7 +16,7 @@ SMB_EVENT :: `{"id":"1559055d1fbec8bd53d7e2d3cba17f2bda97768a9b19c13925860f10646
 
 @(test)
 oota_event_parse :: proc(t: ^testing.T) {
-	if !OOTA_SUPPORTED {return}
+	if !test_available(OOTA_SUPPORTED) {return}
 	_, ref := nostr_at(SMB_REF, 0)
 	wire := fmt.tprintf(`["EVENT","wn",%s]`, SMB_EVENT)
 	card := nev_parse(transmute([]u8)wire, .Message, ref.key)
@@ -36,7 +36,7 @@ oota_event_parse :: proc(t: ^testing.T) {
 
 @(test)
 oota_malformed_tags :: proc(t: ^testing.T) {
-	if !OOTA_SUPPORTED {return}
+	if !test_available(OOTA_SUPPORTED) {return}
 	valid :: `["note","71","0.5"],["note","83","1.5"],["note","89","4"]`
 	for input in ([?]struct {
 			tags: string,
@@ -55,7 +55,7 @@ oota_malformed_tags :: proc(t: ^testing.T) {
 
 @(test)
 oota_player :: proc(t: ^testing.T) {
-	if !test_isolated("oota_player") || !OOTA_SUPPORTED {return}
+	if !test_isolated(available = OOTA_SUPPORTED) {return}
 	context.allocator = runtime.default_context().allocator
 	if os.get_env("SDL_AUDIO_DRIVER", context.temp_allocator) == "" {
 		os.set_env("SDL_AUDIO_DRIVER", "dummy")

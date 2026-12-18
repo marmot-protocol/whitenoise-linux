@@ -345,7 +345,7 @@ escape_keeps_draft :: proc(t: ^testing.T) {
 
 @(test)
 escape_during_chat_job :: proc(t: ^testing.T) {
-	if !test_isolated("escape_during_chat_job") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	memory: []u8
 	init_layout(&memory, 32768, {1000, 700})

@@ -10,9 +10,7 @@ import rl "sdlrl"
 // SDL rendering tests run separately because the renderer is global.
 @(test)
 wallpaper_proportions :: proc(t: ^testing.T) {
-	if !test_isolated("wallpaper_proportions") {
-		return
-	}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	home, err := os.make_directory_temp("", "wn-wallpaper", context.temp_allocator)
 	if !testing.expect(t, err == nil) {

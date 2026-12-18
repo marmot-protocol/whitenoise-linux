@@ -3,7 +3,6 @@ package main
 import marmot "../marmot"
 import "base:runtime"
 import "core:fmt"
-import "core:os"
 import "core:strings"
 import "core:testing"
 import "nendo"
@@ -12,31 +11,8 @@ import rl "sdlrl"
 @(test)
 markdown_newlines :: proc(t: ^testing.T) {
 	context.allocator = runtime.default_context().allocator
-	dir, err := os.make_directory_temp("/tmp", "wn-newlines-*", context.temp_allocator)
-	if !testing.expect_value(t, err, nil) {return}
-	defer os.remove_all(dir)
-	deployment: ^marmot.Deployment
-	if !testing.expect_value(
-		t,
-		marmot.deployment_white_noise(&deployment),
-		marmot.Status.OK,
-	) {return}
-	defer marmot.deployment_free(deployment)
-	client: ^marmot.Client
-	store := vault_secret_store()
-	if !testing.expect_value(
-		t,
-		marmot.client_new_with_secret_store(
-			strings.clone_to_cstring(dir, context.temp_allocator),
-			nil,
-			0,
-			&store,
-			deployment,
-			&client,
-		),
-		marmot.Status.OK,
-	) {return}
-	defer marmot.client_free(client)
+	client, _ := temp_test_client(t)
+	if client == nil {return}
 	source :: `Engine issues filed:
 #1 31 relative doc links point outside the repo and 404 on the forge: https://git.rctngl.lol/rctngl/engine/issues/1
 #2 build the CI test image once and push it to the forge registry: https://git.rctngl.lol/rctngl/engine/issues/2
@@ -56,7 +32,7 @@ The doc links and CI ones are mine; the rest are yours.`
 	marmot.markdown_document_free(doc)
 	defer blocks_free(blocks)
 	testing.expect_value(t, blocks[0].text, source)
-	if #config(ODIN_TEST_NAMES, "") != "markdown_newlines" {return}
+	if !test_isolated(.Visual) {return}
 	rl.InitWindow(1500, 650, "Markdown newlines")
 	defer rl.CloseWindow()
 	UI_ZOOM, UI_SCALE = 1, 1

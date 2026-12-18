@@ -26,7 +26,13 @@ load_timeline :: proc(client: ^marmot.Client, ui: ^Ui_State, search: string = ""
 	// Local hides, completed sends, media retries, and profile changes only
 	// need to re-project the retained snapshot. Wire changes arrive via next.
 	if timeline_page != nil {
-		timeline_apply(client, ui, timeline_page, cached = ui.timeline_loading, preserve_scroll = true)
+		timeline_apply(
+			client,
+			ui,
+			timeline_page,
+			cached = ui.timeline_loading,
+			preserve_scroll = true,
+		)
 	}
 }
 
@@ -118,8 +124,6 @@ timeline_apply :: proc(
 	ui.messages_hold_media = hold_media
 	defer append(&retired_messages, ..previous)
 	clear(&ui.messages)
-	if !cached {xdc_collect_begin()}
-	defer if !cached {xdc_collect_end()}
 	for i in 0 ..< page.messages_len {
 		record := &page.messages[i]
 		origin_group := record.group_id_hex != nil ? string(record.group_id_hex) : group_id
@@ -156,13 +160,8 @@ timeline_apply :: proc(
 			continue
 		}
 
-		// Webxdc state updates feed the running app and never render as rows.
-		if class == .Webxdc {
-			if !cached {
-				if session, payload, ok := xdc_decode(plaintext); ok {xdc_collect(session, payload)}
-			}
-			continue
-		}
+		// Keep legacy app state out of the conversation.
+		if class == .Webxdc {continue}
 
 		// System rows use the same mention chips as message bodies.
 		// Member additions also keep the subject for the wave button.
@@ -176,18 +175,18 @@ timeline_apply :: proc(
 			subject := sys.subject_account_id_hex != nil ? string(sys.subject_account_id_hex) : ""
 			is_add := kind == "member_added" && len(subject) > 0
 			msg := Msg_Ui {
-				id            = strings.clone(id_str),
-				group         = strings.clone(origin_group),
-				body          = strings.clone(system_text(profile_client, sys)),
-				sys_text      = hold_media ? "" : strings.clone(system_text(client, sys, .Mentions)),
-				at            = format_when(record.timeline_at),
-				at_full       = format_full(record.timeline_at),
-				day           = format_day(record.timeline_at),
-				sort_at       = record.timeline_at,
-				system        = true,
-				membership_change = (kind == "member_added" || kind == "member_removed") &&
-				                    message_origin_view(record).kind == .None,
-				read_markable = timeline_record_markable(record),
+				id                = strings.clone(id_str),
+				group             = strings.clone(origin_group),
+				body              = strings.clone(system_text(profile_client, sys)),
+				sys_text          = hold_media ? "" : strings.clone(system_text(client, sys, .Mentions)),
+				at                = format_when(record.timeline_at),
+				at_full           = format_full(record.timeline_at),
+				day               = format_day(record.timeline_at),
+				sort_at           = record.timeline_at,
+				system            = true,
+				membership_change = (kind == "member_added" ||
+					kind == "member_removed") && message_origin_view(record).kind == .None,
+				read_markable     = timeline_record_markable(record),
 			}
 			if is_add {
 				msg.sys_added_hex = strings.clone(subject)
@@ -211,7 +210,8 @@ timeline_apply :: proc(
 			info := hold_media ? profile_cached(sender) : profile_info(client, sender)
 			label := info.name
 			if len(label) == 0 {
-				label = mine ? "you" : hold_media ? sender_label(sender) : profile_label(client, sender)
+				label =
+					mine ? "you" : hold_media ? sender_label(sender) : profile_label(client, sender)
 			}
 			if nick := ui.nicknames[sender]; len(nick) > 0 && !mine {
 				label = nick
@@ -246,7 +246,8 @@ timeline_apply :: proc(
 		info := hold_media ? profile_cached(sender) : profile_info(client, sender)
 		label := info.name
 		if len(label) == 0 {
-			label = mine ? "you" : hold_media ? sender_label(sender) : profile_label(client, sender)
+			label =
+				mine ? "you" : hold_media ? sender_label(sender) : profile_label(client, sender)
 		}
 		if nick := ui.nicknames[sender]; len(nick) > 0 && !mine {
 			label = nick
@@ -254,7 +255,16 @@ timeline_apply :: proc(
 
 		if old, found := previous_ids[key];
 		   found &&
-		   message_matches(previous[old], record, label, info.pic_url, mine, delivery, delivery_detail, origin) {
+		   message_matches(
+			   previous[old],
+			   record,
+			   label,
+			   info.pic_url,
+			   mine,
+			   delivery,
+			   delivery_detail,
+			   origin,
+		   ) {
 			msg := previous[old]
 			msg.thread_replies = 0
 			append(&ui.messages, msg)
@@ -301,22 +311,22 @@ timeline_apply :: proc(
 		}
 
 		msg := Msg_Ui {
-			id            = strings.clone(id_str),
-			group         = strings.clone(origin_group),
-			kind          = record.kind,
-			sender        = strings.clone(label),
-			sender_id     = strings.clone(sender),
-			pic_url       = strings.clone(info.pic_url),
-			at            = format_when(record.timeline_at),
-			at_full       = format_full(record.timeline_at),
-			day           = format_day(record.timeline_at),
-			sort_at       = record.timeline_at,
-			mine          = mine,
-			read_markable = timeline_record_markable(record),
-			delivery      = delivery,
-			delivery_detail = delivery_detail,
+			id                = strings.clone(id_str),
+			group             = strings.clone(origin_group),
+			kind              = record.kind,
+			sender            = strings.clone(label),
+			sender_id         = strings.clone(sender),
+			pic_url           = strings.clone(info.pic_url),
+			at                = format_when(record.timeline_at),
+			at_full           = format_full(record.timeline_at),
+			day               = format_day(record.timeline_at),
+			sort_at           = record.timeline_at,
+			mine              = mine,
+			read_markable     = timeline_record_markable(record),
+			delivery          = delivery,
+			delivery_detail   = delivery_detail,
 			sent_time_missing = record.agent_item_first_event_missing,
-			origin        = message_origin_clone(origin),
+			origin            = message_origin_clone(origin),
 		}
 		if class == .Unsupported {
 			msg.unsupported = true
@@ -492,8 +502,14 @@ timeline_apply :: proc(
 					previous[old].visible_since, previous[old].arrived_at, previous[old].attention
 			}
 		}
-		if live_at != {} && !page.has_more_after && !found && msg.id != "" &&
-		   !msg.mine && !msg.deleted && msg.origin.kind == .None && !ui.blocked[msg.sender_id] {
+		if live_at != {} &&
+		   !page.has_more_after &&
+		   !found &&
+		   msg.id != "" &&
+		   !msg.mine &&
+		   !msg.deleted &&
+		   msg.origin.kind == .None &&
+		   !ui.blocked[msg.sender_id] {
 			if msg.system {
 				if msg.membership_change {msg.arrived_at, msg.attention = arrived_at, true}
 			} else {
@@ -722,8 +738,11 @@ timeline_group_matches :: proc(ui: ^Ui_State, group: string) -> bool {
 
 @(private)
 message_is_unread_anchor :: proc(ui: ^Ui_State, msg: Msg_Ui) -> bool {
-	return ui.unread_mark_id != "" && msg.id == ui.unread_mark_id &&
-	       (msg.group == "" || msg.group == message_group(ui))
+	return(
+		ui.unread_mark_id != "" &&
+		msg.id == ui.unread_mark_id &&
+		(msg.group == "" || msg.group == message_group(ui)) \
+	)
 }
 
 @(private)
@@ -734,7 +753,7 @@ message_scope_key :: proc(group, id: string) -> string {
 @(private)
 message_hidden :: proc(hidden: map[string]bool, group, id: string) -> bool {
 	if len(hidden) == 0 {return false}
-	if hidden[id] {return true} // Entries written before hides carried a group.
+	if hidden[id] {return true} 	// Entries written before hides carried a group.
 	if group == "" {return false}
 	key: [129]u8
 	n := len(group) + 1 + len(id)
@@ -1008,7 +1027,9 @@ read_own_profile :: proc(client: ^marmot.Client, account: cstring, p: ^Profile_U
 
 	meta: ^marmot.User_Profile_Metadata
 	if marmot.user_profile(client, account, &meta) == .OK && meta != nil {
-		p.username = strings.clone(profile_handle(string(meta.name), string(meta.display_name), p.name))
+		p.username = strings.clone(
+			profile_handle(string(meta.name), string(meta.display_name), p.name),
+		)
 		p.about = strings.clone(string(meta.about))
 		p.nip05 = strings.clone(string(meta.nip05))
 		p.lud16 = strings.clone(string(meta.lud16))

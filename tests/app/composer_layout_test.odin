@@ -8,10 +8,10 @@ import "core:testing"
 import "nendo"
 import rl "sdlrl"
 
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=composer_layout
+// SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:composer_layout
 @(test)
 composer_layout :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "composer_layout" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1200, 800, "Composer regression")
 	defer rl.CloseWindow()

@@ -71,13 +71,10 @@ hn_worker :: proc(key: string) {
 	defer frame_wake()
 	url := fmt.aprintf("https://hacker-news.firebaseio.com/v0/item/%s.json", key)
 	defer delete(url)
-	state, out, _, err := tool_exec(
-		{command = {curl_path(), "-sf", "--max-time", "10", "--max-filesize", "1048576", url}},
-		context.allocator,
-	)
+	out := http_get(url, 1 << 20, 10)
 	defer delete(out)
 	card: Hn_Card
-	if err == nil && state.exit_code == 0 {card = hn_parse(out)}
+	if out != nil {card = hn_parse(out)}
 	sync.lock(&hn_mutex)
 	append(&hn_fresh, struct {
 		key:  string,

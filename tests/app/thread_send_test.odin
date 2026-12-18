@@ -184,7 +184,7 @@ thread_poll_canonical_tags :: proc(t: ^testing.T) {
 
 @(test)
 poll_keeps_reselected_reply :: proc(t: ^testing.T) {
-	if !test_isolated("poll_keeps_reselected_reply") {return}
+	if !test_isolated() {return}
 	for selection in ([]u64{1, 3}) {
 		ui := Ui_State {
 			poll_open      = true,
@@ -204,7 +204,7 @@ poll_keeps_reselected_reply :: proc(t: ^testing.T) {
 
 @(test)
 thread_offline_retry_preflights_destination :: proc(t: ^testing.T) {
-	if !test_isolated("thread_offline_retry_preflights_destination") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	home, err := os.make_directory_temp("", "wn-thread-retry-*", context.temp_allocator)
 	if !testing.expect_value(t, err, nil) {return}
@@ -213,28 +213,9 @@ thread_offline_retry_preflights_destination :: proc(t: ^testing.T) {
 	data_home = home
 	defer {vault_lock(); data_home = previous_home}
 	if !testing.expect_value(t, vault_create("disposable-test-password"), Vault_Err.None) {return}
-	deployment: ^marmot.Deployment
-	if !testing.expect_value(t, restore_test_deployment(&deployment), marmot.Status.OK) {return}
-	defer marmot.deployment_free(deployment)
-	client: ^marmot.Client
-	store := vault_secret_store()
-	options := marmot.Client_Options {
-		store        = &store,
-		relay_policy = .ALLOW_LOOPBACK,
-	}
-	relays := []cstring{"wss://127.0.0.1:9"}
-	if !testing.expect_value(
-		t,
-		marmot.client_new_with_configuration(
-			strings.clone_to_cstring(home, context.temp_allocator),
-			raw_data(relays),
-			uint(len(relays)),
-			&options,
-			deployment,
-			&client,
-		),
-		marmot.Status.OK,
-	) {return}
+	relays := []cstring{TEST_RELAY}
+	client := test_client_open(t, home, relays)
+	if client == nil {return}
 	defer marmot.client_free(client)
 	identity: rawptr
 	if !testing.expect_value(

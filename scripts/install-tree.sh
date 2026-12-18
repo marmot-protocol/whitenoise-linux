@@ -67,13 +67,8 @@ if [ -n "$SPEECH" ]; then
   mkdir -p "$LIB/tts-lib"
   cp "$HERE/build/tts-lib/"*.so "$LIB/tts-lib/"
 fi
-# The webxdc host process, only when webkit2gtk was present at build time.
-# Never ship it on OpenBSD, including leftovers from earlier installs.
-if [ "$(uname -s)" = OpenBSD ]; then
-  rm -f "$LIB/wn-webview"
-elif [ -x "$HERE/build/wn-webview" ]; then
-  cp "$HERE/build/wn-webview" "$LIB/"
-fi
+# Remove the retired viewer on upgrades.
+rm -f "$LIB/wn-webview"
 # Every selectable set: emoji/<set>/ tiles plus the emoji/<set>.bin pack.
 cp -r "$HERE/vendor/emoji" "$RES/"
 if [ "$(uname -s)" = OpenBSD ]; then

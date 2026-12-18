@@ -10,7 +10,7 @@ import rl "sdlrl"
 video_tile_bounds :: proc(t: ^testing.T) {
 	sync.lock(&nendo_test_mutex)
 	defer sync.unlock(&nendo_test_mutex)
-	render := #config(ODIN_TEST_NAMES, "") == "video_tile_bounds"
+	render := test_focused()
 	if render {
 		rl.InitWindow(800, 800, "Video regression")
 		UI_ZOOM, UI_SCALE = 1, 1

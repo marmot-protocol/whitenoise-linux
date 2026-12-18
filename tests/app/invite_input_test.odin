@@ -12,7 +12,7 @@ import rl "sdlrl"
 // SDL and nendo own process globals. The canonical suite runs this alone.
 @(test)
 invite_input_dispatch :: proc(t: ^testing.T) {
-	if !test_isolated("invite_input_dispatch") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1024, 700, "Invite input")
 	defer rl.CloseWindow()
@@ -164,27 +164,8 @@ invite_input_dispatch :: proc(t: ^testing.T) {
 	dir, err := os.make_directory_temp("", "wn-invite-input-*", context.temp_allocator)
 	if !testing.expect_value(t, err, nil) {return}
 	defer os.remove_all(dir)
-	deployment: ^marmot.Deployment
-	if !testing.expect_value(
-		t,
-		marmot.deployment_white_noise(&deployment),
-		marmot.Status.OK,
-	) {return}
-	defer marmot.deployment_free(deployment)
-	client: ^marmot.Client
-	store := vault_secret_store()
-	if !testing.expect_value(
-		t,
-		marmot.client_new_with_secret_store(
-			strings.clone_to_cstring(dir, context.temp_allocator),
-			nil,
-			0,
-			&store,
-			deployment,
-			&client,
-		),
-		marmot.Status.OK,
-	) {return}
+	client := test_client_open(t, dir)
+	if client == nil {return}
 	defer marmot.client_free(client)
 
 	for focus in ([]Focus{.Invite, .Rename}) {

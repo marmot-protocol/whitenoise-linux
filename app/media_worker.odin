@@ -30,7 +30,6 @@ Media_Kind :: enum {
 	Loop,
 	Audio,
 	Pdf,
-	Xdc,
 	Arc,
 	Torrent,
 	Text,
@@ -70,6 +69,7 @@ Media_Job :: struct {
 	client:         ^marmot.Client,
 	account, group: cstring,
 	key:            string,
+	msg_id:         string,
 	reference:      marmot.Media_Attachment_Reference,
 	kind:           Media_Kind,
 	color:          rl.Color,
@@ -101,13 +101,6 @@ media_kind :: proc(name, mime: string) -> Media_Kind {
 	if is_video_name(lower) || strings.has_prefix(mime, "video/") {return .Video}
 	if strings.has_prefix(mime, "audio/") {return .Audio}
 	if strings.has_suffix(lower, ".pdf") || mime == "application/pdf" {return .Pdf}
-	if is_xdc_name(lower) {
-		when ODIN_OS == .OpenBSD {
-			return .File
-		} else {
-			return .Xdc
-		}
-	}
 	for ext in ([]string{".zip", ".rar", ".7z", ".tar", ".tgz", ".txz", ".tbz2"}) {
 		if strings.has_suffix(lower, ext) {return .Arc}
 	}
@@ -186,8 +179,6 @@ media_cached :: proc(kind: Media_Kind, key: string) -> (rawptr, bool) {
 		v, ok := video_views[Media_Key{key, kind}]; return v, ok
 	case .Pdf:
 		v, ok := pdf_views[key]; return v, ok
-	case .Xdc:
-		v, ok := xdc_views[key]; return v, ok
 	case .Arc:
 		v, ok := arc_views[key]; return v, ok
 	case .Torrent:
@@ -254,7 +245,7 @@ reply_image_load :: proc(
 		   ) {continue}
 		key := ref.plaintext_sha256 != nil ? string(ref.plaintext_sha256) : name
 		if _, seen := media_cached(.Image, key); !seen {
-			media_enqueue(client, account, group, ref, .Image, key)
+			media_enqueue(client, account, group, string(preview.message_id_hex), ref, .Image, key)
 		}
 		return strings.clone(key)
 	}
@@ -314,7 +305,7 @@ media_attach :: proc(
 			}
 		}
 	}
-	if !seen {media_enqueue(client, account, group, ref, kind, cache_key)}
+	if !seen {media_enqueue(client, account, group, msg.id, ref, kind, cache_key)}
 	if seen || kind == .Emoji {media_ready(&slot, view)}
 	append(&msg.attachments, slot)
 }
@@ -346,8 +337,6 @@ media_ready :: proc(slot: ^Att_Slot, view: rawptr) {
 		slot.view = (^Video_View)(view)
 	case .Pdf:
 		slot.view = (^Pdf_View)(view)
-	case .Xdc:
-		slot.view = (^Xdc_View)(view)
 	case .Arc:
 		slot.view = (^Arc_View)(view)
 	case .Torrent:
@@ -368,6 +357,7 @@ media_ready :: proc(slot: ^Att_Slot, view: rawptr) {
 media_enqueue :: proc(
 	client: ^marmot.Client,
 	account, group: cstring,
+	msg_id: string,
 	ref: ^marmot.Media_Attachment_Reference,
 	kind: Media_Kind,
 	key: string,
@@ -380,6 +370,7 @@ media_enqueue :: proc(
 		account   = strings.clone_to_cstring(string(account)),
 		group     = strings.clone_to_cstring(string(group)),
 		key       = strings.clone(key),
+		msg_id    = strings.clone(msg_id),
 		reference = media_ref_clone(ref),
 		kind      = kind,
 		color     = nendo_color(TEXT),
@@ -489,6 +480,7 @@ reaction_emoji_ref :: proc(job: ^Media_Job) -> (found: bool, url: string) {
 		for locator in ref.locators[:ref.locators_len] {
 			if string(locator.value) == url {
 				job.reference = media_ref_clone(ref)
+				job.msg_id = strings.clone(id)
 				return true, url
 			}
 		}
@@ -553,7 +545,7 @@ media_worker :: proc(t: ^thread.Thread) {
 			}
 		}
 		ok: bool
-		bytes, ok = media_load(job.client, job.account, job.group, &job.reference)
+		bytes, ok = media_load(job.client, job.account, job.group, job.msg_id, &job.reference)
 		if !ok {return}
 	}
 	decode_start := time.tick_now()
@@ -602,9 +594,6 @@ media_worker :: proc(t: ^thread.Thread) {
 		bytes = nil // the view owns the stream
 	case .Pdf:
 		job.view = pdf_view_make(bytes, .Prepare)
-	case .Xdc:
-		job.view = xdc_view_make(bytes, string(job.reference.display_name), .Prepare)
-		if job.view != nil {bytes = nil}
 	case .Arc:
 		arc := arc_view_make(bytes)
 		if arc != nil {
@@ -680,14 +669,6 @@ media_publish :: proc(job: ^Media_Job) {
 		if view !=
 		   nil {view.tex = rl.LoadTextureFromImage(rl.Image{data = raw_data(view.pix), width = view.w, height = view.h})}
 		pdf_views[key] = view
-	case .Xdc:
-		view := (^Xdc_View)(job.view)
-		if view != nil && view.icon_image.data != nil {
-			view.icon = rl.LoadTextureFromImage(view.icon_image)
-			rl.UnloadImage(view.icon_image)
-			view.icon_image = {}
-		}
-		xdc_views[key] = view
 	case .Arc:
 		arc_views[key] = (^Arc_View)(job.view)
 	case .Torrent:
@@ -707,6 +688,7 @@ media_publish :: proc(job: ^Media_Job) {
 media_job_free :: proc(job: ^Media_Job) {
 	delete(job.account)
 	delete(job.group)
+	delete(job.msg_id)
 	media_ref_free(&job.reference)
 	delete_key(&media_inflight, Media_Key{job.key, job.kind})
 	delete(job.key)

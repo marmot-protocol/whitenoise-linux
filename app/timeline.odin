@@ -1734,9 +1734,6 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 				case ^Tor_View:
 					tor_tile(view, id, msg.id, att, slot.name, msg.group)
 
-				// Webxdc app tiles: icon + name, no execution.
-				case ^Xdc_View:
-					xdc_tile(view, id, msg.id, att, slot.name, msg.group)
 
 				// NES cartridge tiles: Play runs it in the player modal.
 				case ^Nes_View:

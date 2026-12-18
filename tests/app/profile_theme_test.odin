@@ -75,7 +75,7 @@ profile_theme_and_shapes :: proc(t: ^testing.T) {
 
 @(test)
 profile_theme_layout :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "profile_theme_layout" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1100, 950, "Profile themes")
 	defer rl.CloseWindow()

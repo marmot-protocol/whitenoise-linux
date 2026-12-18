@@ -5,12 +5,12 @@ import "core:testing"
 import "nendo"
 import rl "sdlrl"
 
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=sticker_input_validation
+// SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:sticker_input_validation
 // Exercise the real Add pack controls. Blank input fails at once; MDK parses
 // everything else, so a lookup shows progress until it returns.
 @(test)
 sticker_input_validation :: proc(t: ^testing.T) {
-	if !test_isolated("sticker_input_validation") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(900, 760, "Sticker validation")
 	defer rl.CloseWindow()

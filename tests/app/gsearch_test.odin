@@ -456,31 +456,10 @@ gs_jump_leaves_settings :: proc(t: ^testing.T) {
 // Runs in an isolated SDL process; also writes screenshots for visual review.
 @(test)
 gs_viewport :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "gs_viewport" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
-	dir, err := os.make_directory_temp("", "wn-search-viewport-*", context.temp_allocator)
-	if !testing.expect_value(t, err, nil) {return}
-	defer os.remove_all(dir)
-	deployment: ^marmot.Deployment
-	if !testing.expect_value(
-		t,
-		marmot.deployment_white_noise(&deployment),
-		marmot.Status.OK,
-	) {return}
-	defer marmot.deployment_free(deployment)
-	client: ^marmot.Client
-	if !testing.expect_value(
-		t,
-		marmot.client_new(
-			strings.clone_to_cstring(dir, context.temp_allocator),
-			nil,
-			0,
-			deployment,
-			&client,
-		),
-		marmot.Status.OK,
-	) {return}
-	defer marmot.client_free(client)
+	client, _ := temp_test_client(t)
+	if client == nil {return}
 
 	rl.InitWindow(740, 700, "Global search")
 	defer rl.CloseWindow()
@@ -619,7 +598,7 @@ gs_viewport :: proc(t: ^testing.T) {
 
 @(test)
 gs_virtual_results :: proc(t: ^testing.T) {
-	if !test_isolated("gs_virtual_results") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(900, 800, "Global search results")
 	defer rl.CloseWindow()
@@ -770,7 +749,7 @@ gs_virtual_results :: proc(t: ^testing.T) {
 
 @(test)
 gs_keyboard_results :: proc(t: ^testing.T) {
-	if !test_isolated("gs_keyboard_results") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(390, 470, "Keyboard search")
 	defer rl.CloseWindow()
@@ -894,7 +873,7 @@ gs_keyboard_results :: proc(t: ^testing.T) {
 
 @(test)
 gs_reopens_sender_filter :: proc(t: ^testing.T) {
-	if !test_isolated("gs_reopens_sender_filter") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	memory: []u8
 	previous := nendo.current_context()
@@ -957,29 +936,10 @@ gs_reopens_sender_filter :: proc(t: ^testing.T) {
 
 @(test)
 gs_reloads_stale_sender_catalog :: proc(t: ^testing.T) {
-	if !test_isolated("gs_reloads_stale_sender_catalog") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
-	dir, err := os.make_directory_temp("", "wn-search-catalog-*", context.temp_allocator)
-	if !testing.expect_value(t, err, nil) {return}
-	defer os.remove_all(dir)
-	deployment: ^marmot.Deployment
-	if !testing.expect_value(t, marmot.deployment_white_noise(&deployment), .OK) {return}
-	defer marmot.deployment_free(deployment)
-	client: ^marmot.Client
-	store := vault_secret_store()
-	if !testing.expect_value(
-		t,
-		marmot.client_new_with_secret_store(
-			strings.clone_to_cstring(dir, context.temp_allocator),
-			nil,
-			0,
-			&store,
-			deployment,
-			&client,
-		),
-		.OK,
-	) {return}
-	defer marmot.client_free(client)
+	client, _ := temp_test_client(t)
+	if client == nil {return}
 	defer search_stop()
 
 	memory: []u8
@@ -1014,7 +974,7 @@ gs_reloads_stale_sender_catalog :: proc(t: ^testing.T) {
 
 @(test)
 gs_fresh_roster_name_blocks_ambiguous_sender :: proc(t: ^testing.T) {
-	if !test_isolated("gs_fresh_roster_name_blocks_ambiguous_sender") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	defer profile_session_clear()
 	ui := Ui_State {
@@ -1048,7 +1008,7 @@ gs_fresh_roster_name_blocks_ambiguous_sender :: proc(t: ^testing.T) {
 
 @(test)
 gs_catalog_failure :: proc(t: ^testing.T) {
-	if !test_isolated("gs_catalog_failure") {return}
+	if !test_isolated() {return}
 	for error in ([]string{"", "The sender name is ambiguous."}) {
 		ui := Ui_State {
 			account_ref = "account",

@@ -95,7 +95,6 @@ if [ "$target" = linux-arm64 ] || [ "$target" = linux-amd64 ]; then
     # usr/bin or usr/share. An unwrapped aarch64 helper is exec'd by the host.
     for helper in "$root/usr/bin/"* \
       "$root/usr/lib/whitenoise-linux/"wn-* \
-      "$root/usr/lib/whitenoise-linux/curl" \
       "$root/usr/share/whitenoise-linux/"wn-*; do
       [ -f "$helper" ] && [ -x "$helper" ] || continue
       [ "$helper" != "$exe" ] || continue

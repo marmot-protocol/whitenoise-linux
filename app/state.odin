@@ -468,7 +468,6 @@ Att_View :: union {
 	^Gcode_View,
 	^Video_View,
 	^Pdf_View,
-	^Xdc_View,
 	^Arc_View,
 	^Tor_View,
 	^Txt_View,

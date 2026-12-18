@@ -6,7 +6,7 @@ import "core:testing"
 
 @(test)
 translation_revisions :: proc(t: ^testing.T) {
-	when !TRANSLATION_AVAILABLE {return}
+	if !test_available(TRANSLATION_AVAILABLE) {return}
 	ui: Ui_State
 	ui.account_ref = "account"
 	ui.prefs.translation_enabled = true
@@ -39,7 +39,7 @@ translation_revisions :: proc(t: ^testing.T) {
 
 @(test)
 translation_session_cancel :: proc(t: ^testing.T) {
-	when !TRANSLATION_AVAILABLE {return}
+	if !test_available(TRANSLATION_AVAILABLE) {return}
 	ui: Ui_State
 	ui.account_ref = "first-account"
 	ui.prefs.translation_enabled = true
@@ -81,7 +81,7 @@ translation_session_cancel :: proc(t: ^testing.T) {
 
 @(test)
 translation_cancel_download :: proc(t: ^testing.T) {
-	when !TRANSLATION_AVAILABLE {return}
+	if !test_available(TRANSLATION_AVAILABLE) {return}
 	ui: Ui_State
 	ui.account_ref = "account"
 	ui.prefs.translation_enabled = true
@@ -124,7 +124,7 @@ translation_selection :: proc(t: ^testing.T) {
 
 @(test)
 translation_queue_failure :: proc(t: ^testing.T) {
-	when !TRANSLATION_AVAILABLE {return}
+	if !test_available(TRANSLATION_AVAILABLE) {return}
 	ui: Ui_State
 	ui.prefs.translation_enabled = true
 	append(
@@ -146,7 +146,7 @@ translation_queue_failure :: proc(t: ^testing.T) {
 
 @(test)
 translation_audio_sources :: proc(t: ^testing.T) {
-	when !TRANSLATION_AVAILABLE {return}
+	if !test_available(TRANSLATION_AVAILABLE) {return}
 	ui: Ui_State
 	ui.prefs.translation_enabled = true
 	first := Video_View {
@@ -200,7 +200,7 @@ translation_audio_sources :: proc(t: ^testing.T) {
 
 @(test)
 translation_audio_revisions :: proc(t: ^testing.T) {
-	when !TRANSLATION_AVAILABLE {return}
+	if !test_available(TRANSLATION_AVAILABLE) {return}
 	ui: Ui_State
 	ui.prefs.translation_enabled = true
 	view := Video_View {

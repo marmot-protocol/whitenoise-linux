@@ -2,18 +2,18 @@ Keep local epoch changes visible to hosts. Automatic account-devices
 activation changes group capabilities without a timeline row.
 
 diff --git a/crates/marmot-app/src/client/sync.rs b/crates/marmot-app/src/client/sync.rs
-index 119bbd00..23a21e26 100644
+index 8c4e8e9a7..6c06d30a9 100644
 --- a/crates/marmot-app/src/client/sync.rs
 +++ b/crates/marmot-app/src/client/sync.rs
-@@ -2207,6 +2207,7 @@ impl AppClient {
-                         cgka_traits::engine::GroupEvent::LocalGroupCopyTerminated { .. }
-                             | cgka_traits::engine::GroupEvent::LocalGroupCopyRestored { .. }
-                             | cgka_traits::engine::GroupEvent::GroupMemberLeavesRemoved { .. }
-+                            | cgka_traits::engine::GroupEvent::EpochChanged { .. }
-                     )
-                 });
-                 std::sync::Arc::new(native)
-@@ -2442,6 +2443,7 @@ impl AppClient {
+@@ -2915,6 +2915,7 @@ impl AppClient {
+                     cgka_traits::engine::GroupEvent::LocalGroupCopyTerminated { .. }
+                         | cgka_traits::engine::GroupEvent::LocalGroupCopyRestored { .. }
+                         | cgka_traits::engine::GroupEvent::GroupMemberLeavesRemoved { .. }
++                        | cgka_traits::engine::GroupEvent::EpochChanged { .. }
+                 )
+             });
+             std::sync::Arc::new(native)
+@@ -3308,6 +3309,7 @@ impl AppClient {
                              cgka_traits::engine::GroupEvent::LocalGroupCopyTerminated { .. }
                                  | cgka_traits::engine::GroupEvent::LocalGroupCopyRestored { .. }
                                  | cgka_traits::engine::GroupEvent::GroupMemberLeavesRemoved { .. }

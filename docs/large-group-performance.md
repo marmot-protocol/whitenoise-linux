@@ -55,7 +55,7 @@ This runs the benchmark plus the scroll, narrow-layout, nickname, and search che
 
 ```sh
 SDL_VIDEODRIVER=dummy tests/odin.sh app -o:speed \
-  -define:WN_PERF=true -define:ODIN_TEST_NAMES=large_group_layout
+  -- -tests:large_group_layout
 ```
 
 | Command | Also checks |

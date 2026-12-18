@@ -13,7 +13,7 @@ import sdl "vendor:sdl3"
 
 @(test)
 reaction_details_dispatch :: proc(t: ^testing.T) {
-	if !test_isolated("reaction_details_dispatch") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1024, 700, "Reaction details")
 	defer rl.CloseWindow()
@@ -241,7 +241,10 @@ reaction_details_dispatch :: proc(t: ^testing.T) {
 	pixel := [1]marmot.Timeline_Reaction_Emoji {
 		{emoji = ":vector_pixel:", count = 1, senders = raw_data(last[:]), senders_len = 1},
 	}
-	record.reactions = {by_emoji = raw_data(pixel[:]), by_emoji_len = 1}
+	record.reactions = {
+		by_emoji     = raw_data(pixel[:]),
+		by_emoji_len = 1,
+	}
 	timeline_apply(nil, &ui, &page)
 	layout(&ui)
 	pixel_chip := nendo.element(reaction_chip_id(seed, ":vector_pixel:")).rect
@@ -304,7 +307,10 @@ reaction_details_dispatch :: proc(t: ^testing.T) {
 	ui.emoji_sets_job = nil
 	testing.expect(t, shows(commands, "Adding…"), "Add shows its progress")
 	testing.expect(t, !shows(commands, "Add"), "a running Add can't start twice")
-	record.reactions = {by_emoji = raw_data(tallies[:]), by_emoji_len = len(tallies)}
+	record.reactions = {
+		by_emoji     = raw_data(tallies[:]),
+		by_emoji_len = len(tallies),
+	}
 	timeline_apply(nil, &ui, &page)
 	layout(&ui)
 	nendo.set_pointer({chip.rect.x + chip.rect.width / 2, chip.rect.y + chip.rect.height / 2}, .Up)
@@ -545,7 +551,12 @@ reaction_details_dispatch :: proc(t: ^testing.T) {
 	)
 	append(
 		&ui.react_pending,
-		Pending_React{ticket = 1, msg_id = "trailhead", group = "test", emoji = string(wide[len(wide) - 1].emoji)},
+		Pending_React {
+			ticket = 1,
+			msg_id = "trailhead",
+			group = "test",
+			emoji = string(wide[len(wide) - 1].emoji),
+		},
 	)
 	defer delete(ui.react_pending)
 	rows[1].reactions.by_emoji_len -= 1

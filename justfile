@@ -12,6 +12,10 @@ build:
 test:
     @scripts/build.sh test
 
+# Replay search.keyboard or offline.send (WN_OFFLINE_SEED overrides the seed).
+verify feature:
+    @bash tests/verify.sh "$1"
+
 # Reload code in-process, preserving the window and vault unlock.
 dev *args:
     @scripts/dev.sh "$@"

@@ -1,8 +1,6 @@
 package main
 
 import "base:runtime"
-import "core:os"
-import "core:strings"
 import "core:testing"
 import "core:thread"
 import "core:time"
@@ -13,7 +11,7 @@ import rl "sdlrl"
 
 @(test)
 profile_load_switch_and_refresh :: proc(t: ^testing.T) {
-	if !test_isolated("profile_load_switch_and_refresh") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1100, 900, "Profile loading")
 	defer rl.CloseWindow()
@@ -25,21 +23,14 @@ profile_load_switch_and_refresh :: proc(t: ^testing.T) {
 	init_layout(&memory, 32768, {1100, 900})
 	defer delete(memory)
 
-	dir, err := os.make_directory_temp("/tmp", "wn-profile-load-*", context.temp_allocator)
-	if !testing.expect_value(t, err, nil) {return}
-	defer os.remove_all(dir)
-	deployment: ^marmot.Deployment
-	if !testing.expect_value(t, marmot.deployment_white_noise(&deployment), .OK) {return}
-	defer marmot.deployment_free(deployment)
-	client: ^marmot.Client
-	store := vault_secret_store()
-	if !testing.expect_value(t, marmot.client_new_with_secret_store(
-		strings.clone_to_cstring(dir, context.temp_allocator), nil, 0, &store, deployment, &client,
-	), .OK) {return}
-	defer marmot.client_free(client)
+	client, _ := temp_test_client(t)
+	if client == nil {return}
 
 	NPUB :: "npub1klkk3vrzme455yh9rl2jshq7rc8dpegj3ndf82c3ks2sk40dxt7qulx3vt"
-	ui := Ui_State{page = .Profile, account_ref = mention_hex(NPUB)}
+	ui := Ui_State {
+		page        = .Profile,
+		account_ref = mention_hex(NPUB),
+	}
 	g_ui, g_prefs = &ui, &ui.prefs
 	defer {g_ui, g_prefs = nil, nil}
 	defer profile_load_reset(&ui)
@@ -76,7 +67,11 @@ profile_load_switch_and_refresh :: proc(t: ^testing.T) {
 	}
 	if !testing.expect(t, thread.is_done(ui.profile_job.worker)) {return}
 	profile_load_drain(&ui, client)
-	testing.expect(t, !ui.profile.loaded && !ui.profile.editing, "discard the old result even for the same key")
+	testing.expect(
+		t,
+		!ui.profile.loaded && !ui.profile.editing,
+		"discard the old result even for the same key",
+	)
 
 	drain := proc(t: ^testing.T, ui: ^Ui_State, client: ^marmot.Client) -> bool {
 		deadline := time.tick_now()

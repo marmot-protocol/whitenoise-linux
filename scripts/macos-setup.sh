@@ -10,7 +10,7 @@
 set -euo pipefail
 
 TOOLS="${1:-${WN_MACOS_TOOLS:-$HOME/.cache/whitenoise-macos-tools}}"
-ODIN_VERSION=dev-2026-10
+ODIN_VERSION=dev-2026-12
 BUN_VERSION=1.3.10
 
 if [ "$(uname -s)" != Darwin ]; then
@@ -26,7 +26,7 @@ xcrun --sdk macosx --show-sdk-path >/dev/null || { echo 'Install Xcode or its Co
 case "$(uname -m)" in
   arm64)
     ODIN_ASSET=odin-macos-arm64-$ODIN_VERSION.tar.gz
-    ODIN_SHA256=b276c6ac87c3eea17446a6ca9080089b6e9f492057fb773591775ee49d92a1cf
+    ODIN_SHA256=bb143e9cfcab34212fe431d40d8b728d75e6d1fd6491d7c0fa91cf97e07ec1fe
     BUN_ASSET=bun-darwin-aarch64
     BUN_SHA256=82034e87c9d9b4398ea619aee2eed5d2a68c8157e9a6ae2d1052d84d533ccd8d ;;
   *) echo "Unsupported Mac architecture: $(uname -m); building needs Apple silicon." >&2; exit 2 ;;

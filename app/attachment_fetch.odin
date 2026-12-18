@@ -150,7 +150,7 @@ fetch_worker :: proc(t: ^thread.Thread) {
 				frame_wake()
 			}
 		}
-		bytes, ok := media_load(job.client, account, group, &job.reference, phase)
+		bytes, ok := media_load(job.client, account, group, job.msg_id, &job.reference, phase)
 		if !ok {
 			detail := marmot.last_error()
 			defer delete(detail)

@@ -351,6 +351,7 @@ inline_image :: proc(
 		   job.client,
 		   strings.clone_to_cstring(job.account, context.temp_allocator),
 		   record.group_id_hex,
+		   record.message_id_hex,
 		   att.reference,
 		   &result,
 	   ) !=

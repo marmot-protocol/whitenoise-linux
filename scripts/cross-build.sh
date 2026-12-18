@@ -71,7 +71,6 @@ cross_pkg_key() {
     inputs+=("$dir/$module.pc")
     case "$module" in
     libcurl) header=curl ;;
-    libcrypto | openssl) header=openssl ;;
     libwebp) header=webp ;;
     libarchive) header=archive.h ;;
     mpv) header=mpv ;;
@@ -159,10 +158,11 @@ elif [ "$SYSTEM" = Linux ]; then
       bash "$HERE/scripts/build-appimage-updater.sh" bridge "$OUT"
     cross_store appimage "$KEY" "$OUT/appimage_update_client.o" "$OUT/libwnappimage.a"
   fi
-  KEY="$(cross_key "tray $(cross_pkg_key gio-2.0)" "$HERE/app/tray.c")"
+  KEY="$(cross_key "tray $(cross_pkg_key gio-2.0)" "$HERE/app/tray.c" "$HERE/app/notify.c")"
   if ! cross_fresh tray "$KEY" "$OUT/tray.o" "$OUT/libwntray.a"; then
     "$CC" "${CFLAGS[@]}" $(pkg-config --cflags gio-2.0) -c "$HERE/app/tray.c" -o "$OUT/tray.o"
-    "$AR" rcs "$OUT/libwntray.a" "$OUT/tray.o"
+    "$CC" "${CFLAGS[@]}" $(pkg-config --cflags gio-2.0) -c "$HERE/app/notify.c" -o "$OUT/notify.o"
+    "$AR" rcs "$OUT/libwntray.a" "$OUT/tray.o" "$OUT/notify.o"
     cross_store tray "$KEY" "$OUT/tray.o" "$OUT/libwntray.a"
   fi
 fi
@@ -315,7 +315,7 @@ if [ "$SYSTEM" = Darwin ]; then
   TTS_LIBRARY="$TTS/lib/libsherpa-onnx-c-api.dylib"
 elif [ "$SYSTEM" = Windows ]; then TTS_LIBRARY="$TTS/lib/libsherpa-onnx-c-api.dll.a"; fi
 for speech in tts stt; do
-  SPEECH_PKGS=(sdl3 libcurl glib-2.0 libcrypto)
+  SPEECH_PKGS=(sdl3 libcurl glib-2.0)
   if [ "$speech" = stt ]; then SPEECH_PKGS+=(libavformat libavcodec libavutil libswresample); fi
   SPEECH_KEY="$(cross_pkg_key "${SPEECH_PKGS[@]}")"
   KEY="$(cross_key "$LINK_ID $speech $SPEECH_KEY" "$HERE/app/$speech.c" "${APP_HEADERS[@]}" "$TTS/include" "$TTS_LIBRARY" "$OUT/libwnipc.a")"
@@ -342,17 +342,11 @@ if [ "$SYSTEM" = Linux ]; then
       $(pkg-config --cflags --libs gio-2.0) "${SYSTEM_LIBS[@]}" "${RPATH[@]}" -o "$OUT/wn-location"
     cross_store location "$KEY" "$OUT/wn-location"
   fi
-  WEBVIEW_KEY="$(cross_pkg_key webkit2gtk-4.1)"
-  KEY="$(cross_key "$LINK_ID webview $WEBVIEW_KEY" "$HERE/app/webview.c" "${APP_HEADERS[@]}" "$OUT/libwnipc.a")"
-  if ! cross_fresh webview "$KEY" "$OUT/wn-webview"; then
-    "$CC" "${CFLAGS[@]}" "$HERE/app/webview.c" "$OUT/libwnipc.a" \
-      $(pkg-config --cflags --libs webkit2gtk-4.1) "${SYSTEM_LIBS[@]}" "${RPATH[@]}" -o "$OUT/wn-webview"
-    cross_store webview "$KEY" "$OUT/wn-webview"
-  fi
 fi
 
 STB_OUTPUTS=()
-for stb in image image_write image_resize truetype rect_pack vorbis sprintf; do
+STB_MODULES=(image image_write image_resize2 truetype rect_pack vorbis sprintf)
+for stb in "${STB_MODULES[@]}"; do
   STB_OUTPUTS+=("$OUT/stb/$stb.o")
   KEY="$(cross_key "stb-$stb $STB_ID")"
   if ! cross_fresh "stb-$stb" "$KEY" "$OUT/stb/$stb.o"; then
@@ -413,7 +407,7 @@ if ! cross_fresh odin-overlay "$KEY" "$OVERLAY/vendor/stb" "$OVERLAY/vendor/cglt
   mkdir -p "$OVERLAY/vendor/stb/lib$SUBDIR" "$OVERLAY/vendor/cgltf/lib$SUBDIR"
   # Replace, never update: `ar rcs` edits an existing archive in place, and the
   # copied Odin tree ships prebuilt ones (universal on macOS, which ar rejects).
-  for stb in image image_write image_resize truetype rect_pack vorbis sprintf; do
+  for stb in "${STB_MODULES[@]}"; do
     rm -f "$OVERLAY/vendor/stb/lib$SUBDIR/stb_$stb.$SUFFIX"
     "$AR" rcs "$OVERLAY/vendor/stb/lib$SUBDIR/stb_$stb.$SUFFIX" "$OUT/stb/$stb.o"
   done
@@ -480,7 +474,7 @@ if ! cross_fresh app-object "$KEY" "$OUT/app.o"; then
   cross_store app-object "$KEY" "$OUT/app.o"
 fi
 APP_LINK_ARGS=()
-APP_PKGS=(sdl3 mpv libcurl openssl)
+APP_PKGS=(sdl3 mpv libcurl)
 if [ "$SYSTEM" = Windows ]; then
   APP_LINK_ARGS=("${WINDOWS_RUNTIME[@]}" "$OUT/velopack/libvelopack_libc.dll.a")
 elif [ "$SYSTEM" = Linux ]; then

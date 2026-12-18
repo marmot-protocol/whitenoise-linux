@@ -12,7 +12,7 @@ import sdl "vendor:sdl3"
 
 @(test)
 contact_nickname_explicit_save :: proc(t: ^testing.T) {
-	if !test_isolated("contact_nickname_explicit_save") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	home, err := os.make_directory_temp("", "wn-nickname-*", context.temp_allocator)
 	if !testing.expect(t, err == nil) {return}

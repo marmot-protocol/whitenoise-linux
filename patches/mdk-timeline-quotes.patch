@@ -1,17 +1,5 @@
-diff --git a/crates/agent-connector/src/timeline.rs b/crates/agent-connector/src/timeline.rs
-index 28825cfcdf6d4c2129cf6ae383a8967e21f57223..f4b4996c5daa2e9eebdc8c07b09e248c6d04cee5 100644
---- a/crates/agent-connector/src/timeline.rs
-+++ b/crates/agent-connector/src/timeline.rs
-@@ -258,6 +258,7 @@ mod tests {
-             received_at: 43,
-             reply_to_message_id_hex: Some("55".repeat(32)),
-             reply_preview: None,
-+            body_quote_preview: None,
-             thread: None,
-             media: None,
-             reactions: TimelineReactionSummary {
 diff --git a/crates/cli/src/commands/messages.rs b/crates/cli/src/commands/messages.rs
-index a635091380bad9b1d6bd96099f60718deb075281..15fd0fb7d59d1fd0afbb380d2d54a0ef391f653f 100644
+index a63509138..15fd0fb7d 100644
 --- a/crates/cli/src/commands/messages.rs
 +++ b/crates/cli/src/commands/messages.rs
 @@ -1129,6 +1129,7 @@ mod tests {
@@ -31,7 +19,7 @@ index a635091380bad9b1d6bd96099f60718deb075281..15fd0fb7d59d1fd0afbb380d2d54a0ef
              media: None,
              reactions: TimelineReactionSummary::default(),
 diff --git a/crates/marmot-app/src/conversation_presentation/tests.rs b/crates/marmot-app/src/conversation_presentation/tests.rs
-index dbe70475cbaab917dc0d4858c7362a8abe37cdc9..ac8247bd37d37530cd3ea84b23a3ba07e39002a9 100644
+index 4ccd8c56b..13d9db190 100644
 --- a/crates/marmot-app/src/conversation_presentation/tests.rs
 +++ b/crates/marmot-app/src/conversation_presentation/tests.rs
 @@ -75,6 +75,7 @@ fn message(group: &str, sender: &str) -> TimelineMessageRecord {
@@ -43,7 +31,7 @@ index dbe70475cbaab917dc0d4858c7362a8abe37cdc9..ac8247bd37d37530cd3ea84b23a3ba07
          media: None,
          reactions: TimelineReactionSummary::default(),
 diff --git a/crates/marmot-app/src/runtime/subscriptions.rs b/crates/marmot-app/src/runtime/subscriptions.rs
-index 797a087e302d3ab710d5e5f64c767d7e9370dfb3..9a50c9e999fc23155854f3a8fe816f8c5f6bc840 100644
+index 797a087e3..9a50c9e99 100644
 --- a/crates/marmot-app/src/runtime/subscriptions.rs
 +++ b/crates/marmot-app/src/runtime/subscriptions.rs
 @@ -33,7 +33,7 @@ use crate::{
@@ -167,10 +155,10 @@ index 797a087e302d3ab710d5e5f64c767d7e9370dfb3..9a50c9e999fc23155854f3a8fe816f8c
  }
  
 diff --git a/crates/marmot-app/src/runtime/tests.rs b/crates/marmot-app/src/runtime/tests.rs
-index 2f05df52b6323e2fefce214131a088c2695166d9..048de0ad0a27438d68d2b23886d304525de9a6c8 100644
+index dc7e4fe5e..ca89f824d 100644
 --- a/crates/marmot-app/src/runtime/tests.rs
 +++ b/crates/marmot-app/src/runtime/tests.rs
-@@ -1774,6 +1774,7 @@ fn timeline_test_record(message_id_hex: &str, timeline_at: u64) -> TimelineMessa
+@@ -1852,6 +1852,7 @@ fn timeline_test_record(message_id_hex: &str, timeline_at: u64) -> TimelineMessa
          history_import_provenance: None,
          reply_to_message_id_hex: None,
          reply_preview: None,
@@ -178,7 +166,7 @@ index 2f05df52b6323e2fefce214131a088c2695166d9..048de0ad0a27438d68d2b23886d30452
          thread: None,
          media: None,
          reactions: Default::default(),
-@@ -3064,10 +3065,13 @@ fn timeline_legacy_group_ties() {
+@@ -3142,10 +3143,13 @@ fn timeline_legacy_group_ties() {
  fn apply_projection_scopes_global_window_changes_by_group() {
      let mut group_a = timeline_test_record("shared-id", 10);
      group_a.group_id_hex = "group-a".to_owned();
@@ -193,7 +181,7 @@ index 2f05df52b6323e2fefce214131a088c2695166d9..048de0ad0a27438d68d2b23886d30452
          has_more_before: false,
          has_more_after: false,
      };
-@@ -3088,16 +3092,18 @@ fn apply_projection_scopes_global_window_changes_by_group() {
+@@ -3166,16 +3170,18 @@ fn apply_projection_scopes_global_window_changes_by_group() {
  
      apply_projection_to_window(&mut window, &edit, 300, TimelineOrder::WallClock);
  
@@ -222,7 +210,7 @@ index 2f05df52b6323e2fefce214131a088c2695166d9..048de0ad0a27438d68d2b23886d30452
      assert_eq!(
          window
              .messages
-@@ -3126,6 +3132,34 @@ fn apply_projection_scopes_global_window_changes_by_group() {
+@@ -3204,6 +3210,34 @@ fn apply_projection_scopes_global_window_changes_by_group() {
      assert_eq!(window.messages[0].message_id_hex, "shared-id");
  }
  
@@ -258,7 +246,7 @@ index 2f05df52b6323e2fefce214131a088c2695166d9..048de0ad0a27438d68d2b23886d30452
  async fn paginate_backwards_extends_window_and_clears_more_before() {
      let store = ScriptedTimelineStore::new(vec![timeline_test_page(
 diff --git a/crates/marmot-c/src/types/timeline.rs b/crates/marmot-c/src/types/timeline.rs
-index 2cc83a7b9eb8e232c8f9f3008af2b284c85ea94b..d41e861c27ff80211a6300adb3aaf9eaf9b787f2 100644
+index 2cc83a7b9..d41e861c2 100644
 --- a/crates/marmot-c/src/types/timeline.rs
 +++ b/crates/marmot-c/src/types/timeline.rs
 @@ -372,6 +372,8 @@ c_mirror! {
@@ -271,10 +259,10 @@ index 2cc83a7b9eb8e232c8f9f3008af2b284c85ea94b..d41e861c27ff80211a6300adb3aaf9ea
  }
  
 diff --git a/crates/marmot-uniffi/src/conversions/conversation_window.rs b/crates/marmot-uniffi/src/conversions/conversation_window.rs
-index f72a2d79f07d37d91ddcc08e20d56f24e6f67aa7..fdc7555402cb10f8c98b21dc1ae059555c378a66 100644
+index 8ad02f8e6..410374320 100644
 --- a/crates/marmot-uniffi/src/conversions/conversation_window.rs
 +++ b/crates/marmot-uniffi/src/conversions/conversation_window.rs
-@@ -461,6 +461,7 @@ fn presented_timeline_with_tokens(
+@@ -465,6 +465,7 @@ fn presented_timeline_with_tokens(
          received_at: row.received_at,
          reply_to_message_id_hex: row.reply_to_message_id_hex.clone(),
          reply_preview: row.reply_preview.clone().map(Into::into),
@@ -282,7 +270,7 @@ index f72a2d79f07d37d91ddcc08e20d56f24e6f67aa7..fdc7555402cb10f8c98b21dc1ae05955
          thread: row.thread.clone().map(Into::into),
          media_json: None,
          media: super::media::timeline_media_outcomes_ffi(&row.media, row.source_epoch),
-@@ -616,6 +617,7 @@ impl ConversationConversionCache {
+@@ -620,6 +621,7 @@ impl ConversationConversionCache {
              received_at: row.received_at,
              reply_to_message_id_hex: row.reply_to_message_id_hex.clone(),
              reply_preview: row.reply_preview.clone(),
@@ -290,7 +278,7 @@ index f72a2d79f07d37d91ddcc08e20d56f24e6f67aa7..fdc7555402cb10f8c98b21dc1ae05955
              thread: row.thread.clone(),
              media: row.media.clone(),
              group_system: if trusted {
-@@ -690,6 +692,7 @@ fn visible_row_key(row: &app::TimelineMessageRecord, trusted: bool) -> impl Part
+@@ -694,6 +696,7 @@ fn visible_row_key(row: &app::TimelineMessageRecord, trusted: bool) -> impl Part
          received_at,
          reply_to_message_id_hex,
          reply_preview,
@@ -298,7 +286,7 @@ index f72a2d79f07d37d91ddcc08e20d56f24e6f67aa7..fdc7555402cb10f8c98b21dc1ae05955
          thread,
          media,
          group_system,
-@@ -728,6 +731,7 @@ fn visible_row_key(row: &app::TimelineMessageRecord, trusted: bool) -> impl Part
+@@ -732,6 +735,7 @@ fn visible_row_key(row: &app::TimelineMessageRecord, trusted: bool) -> impl Part
              received_at,
              reply_to_message_id_hex,
              reply_preview,
@@ -306,7 +294,7 @@ index f72a2d79f07d37d91ddcc08e20d56f24e6f67aa7..fdc7555402cb10f8c98b21dc1ae05955
              media,
              edit,
              has_reports,
-@@ -887,6 +891,7 @@ mod tests {
+@@ -891,6 +895,7 @@ mod tests {
              received_at: 11,
              reply_to_message_id_hex: None,
              reply_preview: None,
@@ -315,10 +303,10 @@ index f72a2d79f07d37d91ddcc08e20d56f24e6f67aa7..fdc7555402cb10f8c98b21dc1ae05955
              media: None,
              reactions: app::TimelineReactionSummary::default(),
 diff --git a/crates/marmot-uniffi/src/conversions/mod.rs b/crates/marmot-uniffi/src/conversions/mod.rs
-index ef0ffb07e027cd5119ff2123a53eee1f1e587616..f462cf0d2b875edb1c2a372708b9a836691eb603 100644
+index ece3c43ca..d6fd73f9c 100644
 --- a/crates/marmot-uniffi/src/conversions/mod.rs
 +++ b/crates/marmot-uniffi/src/conversions/mod.rs
-@@ -586,6 +586,7 @@ mod tests {
+@@ -591,6 +591,7 @@ mod tests {
                  invalidation_status: Some("LosingBranch".to_owned()),
                  thread: None,
              }),
@@ -326,7 +314,7 @@ index ef0ffb07e027cd5119ff2123a53eee1f1e587616..f462cf0d2b875edb1c2a372708b9a836
              thread: None,
              media: Some(serde_json::json!({
                  "imeta": [["imeta", "url https://blob.example/file"]]
-@@ -707,6 +708,7 @@ mod tests {
+@@ -712,6 +713,7 @@ mod tests {
              received_at: 11,
              reply_to_message_id_hex: None,
              reply_preview: None,
@@ -334,7 +322,7 @@ index ef0ffb07e027cd5119ff2123a53eee1f1e587616..f462cf0d2b875edb1c2a372708b9a836
              thread: None,
              media: None,
              reactions: TimelineReactionSummary::default(),
-@@ -779,6 +781,7 @@ mod tests {
+@@ -784,6 +786,7 @@ mod tests {
              received_at: 11,
              reply_to_message_id_hex: None,
              reply_preview: None,
@@ -342,7 +330,7 @@ index ef0ffb07e027cd5119ff2123a53eee1f1e587616..f462cf0d2b875edb1c2a372708b9a836
              thread: None,
              media: None,
              reactions: TimelineReactionSummary::default(),
-@@ -838,6 +841,7 @@ mod tests {
+@@ -843,6 +846,7 @@ mod tests {
              received_at: 11,
              reply_to_message_id_hex: None,
              reply_preview: None,
@@ -351,7 +339,7 @@ index ef0ffb07e027cd5119ff2123a53eee1f1e587616..f462cf0d2b875edb1c2a372708b9a836
              media: None,
              reactions: TimelineReactionSummary::default(),
 diff --git a/crates/marmot-uniffi/src/conversions/timeline.rs b/crates/marmot-uniffi/src/conversions/timeline.rs
-index dfa13eaec42dd756ffcbbe55c7e4fbbc276b178d..19a3ae013f9d3daf7d2cfcc427f8effdaaaaa2fa 100644
+index dfa13eaec..19a3ae013 100644
 --- a/crates/marmot-uniffi/src/conversions/timeline.rs
 +++ b/crates/marmot-uniffi/src/conversions/timeline.rs
 @@ -492,6 +492,8 @@ pub struct TimelineMessageRecordFfi {
@@ -380,7 +368,7 @@ index dfa13eaec42dd756ffcbbe55c7e4fbbc276b178d..19a3ae013f9d3daf7d2cfcc427f8effd
              media,
              reactions: TimelineReactionSummary::default(),
 diff --git a/crates/marmot-uniffi/src/subscriptions/tests/mod.rs b/crates/marmot-uniffi/src/subscriptions/tests/mod.rs
-index 2be2a22d63c58dde1f619769e66044d569238513..8c657af5a8c94dfad1fc301ce9fafa34d9b5d2ee 100644
+index 2be2a22d6..8c657af5a 100644
 --- a/crates/marmot-uniffi/src/subscriptions/tests/mod.rs
 +++ b/crates/marmot-uniffi/src/subscriptions/tests/mod.rs
 @@ -34,6 +34,7 @@ fn record(id: &str, plaintext: &str) -> TimelineMessageRecord {
@@ -392,10 +380,10 @@ index 2be2a22d63c58dde1f619769e66044d569238513..8c657af5a8c94dfad1fc301ce9fafa34
          media: None,
          reactions: marmot_app::TimelineReactionSummary::default(),
 diff --git a/crates/storage-sqlite/src/app/timeline.rs b/crates/storage-sqlite/src/app/timeline.rs
-index 1316965f95a0a84515c461041b8c78ec711d1e60..09340fb3627fb70354d6c3386be743836ca98829 100644
+index d7146877e..48c9db237 100644
 --- a/crates/storage-sqlite/src/app/timeline.rs
 +++ b/crates/storage-sqlite/src/app/timeline.rs
-@@ -308,6 +308,9 @@ pub struct TimelineMessageRecord {
+@@ -310,6 +310,9 @@ pub struct TimelineMessageRecord {
      /// item's `started_by`, else its thread parent.
      pub reply_to_message_id_hex: Option<String>,
      pub reply_preview: Option<TimelineReplyPreview>,
@@ -405,7 +393,7 @@ index 1316965f95a0a84515c461041b8c78ec711d1e60..09340fb3627fb70354d6c3386be74383
      /// Where this row sits in a NIP-22 thread; `None` outside threads.
      #[serde(default)]
      pub thread: Option<TimelineThreadRef>,
-@@ -377,6 +380,16 @@ impl std::fmt::Debug for TimelineMessageRecord {
+@@ -379,6 +382,16 @@ impl std::fmt::Debug for TimelineMessageRecord {
  }
  
  impl TimelineMessageRecord {
@@ -422,7 +410,7 @@ index 1316965f95a0a84515c461041b8c78ec711d1e60..09340fb3627fb70354d6c3386be74383
      /// Stable per-group order derived only from accepted history plus the
      /// authenticated inner event time. Local receive time never participates.
      pub fn canonical_order_key(&self) -> (u8, u64, u8, u64, u64, &str) {
-@@ -6151,6 +6164,7 @@ fn timeline_record_columns(row: &rusqlite::Row<'_>) -> rusqlite::Result<Timeline
+@@ -6312,6 +6325,7 @@ fn timeline_record_columns(row: &rusqlite::Row<'_>) -> rusqlite::Result<Timeline
          received_at: row.get::<_, i64>(12)?.try_into().unwrap_or_default(),
          reply_to_message_id_hex: row.get(13)?,
          reply_preview: None,
@@ -430,7 +418,7 @@ index 1316965f95a0a84515c461041b8c78ec711d1e60..09340fb3627fb70354d6c3386be74383
          thread: None,
          media: media_value_from_json(row.get::<_, Option<String>>(14)?),
          reactions: reaction_summary_from_json(row.get::<_, String>(15)?).map_err(|err| {
-@@ -6669,11 +6683,14 @@ fn hydrate_timeline_presentation(
+@@ -6830,11 +6844,14 @@ fn hydrate_timeline_presentation(
      }
      let targets = messages
          .iter()
@@ -450,7 +438,7 @@ index 1316965f95a0a84515c461041b8c78ec711d1e60..09340fb3627fb70354d6c3386be74383
          })
          .collect::<HashSet<_>>();
      if targets.is_empty() {
-@@ -6683,12 +6700,17 @@ fn hydrate_timeline_presentation(
+@@ -6844,12 +6861,17 @@ fn hydrate_timeline_presentation(
      let previews = load_reply_previews(conn, targets, &mut legacy_roots)?;
  
      for message in messages {
@@ -472,7 +460,7 @@ index 1316965f95a0a84515c461041b8c78ec711d1e60..09340fb3627fb70354d6c3386be74383
              .cloned();
      }
      Ok(())
-@@ -6846,6 +6868,12 @@ fn load_reply_previews(
+@@ -7007,6 +7029,12 @@ fn load_reply_previews(
                  .collect::<Result<Vec<_>, _>>()
                  .storage()?;
              for (mut preview, source_missing, origin_group_id_hex) in rows {
@@ -486,10 +474,10 @@ index 1316965f95a0a84515c461041b8c78ec711d1e60..09340fb3627fb70354d6c3386be74383
                      && preview.kind == MARMOT_APP_EVENT_KIND_AGENT_ITEM
                      && let Some(source) =
 diff --git a/crates/storage-sqlite/src/app/timeline/agent_item_tests.rs b/crates/storage-sqlite/src/app/timeline/agent_item_tests.rs
-index 1d7eeec58b73412b6e0eb2eac425916ca302a640..e61a20f41ba46f783f80f199de02a3159d8cfd1b 100644
+index 70881a3ee..6b63e34b6 100644
 --- a/crates/storage-sqlite/src/app/timeline/agent_item_tests.rs
 +++ b/crates/storage-sqlite/src/app/timeline/agent_item_tests.rs
-@@ -499,6 +499,31 @@ fn an_item_in_the_old_shape_is_an_unreadable_row() {
+@@ -632,6 +632,31 @@ fn an_item_in_the_old_shape_is_an_unreadable_row() {
      assert_eq!(old.agent_item, None);
      assert_eq!(old.reply_to_message_id_hex, None);
      assert_eq!(old.timeline_order_seq, 0);
@@ -522,7 +510,7 @@ index 1d7eeec58b73412b6e0eb2eac425916ca302a640..e61a20f41ba46f783f80f199de02a315
  
  /// An item in a subagent's thread (marmot-agents D-121) is placed by its
 diff --git a/crates/storage-sqlite/src/app/timeline/tests.rs b/crates/storage-sqlite/src/app/timeline/tests.rs
-index a8ab9270a0713184924399e6a8643b9b10e6f439..b604ded34a3d083a8d16210adb6c2f014cbb813e 100644
+index 6359ed4eb..57b6ca55a 100644
 --- a/crates/storage-sqlite/src/app/timeline/tests.rs
 +++ b/crates/storage-sqlite/src/app/timeline/tests.rs
 @@ -2981,8 +2981,22 @@ fn nip22_comment_in_timeline() {
@@ -557,7 +545,7 @@ index a8ab9270a0713184924399e6a8643b9b10e6f439..b604ded34a3d083a8d16210adb6c2f01
          assert_eq!(
              row.reactions.by_emoji,
 diff --git a/crates/storage-sqlite/src/app/timeline/threads.rs b/crates/storage-sqlite/src/app/timeline/threads.rs
-index 64e52cc3783ae41a79a5638c3de682790fbc603a..7563547763ecfdfa7d53887c2f308e08da83ded5 100644
+index 64e52cc37..756354776 100644
 --- a/crates/storage-sqlite/src/app/timeline/threads.rs
 +++ b/crates/storage-sqlite/src/app/timeline/threads.rs
 @@ -12,7 +12,7 @@ use cgka_traits::app_event::MARMOT_APP_EVENT_KIND_CHAT;

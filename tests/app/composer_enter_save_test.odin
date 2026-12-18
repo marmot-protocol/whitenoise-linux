@@ -1,52 +1,27 @@
 package main
 
 import "base:runtime"
-import "core:os"
 import "core:strings"
 import "core:testing"
 import "core:text/edit"
 import "core:thread"
 import sdl "vendor:sdl3"
 
-import marmot "../marmot"
 import rl "sdlrl"
 
 @(test)
 composer_enter_saves_nonempty_edit :: proc(t: ^testing.T) {
-	if !test_isolated("composer_enter_saves_nonempty_edit") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(900, 700, "Save composer edit")
 	defer rl.CloseWindow()
 	memory: []u8
 	init_layout(&memory, 2048, {900, 700})
 	defer delete(memory)
-	home, err := os.make_directory_temp("", "wn-composer-save-*", context.temp_allocator)
-	if !testing.expect_value(t, err, nil) {return}
-	defer os.remove_all(home)
+	client, home := temp_test_client(t)
+	if client == nil {return}
 	settings_test_dir = home
-	deployment: ^marmot.Deployment
-	if !testing.expect_value(t, restore_test_deployment(&deployment), marmot.Status.OK) {return}
-	defer marmot.deployment_free(deployment)
-	client: ^marmot.Client
-	store := vault_secret_store()
-	options := marmot.Client_Options {
-		store        = &store,
-		relay_policy = .ALLOW_LOOPBACK,
-	}
-	relays := []cstring{"wss://127.0.0.1:9"}
-	if !testing.expect_value(
-		t,
-		marmot.client_new_with_configuration(
-			strings.clone_to_cstring(home, context.temp_allocator),
-			raw_data(relays),
-			1,
-			&options,
-			deployment,
-			&client,
-		),
-		marmot.Status.OK,
-	) {return}
-	defer marmot.client_free(client)
+	defer settings_test_dir = ""
 	defer {
 		for worker in send_threads {thread.join(worker); thread.destroy(worker)}
 		delete(send_threads)

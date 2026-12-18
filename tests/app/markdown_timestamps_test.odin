@@ -3,7 +3,6 @@ package main
 import marmot "../marmot"
 import "base:runtime"
 import "core:fmt"
-import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -15,31 +14,8 @@ markdown_timestamps :: proc(t: ^testing.T) {
 	sync.lock(&nendo_test_mutex)
 	defer sync.unlock(&nendo_test_mutex)
 	context.allocator = runtime.default_context().allocator
-	dir, err := os.make_directory_temp("/tmp", "wn-timestamps-*", context.temp_allocator)
-	if !testing.expect_value(t, err, nil) {return}
-	defer os.remove_all(dir)
-	deployment: ^marmot.Deployment
-	if !testing.expect_value(
-		t,
-		marmot.deployment_white_noise(&deployment),
-		marmot.Status.OK,
-	) {return}
-	defer marmot.deployment_free(deployment)
-	client: ^marmot.Client
-	store := vault_secret_store()
-	if !testing.expect_value(
-		t,
-		marmot.client_new_with_secret_store(
-			strings.clone_to_cstring(dir, context.temp_allocator),
-			nil,
-			0,
-			&store,
-			deployment,
-			&client,
-		),
-		marmot.Status.OK,
-	) {return}
-	defer marmot.client_free(client)
+	client, _ := temp_test_client(t)
+	if client == nil {return}
 	source :: "**[Before <t:120:R> after](https://example.com/time)** then [next](https://example.com/next)\n\n# <t:-1:F>\n\n- <t:120:R>\n\n| <t:120:R> | untouched |\n| --- | --- |\n| [<t:120:R>](https://example.com/table) | <t:0:d> |\n\n`<t:120:R>` \\<t:120:R> <t:120:Q> <t:9223372036854775808>\n\n<t:9223372036854775807:F> <t:-9223372036854775808:F>"
 	doc: ^marmot.Markdown_Document
 	if !testing.expect_value(
@@ -151,7 +127,7 @@ markdown_timestamps :: proc(t: ^testing.T) {
 		testing.expect(t, paired == example.paired, string(example.source))
 		blocks_free(parsed)
 	}
-	if #config(ODIN_TEST_NAMES, "") != "markdown_timestamps" {return}
+	if !test_isolated(.Visual) {return}
 
 	smoke_source :: "# Local timestamps\n\nt: <t:1791280800:t> / T: <t:1791280800:T>\n\nd: <t:1791280800:d> / D: <t:1791280800:D>\n\nf: <t:1791280800:f>\n\nF: <t:1791280800:F>\n\ns: <t:1791280800:s> / S: <t:1791280800:S>\n\nR: <t:1791280800:R>\n\n- **[<t:1791280800:R>](https://example.com/time)**\n\n| <t:1791280800:F> | <t:1791280800:R> |\n| --- | --- |\n| <t:-1:F> | <t:1791280800:t> |"
 	if !testing.expect_value(

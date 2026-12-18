@@ -2,7 +2,7 @@
 //
 // Names and picture URLs come from marmot's local kind-0 cache
 // (marmot_user_profile), checked in bounded background batches.
-// Picture bytes are fetched, decoded and cropped by one curl worker
+// Picture bytes are fetched, decoded and cropped by one libcurl worker
 // thread; the frame loop only uploads the pixels as textures
 // (texture creation must stay on the render thread), so layout code
 // only ever calls url_pic and falls back to the gradient avatar
@@ -11,7 +11,7 @@
 //   layout ── url_pic(url) ──► pic_textures[url]
 //                 │ miss: enqueue                    ▲
 //                 ▼                                  │ upload + circle mask
-//             pic_queue ──► curl worker (decode) ──► pic_done ──► drain_pics (frame loop)
+//             pic_queue ──► libcurl worker (decode) ──► pic_done ──► drain_pics (frame loop)
 package main
 
 import "core:crypto/hash"
@@ -649,9 +649,7 @@ url_pic :: proc(url: string) -> ^rl.Texture2D {
 	return nil
 }
 
-// Worker: curl each queued URL (no TLS stack in Odin; curl is always
-// present on the target systems). Bytes land in pic_done for the
-// frame loop.
+// Fetch queued pictures with libcurl and hand decoded pixels to the frame loop.
 // ponytail: one worker, 100ms poll; parallel fetches when a large
 // contact list makes the trickle visible.
 @(private = "file")
@@ -747,12 +745,8 @@ pic_load :: proc(url: string) -> []u8 {
 			}
 		}
 	}
-	state, data, stderr, err := tool_exec(
-		{command = {curl_path(), "-sfL", "--max-time", "15", "--", url}},
-		context.allocator,
-	)
-	defer delete(stderr)
-	if err != nil || state.exit_code != 0 || len(data) == 0 {
+	data := http_get(url, 32 << 20, 15, 50, true)
+	if len(data) == 0 {
 		delete(data)
 		return cached
 	}

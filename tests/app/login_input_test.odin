@@ -15,7 +15,7 @@ import sdl "vendor:sdl3"
 // SDL and nendo have process globals; run this in its own test invocation.
 @(test)
 login_input_required :: proc(t: ^testing.T) {
-	if !test_isolated("login_input_required") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1024, 700, "Import key validation")
 	defer rl.CloseWindow()
@@ -375,7 +375,7 @@ login_input_required :: proc(t: ^testing.T) {
 	data_home = policy_home
 	defer if data_home == policy_home {vault_lock(); data_home = policy_previous_home}
 	if !testing.expect_value(t, vault_create("disposable-test-password"), Vault_Err.None) {return}
-	policy_client := offline_relay_test_client(t, policy_home)
+	policy_client := test_client_open(t, policy_home)
 	if policy_client == nil {return}
 	bunker :: "bunker://79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
 	for attempt in ([]struct {
@@ -456,24 +456,12 @@ login_input_required :: proc(t: ^testing.T) {
 	data_home = home
 	defer {vault_lock(); data_home = previous_home}
 	if !testing.expect_value(t, vault_create("disposable-test-password"), Vault_Err.None) {return}
-	deployment: ^marmot.Deployment
-	if !testing.expect_value(t, restore_test_deployment(&deployment), marmot.Status.OK) {return}
-	defer marmot.deployment_free(deployment)
-	local_relays := []cstring{"wss://127.0.0.1:9"}
+	local_relays := []cstring{TEST_RELAY}
 	previous_relays := DEFAULT_RELAYS
 	DEFAULT_RELAYS = local_relays
 	defer DEFAULT_RELAYS = previous_relays
-	runtime_client: ^marmot.Client
-	store := vault_secret_store()
-	status := marmot.client_new_with_configuration(
-		strings.clone_to_cstring(home, context.temp_allocator),
-		raw_data(local_relays),
-		uint(len(local_relays)),
-		&marmot.Client_Options{store = &store, relay_policy = .ALLOW_LOOPBACK},
-		deployment,
-		&runtime_client,
-	)
-	if !testing.expect_value(t, status, marmot.Status.OK) {return}
+	runtime_client := test_client_open(t, home, local_relays)
+	if runtime_client == nil {return}
 	defer marmot.client_free(runtime_client)
 	defer auth_stop()
 

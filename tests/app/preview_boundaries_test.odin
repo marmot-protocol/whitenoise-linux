@@ -18,7 +18,7 @@ shows :: proc(commands: []nendo.Render_Command, text: string) -> bool {
 
 @(test)
 preview_boundaries :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "preview_boundaries" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1024, 700, "Preview boundaries")
 	defer rl.CloseWindow()
@@ -83,7 +83,11 @@ preview_boundaries :: proc(t: ^testing.T) {
 					handle_preview(&ui, nil)
 					forced_release = false
 					commands = build_layout(&ui, 0)
-					testing.expect_value(t, shows(commands, "Loading…"), next ? page < 2 : page > 0)
+					testing.expect_value(
+						t,
+						shows(commands, "Loading…"),
+						next ? page < 2 : page > 0,
+					)
 					for shows(build_layout(&ui, 0), "Loading…") {time.sleep(time.Millisecond)}
 					preview.pdf_failed = false // the fixture has no source to render
 				} else {

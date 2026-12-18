@@ -387,8 +387,6 @@ media_ready_variants :: proc(t: ^testing.T) {
 			want = ^Video_View
 		case .Pdf:
 			want = ^Pdf_View
-		case .Xdc:
-			want = ^Xdc_View
 		case .Arc:
 			want = ^Arc_View
 		case .Torrent:

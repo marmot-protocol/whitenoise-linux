@@ -50,7 +50,7 @@ thumbhash_malformed :: proc(t: ^testing.T) {
 
 @(test)
 thumbhash_image_handoff :: proc(t: ^testing.T) {
-	if !test_isolated("thumbhash_image_handoff") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(800, 500, "ThumbHash")
 	defer rl.CloseWindow()

@@ -9,7 +9,7 @@ import "core:testing"
 
 @(test)
 notes_replies_keep_native_group :: proc(t: ^testing.T) {
-	if !test_isolated("notes_replies_keep_native_group") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	defer profile_session_clear()
 	sync.lock(&nendo_test_mutex)
@@ -164,7 +164,7 @@ notes_attachment_and_forward_keep_native_group :: proc(t: ^testing.T) {
 
 @(test)
 notes_equal_ids_project_and_hide_independently :: proc(t: ^testing.T) {
-	if !test_isolated("notes_equal_ids_project_and_hide_independently") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	defer profile_session_clear()
 	sync.lock(&nendo_test_mutex)

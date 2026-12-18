@@ -14,11 +14,10 @@ import rl "sdlrl"
 
 import marmot "../marmot"
 
-// Run alone with SDL_VIDEODRIVER=dummy and
-// -define:ODIN_TEST_NAMES=test_emoji_save_dispatch (SDL/nendo process globals).
+// tests/odin.sh app -- -tests:test_emoji_save_dispatch (SDL/nendo process globals).
 @(test)
 test_emoji_save_dispatch :: proc(t: ^testing.T) {
-	if !test_isolated("test_emoji_save_dispatch") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	sync.lock(&test_home_lock)
 	defer sync.unlock(&test_home_lock)
@@ -151,7 +150,7 @@ test_gemoji_join :: proc() {
 // Saving a usable name still normalizes case, maps hyphens, and drops other bytes.
 @(test)
 test_save_staged_emoji_sanitization :: proc(t: ^testing.T) {
-	if !test_isolated("test_save_staged_emoji_sanitization") {return}
+	if !test_isolated() {return}
 	sync.lock(&test_home_lock)
 	defer sync.unlock(&test_home_lock)
 	home, err := os.make_directory_temp("", "wn-emoji-save-*", context.temp_allocator)
@@ -209,7 +208,7 @@ test_save_staged_emoji_sanitization :: proc(t: ^testing.T) {
 
 @(test)
 test_save_staged_emoji_replacement :: proc(t: ^testing.T) {
-	if !test_isolated("test_save_staged_emoji_replacement") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	sync.lock(&test_home_lock)
 	defer sync.unlock(&test_home_lock)
@@ -448,7 +447,7 @@ builtin_emoji_wait :: proc() {
 // layout already holds, and a bad file falls back to text.
 @(test)
 custom_emoji_decodes_later :: proc(t: ^testing.T) {
-	if !test_isolated("custom_emoji_decodes_later") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(640, 128, "Custom emoji decode")
 	defer rl.CloseWindow()
@@ -497,7 +496,7 @@ custom_emoji_decodes_later :: proc(t: ^testing.T) {
 
 @(test)
 test_inline_custom_emoji :: proc(t: ^testing.T) {
-	if !test_isolated("test_inline_custom_emoji") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(640, 128, "Inline custom emoji")
 	defer rl.CloseWindow()
@@ -626,7 +625,7 @@ test_emoji_tag_code :: proc(t: ^testing.T) {
 // Standalone custom emoji detection and sizing rules.
 @(test)
 test_standalone_custom_emoji_rules :: proc(t: ^testing.T) {
-	if !test_isolated("test_standalone_custom_emoji_rules") {return}
+	if !test_isolated() {return}
 	sync.lock(&test_home_lock)
 	defer sync.unlock(&test_home_lock)
 	saved_scale := UI_SCALE
@@ -689,11 +688,10 @@ test_standalone_custom_emoji_rules :: proc(t: ^testing.T) {
 	testing.expect_value(t, r_tall, f32(0.5))
 }
 
-// Run alone with SDL_VIDEODRIVER=dummy and
-// -define:ODIN_TEST_NAMES=test_standalone_custom_emoji.
+// tests/odin.sh app -- -tests:test_standalone_custom_emoji.
 @(test)
 test_standalone_custom_emoji :: proc(t: ^testing.T) {
-	if !test_isolated("test_standalone_custom_emoji") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	sync.lock(&test_home_lock)
 	defer sync.unlock(&test_home_lock)

@@ -12,9 +12,7 @@ import rl "sdlrl"
 
 @(test)
 test_react_shortcode :: proc(t: ^testing.T) {
-	if !test_isolated("test_react_shortcode") {
-		return
-	}
+	if !test_isolated() {return}
 	// A custom shortcode can shadow a Unicode alias. Selecting the
 	// Unicode suggestion must still send that emoji.
 	old_catalog := emoji_catalog
@@ -70,7 +68,7 @@ test_react_shortcode :: proc(t: ^testing.T) {
 
 @(test)
 quick_reaction_from_history :: proc(t: ^testing.T) {
-	if !test_isolated("quick_reaction_from_history") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1024, 700, "Quick reaction")
 	defer rl.CloseWindow()

@@ -143,7 +143,7 @@ Nes_Player :: struct {
 
 nes_player: Nes_Player
 
-// The Play button under the pointer, rebound every build like xdc_hover.
+// The Play button under the pointer.
 Nes_Hover :: struct {
 	view: ^Nes_View,
 	name: string,
@@ -491,10 +491,16 @@ nes_from_arc :: proc(arc: ^Arc_View) -> ^Nes_View {
 	return view
 }
 
-// Icon, game title and Play, plated like the webxdc tile. file_name is
+// Icon, game title and Play. file_name is
 // the attachment the download corner saves; title is the ROM's name,
 // which differs when the ROM came zipped.
-nes_tile :: proc(view: ^Nes_View, id: u32, msg_id: string, att: int, file_name, title, group: string) {
+nes_tile :: proc(
+	view: ^Nes_View,
+	id: u32,
+	msg_id: string,
+	att: int,
+	file_name, title, group: string,
+) {
 	if nendo.box(nendo.id("MsgNes", id))(
 	{
 		width = nendo.fixed(min(320, att_w())),

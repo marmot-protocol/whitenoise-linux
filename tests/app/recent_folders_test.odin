@@ -13,7 +13,7 @@ import sdl "vendor:sdl3"
 
 @(test)
 recent_folder_filters :: proc(t: ^testing.T) {
-	if !test_isolated("recent_folder_filters") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	home, err := os.make_directory_temp("", "wn-recent-folders-*", context.temp_allocator)
 	if !testing.expect_value(t, err, nil) {return}
@@ -221,7 +221,7 @@ recent_folder_filters :: proc(t: ^testing.T) {
 
 @(test)
 inbox_overview_keyboard :: proc(t: ^testing.T) {
-	if !test_isolated("inbox_overview_keyboard") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1280, 700, "Inbox keyboard")
 	defer rl.CloseWindow()

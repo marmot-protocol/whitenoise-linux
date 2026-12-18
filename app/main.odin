@@ -8,8 +8,6 @@
 // Env: WN_SHOT=1 writes wn-odin-shot.png in the working directory, then exits.
 //      WN_VAULT_PW unlocks (or creates) the vault without the gate.
 //      WN_TEST_PREVIEW=<path> opens the preview modal on a local file.
-//      WN_TEST_WEB=<url> opens the webxdc modal on a URL.
-//      WN_TEST_XDC=<file.xdc> unpacks and runs a webxdc app.
 //      WN_TEST_NES=<file.nes> runs a cartridge in the NES player.
 //
 // Secrets: everything sealed goes through $home/vault.db (vault.odin),
@@ -432,7 +430,7 @@ regrow_layout :: proc(memory: ^[]u8, pin: ^Timeline_Pin) {
 reset_build_hovers :: proc() {
 	orbit_hover = nil
 	geo_hover, geo_action = "", .None
-	link_hover, link_hover_policy, youtube_hover = "", {}, ""
+	link_hover, link_hover_policy = "", {}
 	md_code_hover = ""
 	nev_more_hover = ""
 	nev_retry_hover = ""
@@ -449,7 +447,6 @@ reset_build_hovers :: proc() {
 	tor_open_hover = nil
 	tor_hash_hover = nil
 	tor_magnet_hover = nil
-	xdc_hover = {}
 	nes_hover = {}
 	img_hover = {}
 	img_link_hover = ""
@@ -549,6 +546,9 @@ present_frame :: proc(
 		marks.foreground_started = {}
 	}
 	timings_presented(ui, client)
+	when ODIN_TEST {
+		if test_presented != nil {done = test_presented(ui, render_commands, frame)}
+	}
 	video_dbg_draw = max(
 		video_dbg_draw,
 		f32(time.duration_milliseconds(time.tick_since(draw_start))),
@@ -766,12 +766,7 @@ build_layout_pass :: proc(ui: ^Ui_State, frame_time: f32) -> []nendo.Render_Comm
 			}
 			// No exit animation: Cancel immediately releases its texture.
 			if photo_has_modal(ui) {photo_preview_modal(ui)}
-			// No close animation: web_close tears down the child process, so
-			// nothing may draw the modal after it.
-			if web_modal.open {
-				web_modal_draw(ui)
-			}
-			// Same for the NES player and its wn-nes session.
+			// Closing the NES player releases its session immediately.
 			if nes_player.open {
 				nes_modal_draw(ui)
 			}
@@ -875,6 +870,13 @@ update_title :: proc(ui: ^Ui_State) {
 	)
 }
 
+when ODIN_TEST {
+	@(private)
+	test_boot: proc(home: string, ui: ^Ui_State) -> ^marmot.Client
+	@(private)
+	test_presented: proc(ui: ^Ui_State, commands: []nendo.Render_Command, frame: int) -> bool
+}
+
 main :: proc() {
 	when !#config(WN_RELOAD, false) {app_main()}
 }
@@ -887,8 +889,6 @@ app_main :: proc() {
 		libc.signal(libc.int(posix.SIGPIPE), transmute(proc "c" (_: libc.int))libc.SIG_IGN)
 	}
 	configure_bundle_environment()
-	web_init()
-	defer {delete(web_viewer); web_viewer = ""}
 	startup_start := time.tick_now()
 	local_timing_stopped = false
 	defer local_timings_export()
@@ -1060,7 +1060,13 @@ app_main :: proc() {
 		marks.startup_ready = marks.ready_started
 		splash_frame(0)
 		client: ^marmot.Client
-		if proxy_ready {client = boot_marmot(home, &ui)}
+		if proxy_ready {
+			boot := boot_marmot
+			when ODIN_TEST {
+				if test_boot != nil {boot = test_boot}
+			}
+			client = boot(home, &ui)
+		}
 		splash_frame(1)
 		// The boot line already showed on the splash; don't repeat it as a
 		// banner over the first screen.
@@ -1430,9 +1436,7 @@ app_main :: proc() {
 			translation_tick(&ui)
 			drain_ops(&ui, client)
 			activation_drain(&ui, client)
-			web_tick(&ui)
 			nes_tick(&ui) // NES player: emulate the owed frames, queue their audio
-			xdc_drain(&ui, client) // webxdc sendUpdate() becomes a group message
 			drain_auth(&ui, client) // a finished sign-in lands on the UI thread
 			nip46_tick(&ui)
 			local_signer_tick(&ui) // finds a signer daemon for the login menu
@@ -1730,7 +1734,7 @@ app_main :: proc() {
 			socks5_drain(&ui)
 			if ui.settings_dirty {save_settings(&ui, background = true)}
 			settings_drain(&ui)
-			// Profile pictures fetched by the curl worker decode here (the
+			// Profile pictures fetched by the libcurl worker decode here (the
 			// render thread owns texture creation).
 			drain_pics()
 			drain_kp()
@@ -1806,10 +1810,9 @@ app_main :: proc() {
 			}
 
 			native_drag :=
-				(web_modal.open && nendo.pointer_over(nendo.id("WebPage"))) ||
 				(preview_shown &&
-						(preview.kind == .Image || preview.kind == .Slides) &&
-						nendo.pointer_over(nendo.id("PvScroll"))) ||
+					(preview.kind == .Image || preview.kind == .Slides) &&
+					nendo.pointer_over(nendo.id("PvScroll"))) ||
 				(ui.photo.crop.active && nendo.pointer_over(nendo.id("PhotoImage")))
 			composer_captured := handle_composer_drag(&ui)
 			update_drag_scroll(
@@ -2138,8 +2141,6 @@ app_main :: proc() {
 				handle_preview(&ui, client)
 				handle_arc_click(&ui)
 				handle_tor_click(&ui)
-				handle_xdc_click(&ui, client)
-				handle_web_input(&ui)
 				handle_nes_click(&ui)
 				handle_att_click(&ui, client)
 				handle_img_click(&ui, client)
@@ -2298,10 +2299,6 @@ app_main :: proc() {
 			// (the modal otherwise opens from an attachment).
 			// Frame 12, before WN_TEST_CLICK's release at 20, so a click can
 			// land on the modal.
-			// WN_TEST_WEB=<url> opens the webxdc modal on any URL, and
-			// WN_TEST_XDC=<file.xdc> takes the whole path a real
-			// attachment takes (unpack, serve, run). Both exist because
-			// the modal otherwise opens only from a chat.
 			// WN_TEST_LINK=<url> raises the external-link guard on a URL.
 			if frame == 12 {
 				// Exercise native photo completion without a desktop file picker.
@@ -2312,20 +2309,6 @@ app_main :: proc() {
 				}
 				if url := os.get_env("WN_TEST_LINK", context.temp_allocator); url != "" {
 					open_link(&ui, url)
-				}
-			}
-			if frame == 12 && !web_modal.open {
-				if url := os.get_env("WN_TEST_WEB", context.temp_allocator); url != "" {
-					web_open(url, "test")
-				}
-				if path := os.get_env("WN_TEST_XDC", context.temp_allocator); path != "" {
-					if bytes, err := os.read_entire_file(path, context.allocator); err == nil {
-						if view := xdc_view_make(bytes, path); view != nil {
-							xdc_launch(&ui, client, view, "test-session", "test-group")
-						} else {
-							fmt.eprintfln("webxdc: %s is not a webxdc app", path)
-						}
-					}
 				}
 			}
 			if frame == 12 && !preview_shown {
@@ -2395,7 +2378,6 @@ app_main :: proc() {
 		// freed before the client that created it.
 		session_stop(&ui, client, &live)
 		preview_close()
-		web_close()
 		nes_close()
 		lock_scrub_ui(&ui)
 		close_msg_menu(&ui)

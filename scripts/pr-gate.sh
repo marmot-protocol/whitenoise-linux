@@ -13,13 +13,13 @@ base=$1 head=$2
 if [[ ! "$base" =~ ^[a-f0-9]{40}$ || ! "$head" =~ ^[a-f0-9]{40}$ ]] ||
    [[ $(git rev-parse --is-shallow-repository) != false ]] ||
    [[ $(git cat-file -t "$base") != commit || $(git cat-file -t "$head") != commit ]] ||
-   ! git merge-base "$base" "$head" >/dev/null; then
+   ! git merge-base --is-ancestor "$base" "$head"; then
   emit_lane build
 fi
 
 commits=$(git rev-list "$head" --not "$base") || emit_lane build
 [[ -n "$commits" ]] || emit_lane build
-policy_paths=(.github/workflows/ .ngit/ .githooks/ scripts/pr-gate.sh packaging/ci/)
+policy_paths=(.github/workflows/ .ngit/ .githooks/ scripts/pr-gate.sh scripts/native-check.sh scripts/dispatch.sh tests/pr-gate-test.sh packaging/ci/)
 changes=$(git diff --no-renames --name-only "$base...$head" -- "${policy_paths[@]}") || emit_lane build
 [[ -z "$changes" ]] || emit_lane build
 
@@ -41,15 +41,13 @@ while IFS= read -r sha; do
   fi
 done <<< "$commits"
 
+source "$(dirname "$0")/native-check.sh"
+lane=static
 while IFS= read -r sha; do
-  trailers=$(git show -s --format=%B "$sha" | git interpret-trailers --parse)
-  if ! awk -F: '
-    tolower($1) == "local-checks" { checks++; if ($0 !~ /:[[:space:]]*[^[:space:]]/) bad = 1 }
-    tolower($1) == "local-review" { reviews++; if ($0 !~ /:[[:space:]]*[^[:space:]]/) bad = 1 }
-    END { exit !(checks == 1 && reviews == 1 && !bad) }
-  ' <<< "$trailers"; then
+  native_trailers "$sha" || {
+    if [[ $? == 2 ]]; then lane=build; continue; fi
     echo "::error::Commit $sha needs exactly one nonempty Local-Checks and Local-Review trailer." >&2
     exit 1
-  fi
+  }
 done <<< "$commits"
-emit_lane static
+emit_lane "$lane"

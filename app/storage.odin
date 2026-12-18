@@ -51,6 +51,7 @@ cache_path :: proc(sha: string) -> string {
 media_load :: proc(
 	client: ^marmot.Client,
 	account, group: cstring,
+	msg_id: string,
 	reference: ^marmot.Media_Attachment_Reference,
 	phase: ^Attachment_Phase = nil,
 ) -> (
@@ -78,7 +79,8 @@ media_load :: proc(
 		frame_wake()
 	}
 	result: ^marmot.Media_Download_Result
-	if marmot.download_media(client, account, group, reference, &result) != .OK {
+	message := strings.clone_to_cstring(msg_id, context.temp_allocator)
+	if marmot.download_media(client, account, group, message, reference, &result) != .OK {
 		return nil, false
 	}
 	defer marmot.media_download_result_free(result)

@@ -1,9 +1,9 @@
 diff --git a/crates/marmot-app/src/lib.rs b/crates/marmot-app/src/lib.rs
-index aa6f8fb6..14e6eb7d 100644
+index 0a5d90d31..9254adf59 100644
 --- a/crates/marmot-app/src/lib.rs
 +++ b/crates/marmot-app/src/lib.rs
-@@ -621,6 +621,15 @@ struct Nip46Adoptions {
-     active: Vec<Nip46Adoption>,
+@@ -711,6 +711,15 @@ pub(crate) struct Nip46Adoptions {
+     removing: HashMap<String, usize>,
  }
  
 +/// Local evidence for the root and direct-parent tags of a thread reply.
@@ -19,10 +19,10 @@ index aa6f8fb6..14e6eb7d 100644
  pub struct MarmotApp {
      pub(crate) inner: Arc<MarmotAppInner>,
 diff --git a/crates/marmot-app/src/runtime/mod.rs b/crates/marmot-app/src/runtime/mod.rs
-index ff4e55db..be8e6bc2 100644
+index 051e56330..437c59337 100644
 --- a/crates/marmot-app/src/runtime/mod.rs
 +++ b/crates/marmot-app/src/runtime/mod.rs
-@@ -6436,6 +6436,22 @@ impl MarmotAppRuntime {
+@@ -6861,6 +6861,22 @@ impl MarmotAppRuntime {
              .poll_votes(&account.label, group_id_hex, poll_event_id, after, limit)
      }
  
@@ -46,7 +46,7 @@ index ff4e55db..be8e6bc2 100644
          &self,
          account_ref: &str,
 diff --git a/crates/marmot-app/src/thread_placement.rs b/crates/marmot-app/src/thread_placement.rs
-index 07458a65..1a01ed78 100644
+index 07458a65d..1a01ed78c 100644
 --- a/crates/marmot-app/src/thread_placement.rs
 +++ b/crates/marmot-app/src/thread_placement.rs
 @@ -48,3 +48,27 @@ pub(super) fn thread_placement(
@@ -78,10 +78,10 @@ index 07458a65..1a01ed78 100644
 +    }
 +}
 diff --git a/crates/marmot-c/src/commands.rs b/crates/marmot-c/src/commands.rs
-index dfc97953..554bf4d1 100644
+index d1146aa4b..fe22dc636 100644
 --- a/crates/marmot-c/src/commands.rs
 +++ b/crates/marmot-c/src/commands.rs
-@@ -2187,6 +2187,83 @@ pub unsafe extern "C" fn marmot_send_tagged_media(
+@@ -2412,6 +2412,83 @@ pub unsafe extern "C" fn marmot_submit_tagged_media(
      })
  }
  
@@ -166,7 +166,7 @@ index dfc97953..554bf4d1 100644
  /// `text`, previously uploaded `attachments`, or both, plus application
  /// `tags` (for example NIP-30 `emoji`), each row a `(char **, len)` pair.
 diff --git a/crates/marmot-uniffi/src/commands/message.rs b/crates/marmot-uniffi/src/commands/message.rs
-index ea2221e2..0591aacd 100644
+index 20d463c48..f8b200815 100644
 --- a/crates/marmot-uniffi/src/commands/message.rs
 +++ b/crates/marmot-uniffi/src/commands/message.rs
 @@ -11,6 +11,19 @@ use crate::conversions::{

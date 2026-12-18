@@ -50,10 +50,10 @@ msg_run_grouping :: proc(t: ^testing.T) {
 
 // The budget counts drawn lines: one paragraph fits a wide column but
 // wraps past 15 lines in a narrow one. Needs real font metrics:
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=msg_run_wrap
+// SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:msg_run_wrap
 @(test)
 msg_run_wrap :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "msg_run_wrap" {return}
+	if !test_isolated() {return}
 	rl.InitWindow(600, 400, "Message run wrap")
 	defer rl.CloseWindow()
 	UI_ZOOM, UI_SCALE = 1, 1

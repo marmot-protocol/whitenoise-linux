@@ -1,8 +1,6 @@
 package main
 
-import "base:runtime"
 import "core:c"
-import "core:c/libc"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
@@ -24,8 +22,6 @@ foreign main_sandbox {
 	wn_helpers_stop :: proc() ---
 	wn_tools_start :: proc() -> c.int ---
 	wn_tools_stop :: proc() ---
-	wn_tools_run :: proc(operation: c.int, arguments: [^]cstring, count: c.size_t, proxy: cstring, output: ^[^]u8, output_size: ^c.size_t, errors: ^[^]u8, errors_size: ^c.size_t, exit_code: ^c.int) -> c.int ---
-	wn_tools_submit_notification :: proc(arguments: [^]cstring, count: c.size_t) -> c.int ---
 }
 
 @(private)
@@ -114,58 +110,4 @@ sandbox_stop :: proc() {
 		fmt.eprintfln("OpenBSD sandbox cleanup: %s", wn_main_sandbox_error())
 		os.exit(1)
 	}
-}
-
-@(private)
-sandbox_tool_exec :: proc(
-	operation: c.int,
-	args: []string,
-	allocator: runtime.Allocator,
-	proxy: string = "",
-) -> (
-	state: os.Process_State,
-	stdout: []u8,
-	stderr: []u8,
-	err: os.Error,
-) {
-	arguments := make([]cstring, len(args), context.temp_allocator)
-	for arg, i in args {
-		arguments[i] = strings.clone_to_cstring(arg, context.temp_allocator)
-	}
-	output, errors: [^]u8
-	output_size, errors_size: c.size_t
-	exit_code: c.int
-	error := wn_tools_run(
-		operation,
-		raw_data(arguments),
-		c.size_t(len(args)),
-		strings.clone_to_cstring(proxy, context.temp_allocator),
-		&output,
-		&output_size,
-		&errors,
-		&errors_size,
-		&exit_code,
-	)
-	defer libc.free(output)
-	defer libc.free(errors)
-	if error != 0 {return {}, nil, nil, os.Platform_Error(error)}
-	stdout = make([]u8, int(output_size), allocator)
-	stderr = make([]u8, int(errors_size), allocator)
-	copy(stdout, output[:int(output_size)])
-	copy(stderr, errors[:int(errors_size)])
-	state = {
-		exited    = true,
-		exit_code = int(exit_code),
-		success   = exit_code == 0,
-	}
-	return state, stdout, stderr, nil
-}
-
-@(private)
-sandbox_notify :: proc(args: []string) -> c.int {
-	arguments := make([]cstring, len(args), context.temp_allocator)
-	for arg, i in args {
-		arguments[i] = strings.clone_to_cstring(arg, context.temp_allocator)
-	}
-	return wn_tools_submit_notification(raw_data(arguments), c.size_t(len(args)))
 }

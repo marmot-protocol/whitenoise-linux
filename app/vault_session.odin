@@ -91,9 +91,6 @@ session_stop_worker :: proc(t: ^thread.Thread) {
 	tts_stop(ui)
 	translation_stop(ui)
 	translation_clear(ui)
-	web_disconnect()
-	xdc_stop()
-	xdc_session_clear()
 	save_settings(ui)
 	settings_stop(ui)
 	backup_stop(ui)
@@ -375,15 +372,6 @@ session_contact_forget :: proc(contact: ^Contact_Ui) {
 	contact^ = {}
 }
 
-@(private = "file")
-xdc_session_clear :: proc() {
-	for text in ([]^string{&xdc.session, &xdc.group_id, &xdc.self_addr, &xdc.self_name, &xdc.token}) {session_string_forget(text)}
-	for items in ([]^[dynamic]string{&xdc.updates, &xdc.outbox, &xdc.staging, &xdc.pending}) {session_strings_forget(items)}
-	xdc.view = nil
-	xdc.serving = false
-	xdc.port = 0
-}
-
 @(private)
 session_textures_clear :: proc(textures: ^map[string]^rl.Texture2D) {
 	for key, texture in textures^ {
@@ -414,16 +402,9 @@ session_media_clear :: proc() {
 	for _, view in code_views {if view != nil {mem.zero_slice(transmute([]u8)view.src); code_view_free(view)}}
 	for _, view in ttf_views {if view != nil {ttf_view_free(view)}}
 	for _, view in nes_views {if view != nil {mem.zero_slice(view.rom); delete(view.rom); free(view)}}
-	for _, view in xdc_views {
-		if view == nil {continue}
-		session_arc_free(view.arc)
-		delete(view.name)
-		if view.has_icon {rl.UnloadTexture(view.icon)}
-		free(view)
-	}
 	clear(&video_views); clear(&stl_views); clear(&pdf_views); clear(&tor_views)
 	clear(&gcode_views); clear(&arc_views); clear(&txt_views); clear(&code_views)
-	clear(&ttf_views); clear(&nes_views); clear(&xdc_views)
+	clear(&ttf_views); clear(&nes_views)
 	session_textures_clear(&media_textures)
 	session_textures_clear(&original_textures)
 	session_textures_clear(&remote_emoji_tex)
@@ -443,7 +424,6 @@ session_media_clear :: proc() {
 	tor_open_hover, tor_magnet_hover, tor_hash_hover = nil, nil, nil
 	model_hover, code_hover = {}, {}
 	img_hover = {}
-	xdc_hover = {}
 	nes_hover = {}
 	stt_hover = {}
 	att_hover = {}

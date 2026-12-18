@@ -335,7 +335,7 @@ theme_din_palette :: proc(t: ^testing.T) {
 @(test)
 theme_din_live :: proc(t: ^testing.T) {
 	when ODIN_OS == .Linux {
-		if !test_isolated("theme_din_live") {return}
+		if !test_isolated() {return}
 		context.allocator = runtime.default_context().allocator
 		home, err := os.make_directory_temp("", "wn-din-theme", context.temp_allocator)
 		if !testing.expect(t, err == nil) {return}

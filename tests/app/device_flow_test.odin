@@ -1,7 +1,6 @@
 package main
 
 import "base:runtime"
-import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -154,7 +153,7 @@ device_test_frame :: proc(ui: ^Ui_State) -> string {
 
 @(test)
 devices_visibility :: proc(t: ^testing.T) {
-	if !test_isolated("devices_visibility") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	ui: Ui_State
 	memory: []u8
@@ -221,7 +220,7 @@ devices_visibility :: proc(t: ^testing.T) {
 
 @(test)
 devices_post_link_review :: proc(t: ^testing.T) {
-	if !test_isolated("devices_post_link_review") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	ui: Ui_State
 	memory: []u8
@@ -329,24 +328,8 @@ devices_post_link_review :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(text, "Only a chat admin"))
 	testing.expect(t, strings.contains(text, "Waiting for every device"))
 
-	dir, err := os.make_directory_temp("", "wn-device-review-*", context.temp_allocator)
-	if !testing.expect_value(t, err, nil) {return}
-	defer os.remove_all(dir)
-	deployment: ^marmot.Deployment
-	if !testing.expect_value(t, marmot.deployment_white_noise(&deployment), .OK) {return}
-	defer marmot.deployment_free(deployment)
-	client: ^marmot.Client
-	store := vault_secret_store()
-	status := marmot.client_new_with_secret_store(
-		strings.clone_to_cstring(dir, context.temp_allocator),
-		nil,
-		0,
-		&store,
-		deployment,
-		&client,
-	)
-	if !testing.expect_value(t, status, .OK) {return}
-	defer marmot.client_free(client)
+	client, _ := temp_test_client(t)
+	if client == nil {return}
 	defer {members_stop(); timeline_stop(); activation_stop(&ui)}
 	defer {
 		for chat in ui.chats[1:] {chat_free(chat)}
@@ -387,7 +370,7 @@ device_test_click :: proc(t: ^testing.T, ui: ^Ui_State, client: ^marmot.Client, 
 
 @(test)
 devices_pairing_projection :: proc(t: ^testing.T) {
-	if !test_isolated("devices_pairing_projection") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	ui: Ui_State
 	memory: []u8
@@ -574,7 +557,7 @@ devices_pairing_projection :: proc(t: ^testing.T) {
 
 @(test)
 devices_peer_key_invite_recovery :: proc(t: ^testing.T) {
-	if !test_isolated("devices_peer_key_invite_recovery") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	ui: Ui_State
 	memory: []u8
@@ -664,7 +647,7 @@ devices_peer_key_invite_recovery :: proc(t: ^testing.T) {
 
 @(test)
 devices_roster_repair :: proc(t: ^testing.T) {
-	if !test_isolated("devices_roster_repair") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	ui: Ui_State
 	memory: []u8
@@ -761,7 +744,7 @@ devices_roster_repair :: proc(t: ^testing.T) {
 
 @(test)
 devices_account_fence :: proc(t: ^testing.T) {
-	if !test_isolated("devices_account_fence") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	ui: Ui_State
 	memory: []u8
@@ -916,7 +899,7 @@ devices_account_fence :: proc(t: ^testing.T) {
 
 @(test)
 devices_sign_in_review :: proc(t: ^testing.T) {
-	if !test_isolated("devices_sign_in_review") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	ui: Ui_State
 	memory: []u8
@@ -1046,7 +1029,7 @@ devices_sign_in_review :: proc(t: ^testing.T) {
 
 @(test)
 devices_chat_activation :: proc(t: ^testing.T) {
-	if !test_isolated("devices_chat_activation") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	ui: Ui_State
 	memory: []u8
@@ -1182,24 +1165,8 @@ devices_chat_activation :: proc(t: ^testing.T) {
 	ui.selected = 0
 	activation_refresh(&ui)
 
-	dir, err := os.make_directory_temp("", "wn-activation-retry-*", context.temp_allocator)
-	if !testing.expect_value(t, err, nil) {return}
-	defer os.remove_all(dir)
-	deployment: ^marmot.Deployment
-	if !testing.expect_value(t, restore_test_deployment(&deployment), .OK) {return}
-	defer marmot.deployment_free(deployment)
-	client: ^marmot.Client
-	store := vault_secret_store()
-	client_status := marmot.client_new_with_secret_store(
-		strings.clone_to_cstring(dir, context.temp_allocator),
-		nil,
-		0,
-		&store,
-		deployment,
-		&client,
-	)
-	if !testing.expect_value(t, client_status, .OK) {return}
-	defer marmot.client_free(client)
+	client, _ := temp_test_client(t)
+	if client == nil {return}
 	defer {
 		for worker in send_threads {thread.join(worker); thread.destroy(worker)}
 		delete(send_threads); send_threads = {}
@@ -1348,7 +1315,7 @@ devices_chat_activation :: proc(t: ^testing.T) {
 
 @(test)
 devices_chat_sync :: proc(t: ^testing.T) {
-	if !test_isolated("devices_chat_sync") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	ui: Ui_State
 	memory: []u8
@@ -1497,7 +1464,7 @@ devices_chat_sync :: proc(t: ^testing.T) {
 
 @(test)
 impact_frames_on_live_changes :: proc(t: ^testing.T) {
-	if !test_isolated("impact_frames_on_live_changes") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	ui: Ui_State
 	memory: []u8

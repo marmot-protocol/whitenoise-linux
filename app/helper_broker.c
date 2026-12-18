@@ -25,11 +25,8 @@
 #endif
 
 static const char *const helper_names[] = {
-    "wn-image",   "wn-archive", "wn-mesh", "wn-fbx", "wn-math",      "wn-nes",
-    "wn-pdf",     "wn-font",    "wn-stt",  "wn-tts", "wn-translate",
-#ifndef __OpenBSD__
-    "wn-webview",
-#endif
+    "wn-image", "wn-archive", "wn-mesh", "wn-fbx", "wn-math",      "wn-nes",
+    "wn-pdf",   "wn-font",    "wn-stt",  "wn-tts", "wn-translate",
 };
 #define HELPER_COUNT (sizeof(helper_names) / sizeof(helper_names[0]))
 #define ARG_COUNT 64u

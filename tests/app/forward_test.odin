@@ -13,7 +13,7 @@ import rl "sdlrl"
 
 @(test)
 forward_picker_subject :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "forward_picker_subject" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1024, 700, "Forward picker")
 	defer rl.CloseWindow()
@@ -87,7 +87,7 @@ forward_picker_subject :: proc(t: ^testing.T) {
 
 @(test)
 forward_picker_virtual_rows :: proc(t: ^testing.T) {
-	if !test_isolated("forward_picker_virtual_rows") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(390, 560, "Forward destination picker")
 	defer rl.CloseWindow()
@@ -315,6 +315,7 @@ forward_snapshot_survives_source_changes :: proc(t: ^testing.T) {
 	testing.expect_value(t, forward_source(&ui), -1)
 	testing.expect_value(t, string(job.account), "original-account")
 	testing.expect_value(t, string(job.source), "source")
+	testing.expect_value(t, string(job.msg_id), "wanted")
 	if !testing.expect_value(t, len(job.refs), 1) {return}
 	testing.expect_value(t, string(job.refs[0].file_name), "original.png")
 	testing.expect_value(t, string(job.refs[0].locators[0].value), "https://example.com/original")
@@ -464,10 +465,10 @@ forward_success_preserves_destination_and_tags :: proc(t: ^testing.T) {
 }
 
 @(test)
-forward_webxdc_attachment :: proc(t: ^testing.T) {
+forward_zip_attachment :: proc(t: ^testing.T) {
 	for sample in ([?]struct {
 			entry, original, want: string,
-		}{{"index.html", "board.XDC", "board.xdc"}, {"note.txt", "board.xdc", "board.zip"}, {"index.html", "board.zip", "board.zip"}}) {
+		}{{"index.html", "board.XDC", "board.zip"}, {"note.txt", "board.xdc", "board.zip"}, {"index.html", "board.zip", "board.zip"}}) {
 		zip := archive_test_zip(sample.entry, "hello")
 		defer delete(zip)
 		result := marmot.Media_Download_Result {

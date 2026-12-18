@@ -8,10 +8,10 @@ import "core:unicode/utf8"
 import "nendo"
 import rl "sdlrl"
 
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=emoji_wrap_layout
+// SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:emoji_wrap_layout
 @(test)
 emoji_wrap_layout :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "emoji_wrap_layout" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1000, 800, "Emoji wrapping")
 	defer rl.CloseWindow()

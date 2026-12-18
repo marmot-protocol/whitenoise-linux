@@ -2111,7 +2111,6 @@ foreign lib {
 	deployment_set_discovery_indexer_relays :: proc(deployment: ^Deployment, relays: [^]cstring, relays_len: uint) -> Status ---
 	client_new_with_configuration :: proc(root_path: cstring, relay_urls: [^]cstring, relay_urls_len: uint, options: ^Client_Options, deployment: ^Deployment, out_client: ^^Client) -> Status ---
 	client_new :: proc(root_path: cstring, relay_urls: [^]cstring, relay_urls_len: uint, deployment: ^Deployment, out_client: ^^Client) -> Status ---
-	client_new_with_secret_store :: proc(root_path: cstring, relay_urls: [^]cstring, relay_urls_len: uint, store: ^Secret_Store, deployment: ^Deployment, out_client: ^^Client) -> Status ---
 	client_start :: proc(client: ^Client) -> Status ---
 	client_shutdown :: proc(client: ^Client) -> Status ---
 	client_free :: proc(client: ^Client) ---
@@ -2131,6 +2130,9 @@ foreign lib {
 	// MDK persists login/register credentials and restores them during
 	// client_start; resume returns a handle to that restored session.
 	nip46_resume :: proc(client: ^Client, account_ref: cstring, out: ^^Nip46_Session) -> Status ---
+	// Detaches the account-scoped NIP-46 session and erases its MDK-owned
+	// credentials so a replacement session can bind to the same account.
+	nip46_remove :: proc(client: ^Client, account_ref: cstring) -> Status ---
 	nip46_state :: proc(session: ^Nip46_Session, out_json: ^cstring) -> Status ---
 	nip46_cancel :: proc(session: ^Nip46_Session) ---
 	nip46_logout :: proc(session: ^Nip46_Session) -> Status ---
@@ -2399,7 +2401,7 @@ foreign lib {
 	upload_media :: proc(client: ^Client, account_ref: cstring, group_id_hex: cstring, request: ^Media_Upload_Request, out: ^^Media_Upload_Result) -> Status ---
 	upload_profile_image :: proc(client: ^Client, account_ref: cstring, data: [^]u8, data_len: uint, media_type: cstring, blossom_server: cstring, out: ^cstring) -> Status ---
 	media_upload_result_free :: proc(ptr: ^Media_Upload_Result) ---
-	download_media :: proc(client: ^Client, account_ref: cstring, group_id_hex: cstring, reference: ^Media_Attachment_Reference, out: ^^Media_Download_Result) -> Status ---
+	download_media :: proc(client: ^Client, account_ref, group_id_hex, message_id_hex: cstring, reference: ^Media_Attachment_Reference, out: ^^Media_Download_Result) -> Status ---
 	media_download_result_free :: proc(ptr: ^Media_Download_Result) ---
 	attachment_local_assets :: proc(client: ^Client, account_ref, group_id_hex: cstring, targets: ^Attachment_Local_Target, targets_len: uint, out: ^^Attachment_Local_Asset_List) -> Status ---
 	attachment_local_asset_list_free :: proc(ptr: ^Attachment_Local_Asset_List) ---

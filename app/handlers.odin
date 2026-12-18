@@ -500,9 +500,7 @@ active_buf :: proc(ui: ^Ui_State) -> ^[dynamic]u8 {
 
 @(private)
 retry_pending :: proc(ui: ^Ui_State, client: ^marmot.Client, p: ^Pending_Send) {
-	p.failed = false
-	p.attempts = 0 // Restart the automatic retry budget.
-	spawn_send(ui, client, p)
+	if begin_pending_retry(ui, p, .Manual) {spawn_send(ui, client, p)}
 }
 
 handle_chat :: proc(
@@ -828,9 +826,6 @@ handle_chat :: proc(
 		return
 	}
 	if timeline_keys(ui, client) {return}
-	// With the webxdc modal open the page owns the keyboard: skip the
-	// composer edit, or it drains the typed runes before
-	// handle_web_input can forward them.
 	// A DM with someone you blocked has no composer to type into.
 	blocked_dm := blocked_peer(ui)
 	read_only := ui.chats[ui.selected].archived || hold_media
@@ -846,7 +841,6 @@ handle_chat :: proc(
 	   ui.focus != .Timestamp &&
 	   (!compose_read_only || ui.focus == .Search || ui.show_members) &&
 	   !info_blocks_text &&
-	   !web_modal.open &&
 	   (ui.stt.file == nil || ui.stt.message != "") &&
 	   blocked_dm == "" {
 		buf := active_buf(ui)
@@ -1018,11 +1012,9 @@ handle_chat :: proc(
 	if ui.poll_open &&
 	   !compose_read_only &&
 	   blocked_dm == "" &&
-	   !web_modal.open &&
 	   nendo.element(nendo.id("PollFields")).found &&
 	   handle_poll(ui, client) {return}
 	if ui.timestamp.open &&
-	   !web_modal.open &&
 	   nendo.element(nendo.id("TimestampFields")).found &&
 	   handle_timestamp_picker(ui) {return}
 
@@ -1197,7 +1189,7 @@ handle_chat :: proc(
 	}
 
 	submit_key := false
-	if ui.focus == .Compose && !read_only && blocked_dm == "" && !web_modal.open {
+	if ui.focus == .Compose && !read_only && blocked_dm == "" {
 		plain := rl.IsEnterPressed()
 		newline := ui.prefs.enter_inserts_newline || rl.HasTouch()
 		submit_key =

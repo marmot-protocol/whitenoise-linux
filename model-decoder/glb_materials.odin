@@ -204,7 +204,8 @@ glb_material_image :: proc(source: ^cgltf.image, encoded: ^int) -> []u8 {
 		if len(payload) == 0 ||
 		   len(payload) % 4 != 0 ||
 		   len(payload) > ((FBX_TEXTURE_BYTES - encoded^ + 2) / 3) * 4 {return {}}
-		if base64.decoded_len(payload) > FBX_TEXTURE_BYTES - encoded^ {return {}}
+		size, size_err := base64.decoded_len(payload)
+		if size_err != nil || size > FBX_TEXTURE_BYTES - encoded^ {return {}}
 		result, err := base64.decode(payload)
 		if err != nil {return {}}
 		owned, bytes = result, result

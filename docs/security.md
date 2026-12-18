@@ -10,7 +10,7 @@ This page covers the vault, remote-signer accounts, the password check, and the 
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../assets/docs/security-boundaries-narrow-dark.svg">
   <source media="(max-width: 600px)" srcset="../assets/docs/security-boundaries-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="../assets/docs/security-boundaries-dark.svg">
-  <img alt="Three trust zones. The main process holds vault.db with every secret sealed, no OS keyring and no plaintext key; on OpenBSD it unveils only the data, settings and Downloads directories, pledges network, display and audio, and has no exec promise. Prestarted brokers launch only the frozen wn-* helper paths, or run curl, notifications and file dialogs under an inherited locked policy. Helpers wn-image, wn-pdf, wn-archive, wn-mesh, wn-fbx, wn-math, wn-nes and wn-font parse untrusted bytes with a 1 GiB memory limit, stdio pipes and no inherited environment." src="../assets/docs/security-boundaries-light.svg" width="880">
+  <img alt="Three trust zones. The main process holds vault.db with every secret sealed, no OS keyring and no plaintext key; on OpenBSD it unveils only the data, settings and Downloads directories, pledges network, display and audio, and has no exec promise. Prestarted brokers launch only the frozen wn-* helper paths, or run file dialogs under an inherited locked policy. Helpers wn-image, wn-pdf, wn-archive, wn-mesh, wn-fbx, wn-math, wn-nes and wn-font parse untrusted bytes with a 1 GiB memory limit, stdio pipes and no inherited environment." src="../assets/docs/security-boundaries-light.svg" width="880">
 </picture>
 
 ## Where your keys live
@@ -64,7 +64,7 @@ The main process locks `unveil()` and enters `pledge()` after opening the displa
 | `exec` | No promise |
 
 - **MDK stays inside the data tree.** It anchors directory creation inside the unveiled data tree and does not require opening `/`.
-- **Brokers start processes instead.** A prestarted broker launches only the frozen `wn-*` helper paths, with fixed decoder arguments and an empty decoder environment. A separate broker runs curl, notifications and file dialogs with an inherited, locked policy.
+- **Brokers start processes instead.** A prestarted broker launches only the frozen `wn-*` helper paths, with fixed decoder arguments and an empty decoder environment. A separate broker runs file dialogs with an inherited, locked policy.
 - **Display credentials get a private home.** They are copied into a private runtime home, removed with its GTK state on normal shutdown. Forced termination can leave that private directory behind.
 - **Some desktop actions change.** Links offer Copy link, storage offers Copy path instead of Open folder, and Launch at login is not offered.
 - **Websocket fetching remains in-process.** Frame lengths are checked against the remaining response capacity without adding untrusted lengths, including across fragmented messages.

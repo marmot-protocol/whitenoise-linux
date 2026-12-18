@@ -3,42 +3,17 @@ package main
 import marmot "../marmot"
 import "base:runtime"
 import "core:fmt"
-import "core:os"
 import "core:strings"
 import "core:testing"
 import "nendo"
 import rl "sdlrl"
 
 // Headless: tests/odin.sh app -- -tests:markdown_links
-// The compile-time name enables the layout and screenshot branch below.
 @(test)
 markdown_links :: proc(t: ^testing.T) {
 	context.allocator = runtime.default_context().allocator
-	dir, err := os.make_directory_temp("/tmp", "wn-links-*", context.temp_allocator)
-	if !testing.expect_value(t, err, nil) {return}
-	defer os.remove_all(dir)
-	deployment: ^marmot.Deployment
-	if !testing.expect_value(
-		t,
-		marmot.deployment_white_noise(&deployment),
-		marmot.Status.OK,
-	) {return}
-	defer marmot.deployment_free(deployment)
-	client: ^marmot.Client
-	store := vault_secret_store()
-	if !testing.expect_value(
-		t,
-		marmot.client_new_with_secret_store(
-			strings.clone_to_cstring(dir, context.temp_allocator),
-			nil,
-			0,
-			&store,
-			deployment,
-			&client,
-		),
-		marmot.Status.OK,
-	) {return}
-	defer marmot.client_free(client)
+	client, _ := temp_test_client(t)
+	if client == nil {return}
 	source :: "[a **long label** with `code` and 日本語](https://example.com/path?q=1#part)\n\n# [Heading](https://example.com/heading)\n\n- [List label](https://example.com/list)\n\n| [Header](https://example.com/header) |\n| --- |\n| [Cell label](https://example.com/cell) |\n\n[unsafe](javascript:alert(1))\n\n`https://example.com/literal`"
 	doc: ^marmot.Markdown_Document
 	markdown_link_verdict_cases(t, client)
@@ -110,7 +85,7 @@ markdown_links :: proc(t: ^testing.T) {
 		testing.expect_value(t, segs[0].url, link.url)
 		testing.expect_value(t, segs[0].policy.confirm_site, "example.com")
 	}
-	if #config(ODIN_TEST_NAMES, "") != "markdown_links" {return}
+	if !test_isolated(.Visual) {return}
 	rl.InitWindow(760, 650, "Markdown links")
 	defer rl.CloseWindow()
 	UI_ZOOM, UI_SCALE = 1, 1

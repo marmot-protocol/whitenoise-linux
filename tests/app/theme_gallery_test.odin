@@ -9,11 +9,10 @@ import "core:testing"
 import "nendo"
 import rl "sdlrl"
 
-// Run separately with SDL_VIDEODRIVER=dummy and
-// -define:ODIN_TEST_NAMES=theme_gallery_interactions, like settings_viewport.
+// tests/odin.sh app -- -tests:theme_gallery_interactions, like settings_viewport.
 @(test)
 theme_gallery_interactions :: proc(t: ^testing.T) {
-	if !test_isolated("theme_gallery_interactions") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	sync.lock(&test_home_lock)
 	defer sync.unlock(&test_home_lock)
@@ -98,8 +97,14 @@ theme_gallery_interactions :: proc(t: ^testing.T) {
 	for task in SETTINGS_TASKS {
 		if task.anchor != "RowTheme" {continue}
 		testing.expect(t, settings_task_rank(&ui, task, local_search("jazz")) != .None)
-		testing.expect(t, settings_task_rank(&ui, task, local_search("theme gallery custom")) != .None)
-		testing.expect(t, settings_task_rank(&ui, task, local_search("absent-theme-name")) == .None)
+		testing.expect(
+			t,
+			settings_task_rank(&ui, task, local_search("theme gallery custom")) != .None,
+		)
+		testing.expect(
+			t,
+			settings_task_rank(&ui, task, local_search("absent-theme-name")) == .None,
+		)
 	}
 	testing.expect_value(t, ui.theme, native)
 	testing.expect(t, !ui.theme_preview_active, "Matching must not select or preview a theme")

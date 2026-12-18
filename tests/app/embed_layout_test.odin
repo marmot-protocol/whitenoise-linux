@@ -7,64 +7,10 @@ import "core:testing"
 import "nendo"
 import rl "sdlrl"
 
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=web_header_layout
-@(test)
-web_header_layout :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "web_header_layout" {return}
-	context.allocator = runtime.default_context().allocator
-	rl.InitWindow(1024, 700, "Webxdc title bounds")
-	defer rl.CloseWindow()
-	UI_ZOOM, UI_SCALE = 1, 1
-	init_fonts()
-	memory: []u8
-	init_layout(&memory, 32768, {1024, 700})
-	defer delete(memory)
-	previous := web_modal
-	web_modal = Web_Modal {
-		title = strings.repeat("long-webxdc-name-", 30, context.temp_allocator),
-	}
-	defer {web_modal = previous}
-	ui: Ui_State
-	for width in ([]i32{1024, 600, 360}) {
-		rl.SetWindowSize(width, 700)
-		for zoom in ([]f32{1, 1.5, 2}) {
-			UI_ZOOM = zoom
-			refresh_ui_scale()
-			viewport := nendo.Dimensions{f32(width) / zoom, 700 / zoom}
-			nendo.set_dimensions(viewport)
-			for _ in 0 ..< 3 {
-				nendo.begin()
-				if nendo.box(nendo.id("WebTestRoot"))(
-				{width = nendo.grow(), height = nendo.grow(), color = BG},
-				) {web_modal_draw(&ui)}
-				commands := nendo.end(0)
-				close := nendo.element(nendo.id("WebClose"))
-				title := nendo.element(nendo.id("WebTitle")).rect
-				testing.expect(t, close.found && close.rect.width > 0)
-				testing.expect(
-					t,
-					title.x + title.width <= close.rect.x + 0.1,
-					"a long title must not cover Close",
-				)
-				testing.expect(
-					t,
-					close.rect.x + close.rect.width <= viewport.width &&
-					close.rect.y + close.rect.height <= viewport.height,
-					"Close stays reachable at narrow and zoomed sizes",
-				)
-				rl.BeginDrawing()
-				render_nendo(commands)
-				rl.TakeScreenshot(fmt.ctprintf("/tmp/wn-web-header-%d-%.1f.png", width, zoom))
-				rl.EndDrawing()
-			}
-		}
-	}
-}
-
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=embed_layout
+// SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:embed_layout
 @(test)
 embed_layout :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "embed_layout" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(900, 900, "Attachment and Nostr previews")
 	defer rl.CloseWindow()

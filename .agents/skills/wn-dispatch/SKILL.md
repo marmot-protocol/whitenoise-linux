@@ -45,12 +45,10 @@ diff over 300 changed lines.
    spec's paths. A refused claim waits until the other task is `drop`ped.
    Only after `claim` succeeds do you write `intent.md` and `tier` into the
    ledger, so a refused task leaves nothing behind.
-   Then, from the repository, `ovnfs new --name <task> --rev origin/master`.
-   The checkout keeps the main checkout's staged `vendor/` and `build/`; when
-   its `DEPS_PIN`, `patches/` or MDK tree differ from `origin/master`,
-   `scripts/build.sh` stops with an MDK patch conflict. Wait for the two to
-   converge, or stage a checkout at `origin/master` on a machine with room
-   for a cold Cargo build and take task checkouts from that one.
+   Run `base=$(scripts/dispatch.sh base)` to fetch the daily target, then
+   `ovnfs new --name <task> --rev "$base"`. A checkout inherits `vendor/`
+   and `build/`. If its MDK patches conflict, stage dependencies at that
+   revision before starting the worker.
 3. **Workers.** One editing `task` subagent per checkout, all in one `tasks[]`
    batch. Each prompt names its checkout, its ledger directory and the ledger
    paths of nothing else. When the spec leaves room to interpret, use two
@@ -60,19 +58,16 @@ diff over 300 changed lines.
    against `intent.md`. A `NAK` goes back to a worker as a new task with the
    findings, then to a fresh review.
 5. **Intake.** `scripts/dispatch.sh intake <task> <checkout>`. It runs
-   `scripts/build.sh test` inside the Cargo resource budget, then commits. On
+   `scripts/native-check.sh` inside the Cargo resource budget, then commits. On
    a refusal, fix the cause and run it again; on a failed check, read
    `check.log`.
 6. **PR page.** Follow `pr-description` for each task, one `task` subagent per
-   page, and show the user every preview in one batch. After approval, render,
-   then, from the task checkout (ngit discovers the repository from its
-   working directory, and the seed does not have the signed object), rebase
-   the task branch onto the current `origin/master` (ngit refuses a proposal
-   behind the tip) and send the verified commit, not `HEAD`:
-   `ngit send origin/master..pr/<task> --subject "$(head -n 1 "$dir/commit-msg")" --description "$(cat "$dir/body.md")" --force-pr --json`
-   Do not pass `--base`: ngit 3.2.0 then rejects the proposal as not
-   descended from that commit even when the ancestry holds.
-   and record the id with `scripts/dispatch.sh sent <task> <pr-id>`.
+   page, and show the user every preview in one batch. After approval,
+   save the approved text as `body.md` in the task ledger. Run
+   `scripts/dispatch.sh send <task> <checkout>` and record the returned id
+   with `scripts/dispatch.sh sent <task> <pr-id>`. Add `--dry-run` to preview
+   the command without publishing. If the target moved, carry the change
+   to a fresh task at the new tip and repeat review and intake.
 7. **Inbox and cleanup.** `scripts/dispatch.sh inbox` lists every task with its
    state. After a merge, or to release a claim, `ovnfs rm <task>` and
    `scripts/dispatch.sh drop <task>`.
@@ -92,12 +87,19 @@ diff over 300 changed lines.
 - Reviewers never edit. `review.md` opens with exactly `Status: ACK` or
   `Status: NAK`, and its `Local-Review:` line names the reviews in a few
   words, as in `Local-Review: Independent layout and timeline review`. Its
-  `Base:` line is `git merge-base HEAD origin/master`, and its `Tree:` line
+  `Base:` line is `git rev-parse HEAD`, and its `Tree:` line
   is the reviewed index tree, so a verdict cannot cover another base or
   another tree. Review `git diff --no-renames <base>` plus the untracked
   files, and compute the tree without touching the real index:
-  Publish the completed report under the same lock `dispatch.sh` uses, so a
-  later verdict cannot land between intake's check and its commit:
+  ```sh
+  index=$(mktemp)
+  GIT_INDEX_FILE=$index git read-tree HEAD
+  GIT_INDEX_FILE=$index git add -A
+  GIT_INDEX_FILE=$index git write-tree
+  rm -f "$index"
+  ```
+
+  Publish the report from outside the checkout under the ledger lock:
 
   ```sh
   state=${XDG_STATE_HOME:-$HOME/.local/state}/whitenoise-linux/dispatch
@@ -106,14 +108,6 @@ diff over 300 changed lines.
     flock -x 9
     cp review.md "$state/<task>/review.md"
   )
-  ```
-
-  ```sh
-  index=$(mktemp)
-  GIT_INDEX_FILE=$index git read-tree HEAD
-  GIT_INDEX_FILE=$index git add -A
-  GIT_INDEX_FILE=$index git write-tree
-  rm -f "$index"
   ```
 
 ## PR bodies

@@ -25,7 +25,7 @@ fetch_bytes :: proc(text: string) -> []u8 {
 // older one instead of the reverse.
 @(test)
 attachment_fetch_lands :: proc(t: ^testing.T) {
-	if !test_isolated("attachment_fetch_lands") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	dir, err := os.make_directory_temp("", "wn-fetch-*", context.temp_allocator)
 	if !testing.expect_value(t, err, nil) {return}

@@ -12,7 +12,7 @@ import sdl "vendor:sdl3"
 
 @(test)
 sticker_layout :: proc(t: ^testing.T) {
-	if !test_isolated("sticker_layout") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(900, 760, "Sticker regression")
 	defer rl.CloseWindow()
@@ -429,7 +429,7 @@ sticker_layout :: proc(t: ^testing.T) {
 
 @(test)
 sticker_picker_virtual_rows :: proc(t: ^testing.T) {
-	if !test_isolated("sticker_picker_virtual_rows") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(360, 560, "Virtual sticker grid")
 	defer rl.CloseWindow()

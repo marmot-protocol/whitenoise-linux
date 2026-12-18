@@ -85,7 +85,11 @@ The watcher skips existing build and vendor trees at startup. If a packaging com
 
 All tests live under `tests/`; `just test` runs the same checks as CI. For a focused Odin run, use `tests/odin.sh app [odin test flags]` or `tests/odin.sh app/sdlrl`. The runner assembles a temporary package so tests retain access to private symbols.
 
-`tests/odin.sh app` runs the shared suite. `tests/odin.sh app --isolated` adds every test that opens with `test_isolated`, each in a fresh process, up to `WN_BUILD_JOBS` at a time (one per CPU by default). On Linux the test executable links with LLD when the Clang that Odin uses provides it. Pass `-linker=default` for the system linker.
+`tests/odin.sh app` runs the shared suite. `tests/odin.sh app --isolated` also runs each `if !test_isolated() {return}` case in a fresh process, up to `WN_BUILD_JOBS` at a time. Visual, benchmark and live checks use `.Visual`, `.Benchmark` or `.Live` inside that call. They run only by name, for example `tests/odin.sh app -- -tests:gs_viewport`. Comma-separated names each get a fresh process.
+
+The runner writes tab-separated test name, scope and outcome to `build/odin-app.tsv` or `build/odin-app-sdlrl.tsv`. Set `WN_TEST_MANIFEST` to choose another path. A skipped case did not run its body. A focused run fails if the name is unknown or the test is unavailable.
+
+On Linux the test executable links with LLD when the Clang that Odin uses provides it. Pass `-linker=default` for the system linker.
 
 End-to-end testing (a QEMU VM harness, a headless control daemon, and multi-VM messaging scenarios) lives in the separate [`darkmatter-automated-testing`](https://github.com/marmot-protocol/darkmatter-automated-testing) repo, which builds this checkout.
 
@@ -191,17 +195,20 @@ explicitly for daily work. Omit the target for a release PR to the default
 `master` branch. If ngit CI cannot resolve the target or check out the exact
 proposal head, it runs the full build.
 
-To use the static lane, sign every commit the proposal introduces with an
-OpenPGP key trusted by that policy. Each introduced commit needs
-exactly one nonempty `Local-Checks:` trailer listing the checks you ran and
-one nonempty `Local-Review:` trailer naming the review you received. CI
-checks the trailers, not whether the checks or review happened. Missing,
-empty, or duplicate trailers fail the gate on an otherwise eligible proposal.
-Pre-commit and maintainer review still apply.
+The static lane requires a proposal based on the current target tip.
+Sign each new commit with an OpenPGP key trusted by the gate. Dispatch runs
+`bash scripts/native-check.sh` with the same profile as PR CI and writes
+`Local-Checks: native-v1 base=<parent SHA> tree=<tree SHA>` alongside one
+`Local-Review:` trailer naming the review. CI checks the signed assertions
+against each commit. It cannot verify that the author ran the checks.
+Missing, empty or duplicate trailers fail the gate on an otherwise eligible
+proposal. Older profiles, merges and mismatched revisions take the full
+build path. Pre-commit and maintainer review still apply.
 
 Unsigned commits, untrusted signatures, missing policy, and incomplete
 history take the full build path. Changes to `.github/workflows/`, `.ngit/`,
-`.githooks/`, `scripts/pr-gate.sh`, or `packaging/ci/` also take that path,
+`.githooks/`, `scripts/pr-gate.sh`, `scripts/native-check.sh`, `scripts/dispatch.sh`,
+`tests/pr-gate-test.sh` or `packaging/ci/` also take that path,
 even if a later commit reverts them. The
 [GitHub build matrix](building.md#where-ci-builds-run)
 runs the native C and Odin suite, the Linux and Windows package boots,

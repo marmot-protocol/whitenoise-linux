@@ -8,7 +8,7 @@ import rl "sdlrl"
 
 @(test)
 whole_view_color_pass :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "whole_view_color_pass" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
 	home, err := os.make_directory_temp("", "wn-color-pass", context.temp_allocator)
 	if !testing.expect(t, err == nil) {return}

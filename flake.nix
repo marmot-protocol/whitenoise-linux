@@ -45,16 +45,8 @@
         procps
         file
         xdg-utils
-        zenity
-        libnotify
-        pulseaudio
-        libcanberra-gtk3
         sound-theme-freedesktop
         gsettings-desktop-schemas
-        gst_all_1.gst-plugins-base
-        gst_all_1.gst-plugins-good
-        gst_all_1.gst-plugins-bad
-        gst_all_1.gst-libav
       ];
       commonProfile = ''
         export CARGO_TARGET_DIR="''${CARGO_TARGET_DIR:-$PWD/target/nix}"
@@ -87,15 +79,12 @@
         fi
         exec "$@"
       '';
-      # The upstream release, not nixpkgs' source build: MDK's marmot-markdown
-      # requires `odin version` to name commit 84bc3fc, which only the release
-      # binary reports. It is statically linked and finds its root beside itself.
       odinRelease = pkgs.stdenvNoCC.mkDerivation {
         pname = "odin";
-        version = "dev-2026-10";
+        version = "dev-2026-12";
         src = pkgs.fetchurl {
-          url = "https://github.com/odin-lang/Odin/releases/download/dev-2026-10/odin-linux-amd64-dev-2026-10.tar.gz";
-          hash = "sha256-w8iwlWIf0Mdff3PjoIKfG01FMkIl8guhHtjcTaMQqKs=";
+          url = "https://github.com/odin-lang/Odin/releases/download/dev-2026-12/odin-linux-amd64-dev-2026-12.tar.gz";
+          hash = "sha256-umqEsiq/BYJ3kjUrhZpXPdylwlx/0XQ8qRlGCbEf7AE=";
         };
         dontFixup = true;
         installPhase = ''
@@ -114,14 +103,11 @@
         poppler
         cairo
         glib
+        libselinux
         curl
-        openssl
         freetype
         libwebp
         fontconfig
-        webkitgtk_4_1
-        gtk3
-        libsoup_3
         dbus
         wayland
         libxkbcommon

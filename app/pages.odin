@@ -1351,7 +1351,6 @@ account_workspace_clear :: proc(ui: ^Ui_State) {
 	if ui.new_chat_open {close_new_chat(ui)}
 	if preview_shown {preview_close()}
 	close_link_prompt(ui)
-	web_close()
 	nes_close()
 	oota_cancel()
 	voice_cancel(); editor_forget(ui); session_buffer_forget(&ui.compose)

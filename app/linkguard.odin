@@ -200,10 +200,7 @@ handle_link_click :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if !mouse_released() {
 		return
 	}
-	if youtube_hover != "" && !modal_open(ui) {
-		youtube_play(ui, youtube_hover)
-		youtube_hover = ""
-	} else if link_hover != "" {
+	if link_hover != "" {
 		policy := link_hover == link_hover_policy.url ? link_hover_policy.policy : Link_Policy{}
 		activate_link(ui, client, link_hover, policy)
 		link_hover, link_hover_policy = "", {}

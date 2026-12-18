@@ -2,7 +2,6 @@ package main
 
 import marmot "../marmot"
 import "core:c"
-import "core:c/libc"
 import "core:crypto/hash"
 import "core:encoding/hex"
 import "core:encoding/json"
@@ -136,13 +135,19 @@ image_fit :: proc(image: rl.Image, side: i32) -> rl.Image {
 	if max(image.width, image.height) <= side {return image}
 	scale := f32(side) / f32(max(image.width, image.height))
 	w, h := max(1, i32(f32(image.width) * scale)), max(1, i32(f32(image.height) * scale))
-	pixels := ([^]u8)(libc.malloc(uint(w * h * 4)))
-	if pixels == nil {rl.UnloadImage(image); return {}}
-	if stbi.resize_uint8(([^]u8)(image.data), image.width, image.height, 0, pixels, w, h, 0, 4) ==
-	   0 {
-		libc.free(pixels); rl.UnloadImage(image); return {}
-	}
+	pixels := stbi.resize_uint8_linear(
+		([^]u8)(image.data),
+		i64(image.width),
+		i64(image.height),
+		0,
+		nil,
+		i64(w),
+		i64(h),
+		0,
+		.RGBA,
+	)
 	rl.UnloadImage(image)
+	if pixels == nil {return {}}
 	return {data = pixels, width = w, height = h}
 }
 

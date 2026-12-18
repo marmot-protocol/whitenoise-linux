@@ -1,12 +1,12 @@
 FROM ubuntu:24.04
-ARG ODIN_VERSION=dev-2026-10
-ARG ODIN_SHA256=c3c8b095621fd0c75f7f73e3a0829f1b4d45324225f20ba11ed8dc4da310a8ab
+ARG ODIN_VERSION=dev-2026-12
+ARG ODIN_SHA256=ba6a84b22abf05827792352b859a573ddca5c25c7fd1743ca9194609b11fec01
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential clang llvm lld cmake ninja-build pkg-config git curl ca-certificates \
     unzip zip xz-utils bzip2 zstd tar file patch python3 python3-pip python3-venv \
     autoconf autoconf-archive automake libtool gettext gperf bison flex nasm yasm texinfo \
-    libssl-dev libxml2-dev zlib1g-dev liblzma-dev libbz2-dev \
+    libxml2-dev zlib1g-dev liblzma-dev libbz2-dev \
     gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
     binutils-mingw-w64-x86-64 mingw-w64-tools \
     mmdebstrap patchelf qemu-user wine wine64 xvfb xauth libglib2.0-bin libwayland-bin \

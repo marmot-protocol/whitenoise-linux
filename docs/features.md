@@ -47,7 +47,7 @@ One-to-one and group chats are end-to-end encrypted through Marmot's MLS, with s
 - **Enter sends on desktop by default.** Shift+Enter starts a new line. To make Enter start a new line, turn on **Use Enter for new lines** under **Settings > Chats > Composer**. With that setting on, press Ctrl+Enter (Cmd+Enter on macOS) to send or save an edit. You can also click **Send** or click the checkmark to save an edit.
 - **Type `/` in an empty draft to open commands.** Keep typing to filter. Use the arrow keys and Enter or Tab, or click a command. Escape closes the menu without changing your draft. `/shrug` inserts a shrug without sending it.
 - **Choose what appears beside your draft.** Open **+ > Customize composer** or go to **Settings > Chats** and select **Customize** under **Composer**. Drag shortcuts in the preview to reorder them, or drag between **Left**, **Right**, and **+ menu**. Select a shortcut for placement and reorder buttons.
-- **Queued messages retry automatically.** If a message fails and offers **Retry**, click the button or press Tab to focus it, then Enter or Space.
+- **Queued messages retry automatically.** After eight failed attempts or a permanent error, the message waits for you to retry, even after you restart the app. Click **Retry** or press Tab to focus it, then Enter or Space.
 - **Write polls in the composer.** Type `/poll` or pick it from the command menu. Add a question and at least two options, then click the paper plane. Before sending, Escape or × returns you to your message draft. Chat search hides the poll form without discarding it.
 - **Forwards show their progress until they finish.** A status strip names the destination through preparation and sending, even if you switch chats.
 
@@ -334,7 +334,7 @@ GLB attachments open as static 3D scenes with orbit, zoom, and the model inspect
 ### Image links, YouTube, maps and call cards
 
 - **Direct image links show inline.** JPG, PNG, GIF, and WebP links show the image above its clickable URL.
-- **YouTube links play in White Noise.** On Linux with WebKitGTK and GStreamer media codecs, choose Play YouTube video. Watch URLs, `youtu.be` links, Shorts, and livestream links work. Choose Open in browser if the video does not allow embedding.
+- **YouTube links open in your browser.** The same external-link settings apply as for other websites.
 - **Map links become an OpenStreetMap card.** Android location shares and pasted map links get a card you can pan and zoom.
 - **Call links become a call card.** Signal call links and Jitsi Meet room links show a join button and a line saying the call runs outside White Noise.
 - **Link previews are off by default.** Turn them on in **Settings > Connection > Link previews** to load previews in accepted chats. If you used an older version, turn previews on again to keep using them.

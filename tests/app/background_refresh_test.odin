@@ -393,7 +393,7 @@ reload_rebinds_picker_target :: proc(t: ^testing.T) {
 
 @(test)
 thread_reply_previews :: proc(t: ^testing.T) {
-	if !test_isolated("thread_reply_previews") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	ui := Ui_State {
 		account_ref      = "account",
@@ -522,7 +522,7 @@ thread_reply_previews :: proc(t: ^testing.T) {
 
 @(test)
 agent_item_timeline_visibility :: proc(t: ^testing.T) {
-	if !test_isolated("agent_item_timeline_visibility") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	ui := Ui_State {
 		account_ref      = "account",

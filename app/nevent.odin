@@ -26,6 +26,7 @@
 package main
 
 import "core:c"
+import "core:c/libc"
 import "core:crypto/hash"
 import "core:encoding/hex"
 import "core:encoding/json"
@@ -47,7 +48,41 @@ foreign import wslib {WN_BUILD_DIR + "/libwnws.a", "system:curl"}
 
 @(default_calling_convention = "c")
 foreign wslib {
+	wn_http_get :: proc(url: cstring, out: [^]u8, cap: c.size_t, timeout_ms, redirects: c.long, allow_http: c.int, agent, header: cstring) -> c.int ---
 	wn_ws_fetch :: proc(url: cstring, req: cstring, out: [^]u8, cap: c.size_t, timeout_ms: c.long) -> c.int ---
+}
+
+// Worker only. Keep the response limit independent of Content-Length.
+@(private)
+http_get :: proc(
+	url: string,
+	limit: int,
+	seconds: c.long,
+	redirects: c.long = 0,
+	allow_http := false,
+	agent: cstring = "WhiteNoiseLinux/1.0",
+	header: cstring = nil,
+) -> []u8 {
+	if strings.contains(url, "\x00") {return nil}
+	proxy := os.get_env("WN_SOCKS5_PROXY", context.temp_allocator)
+	if proxy != "" && !socks5_proxy_valid(proxy) {return nil}
+	buffer := ([^]u8)(libc.malloc(uint(limit)))
+	if buffer == nil {return nil}
+	defer libc.free(buffer)
+	n := wn_http_get(
+		strings.clone_to_cstring(url, context.temp_allocator),
+		buffer,
+		uint(limit),
+		seconds * 1000,
+		redirects,
+		c.int(allow_http),
+		agent,
+		header,
+	)
+	if n <= 0 {return nil}
+	result := make([]u8, int(n))
+	copy(result, buffer[:n])
+	return result
 }
 
 DEFAULT_FETCH_RELAYS := []string{"wss://relay.ditto.pub", "wss://relay.primal.net"}
@@ -361,34 +396,7 @@ nev_split_images :: proc(blocks: ^[dynamic]Md_Block_Ui) {
 nev_img_worker :: proc(url: string) {
 	context.allocator = reload_allocator()
 	defer frame_wake()
-	state, data, stderr, err := tool_exec(
-		{
-			command = {
-				curl_path(),
-				"-sfL",
-				"--proto",
-				"=http,https",
-				"--proto-redir",
-				"=http,https",
-				"--max-redirs",
-				"3",
-				"--user-agent",
-				"WhiteNoiseLinux/1.0 (image previews)",
-				"--max-time",
-				"20",
-				"--max-filesize",
-				fmt.tprintf("%d", NEV_IMG_MAX_BYTES),
-				"--",
-				url,
-			},
-		},
-		context.allocator,
-	)
-	delete(stderr)
-	if err != nil || state.exit_code != 0 || len(data) > NEV_IMG_MAX_BYTES {
-		delete(data)
-		data = nil
-	}
+	data := http_get(url, NEV_IMG_MAX_BYTES, 20, 3, true, "WhiteNoiseLinux/1.0 (image previews)")
 	sync.lock(&nev_mutex)
 	append(&nev_img_fresh, struct {
 		url:  string,

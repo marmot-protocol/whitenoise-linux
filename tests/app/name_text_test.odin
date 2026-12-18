@@ -8,10 +8,10 @@ import rl "sdlrl"
 import stbtt "vendor:stb/truetype"
 
 // SDL/font caches are global. Run alone with SDL_VIDEODRIVER=dummy and
-// tests/odin.sh app -define:ODIN_TEST_NAMES=contact_name_text
+// tests/odin.sh app -- -tests:contact_name_text
 @(test)
 contact_name_text :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "contact_name_text" {return}
+	if !test_isolated(.Visual) {return}
 	rl.InitWindow(600, 280, "Contact name text")
 	defer rl.CloseWindow()
 	UI_SCALE = 1

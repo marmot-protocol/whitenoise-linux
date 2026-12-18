@@ -99,22 +99,49 @@ message_reuse_guards :: proc(t: ^testing.T) {
 		day       = format_day(1000),
 	}
 	defer delete(msg.at); defer delete(msg.at_full); defer delete(msg.day)
-	testing.expect(t, message_matches(msg, &record, "Alice", "", false, .NOT_APPLICABLE, .None, {}))
-	testing.expect(t, !message_matches(msg, &record, "Renamed", "", false, .NOT_APPLICABLE, .None, {}))
-	testing.expect(t, !message_matches(msg, &record, "Alice", "", true, .NOT_APPLICABLE, .None, {}))
+	testing.expect(
+		t,
+		message_matches(msg, &record, "Alice", "", false, .NOT_APPLICABLE, .None, {}),
+	)
+	testing.expect(
+		t,
+		!message_matches(msg, &record, "Renamed", "", false, .NOT_APPLICABLE, .None, {}),
+	)
+	testing.expect(
+		t,
+		!message_matches(msg, &record, "Alice", "", true, .NOT_APPLICABLE, .None, {}),
+	)
 	testing.expect(t, !message_matches(msg, &record, "Alice", "", false, .DELIVERED, .None, {}))
 	testing.expect(
 		t,
-		!message_matches(msg, &record, "Alice", "", false, .NOT_APPLICABLE, .None, {.Backup, "", ""}),
+		!message_matches(
+			msg,
+			&record,
+			"Alice",
+			"",
+			false,
+			.NOT_APPLICABLE,
+			.None,
+			{.Backup, "", ""},
+		),
 	)
 	record.deleted = true
-	testing.expect(t, !message_matches(msg, &record, "Alice", "", false, .NOT_APPLICABLE, .None, {}))
+	testing.expect(
+		t,
+		!message_matches(msg, &record, "Alice", "", false, .NOT_APPLICABLE, .None, {}),
+	)
 	record.deleted = false
 	record.reactions.by_emoji_len = 1
-	testing.expect(t, !message_matches(msg, &record, "Alice", "", false, .NOT_APPLICABLE, .None, {}))
+	testing.expect(
+		t,
+		!message_matches(msg, &record, "Alice", "", false, .NOT_APPLICABLE, .None, {}),
+	)
 	record.reactions.by_emoji_len = 0
 	record.plaintext = "edited"
-	testing.expect(t, !message_matches(msg, &record, "Alice", "", false, .NOT_APPLICABLE, .None, {}))
+	testing.expect(
+		t,
+		!message_matches(msg, &record, "Alice", "", false, .NOT_APPLICABLE, .None, {}),
+	)
 }
 
 @(test)
@@ -143,14 +170,17 @@ media_reference_owned :: proc(t: ^testing.T) {
 		nonce_hex        = "nonce",
 		media_type       = "image/png",
 	}
-	media_enqueue(nil, "account", "group", &ref, .Image, "hash")
-	media_enqueue(nil, "account", "group", &ref, .Image, "hash")
+	message := [?]u8{'a', 'b'}
+	media_enqueue(nil, "account", "group", string(message[:]), &ref, .Image, "hash")
+	media_enqueue(nil, "account", "group", "other", &ref, .Image, "hash")
 	testing.expect_value(t, len(media_jobs), 1)
 	job := media_jobs[0]
 	testing.expect(t, job.reference.locators != ref.locators)
 	testing.expect(t, rawptr(job.reference.nonce_hex) != rawptr(ref.nonce_hex))
 	// Releasing a timeline page must not invalidate the queued download.
 	locator_kind[0] = 'x'
+	message[0] = 'x'
+	testing.expect_value(t, job.msg_id, "ab")
 	locator.value = "changed"
 	testing.expect_value(t, string(job.reference.locators[0].kind), "blossom")
 	testing.expect_value(t, string(job.reference.locators[0].value), "https://example.test/blob")
@@ -158,7 +188,7 @@ media_reference_owned :: proc(t: ^testing.T) {
 
 @(test)
 performance_media :: proc(t: ^testing.T) {
-	when !#config(WN_PERF, false) {return}
+	if !test_isolated(.Benchmark) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(100, 100, "Media worker regression")
 	defer rl.CloseWindow()
@@ -254,10 +284,10 @@ performance_media :: proc(t: ^testing.T) {
 }
 
 // Run separately so SDL and the global font/layout state have one owner:
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -o:speed -define:ODIN_TEST_NAMES=performance_layout -define:WN_PERF=true
+// SDL_VIDEODRIVER=dummy tests/odin.sh app -o:speed -- -tests:performance_layout
 @(test)
 performance_layout :: proc(t: ^testing.T) {
-	when !#config(WN_PERF, false) {return}
+	if !test_isolated(.Benchmark) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1200, 800, "Performance regression")
 	defer rl.CloseWindow()

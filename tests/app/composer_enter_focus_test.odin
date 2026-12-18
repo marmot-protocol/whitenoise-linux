@@ -12,7 +12,7 @@ import rl "sdlrl"
 
 @(test)
 composer_enter_stays_with_initial_focus :: proc(t: ^testing.T) {
-	if !test_isolated("composer_enter_stays_with_initial_focus") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	home, err := os.make_directory_temp("", "wn-composer-focus-*", context.temp_allocator)
 	if !testing.expect_value(t, err, nil) {return}

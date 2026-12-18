@@ -57,7 +57,7 @@ crop_circle_raw_digest :: proc(t: ^testing.T) {
 
 @(test)
 crop_circle_layout :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "crop_circle_layout" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1000, 1000, "Profile fingerprints")
 	defer rl.CloseWindow()

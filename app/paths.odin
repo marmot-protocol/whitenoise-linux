@@ -153,12 +153,6 @@ helper_path :: proc(name: string) -> string {
 }
 
 @(private)
-curl_path :: proc() -> string {
-	bundled := helper_path("curl")
-	return os.exists(bundled) ? bundled : "curl"
-}
-
-@(private)
 configure_bundle_environment :: proc() {
 	when ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android {
 		audio_root := os.get_env("WN_APPIMAGE_AUDIO_ROOT", context.temp_allocator)
@@ -187,8 +181,7 @@ configure_bundle_environment :: proc() {
 	when ODIN_OS == .Darwin {
 		cert, cert_err := filepath.join({res_dir(), "cacert.pem"}, context.temp_allocator)
 		if cert_err != nil || !os.exists(cert) {return}
-		for key in ([]string{"SSL_CERT_FILE", "CURL_CA_BUNDLE"}) {
-			if os.get_env(key, context.temp_allocator) == "" {os.set_env(key, cert)}
-		}
+		if os.get_env("SSL_CERT_FILE", context.temp_allocator) ==
+		   "" {os.set_env("SSL_CERT_FILE", cert)}
 	}
 }

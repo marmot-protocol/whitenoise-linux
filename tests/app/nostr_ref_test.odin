@@ -207,10 +207,10 @@ nostr_web_event_urls :: proc(t: ^testing.T) {
 	}
 }
 
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=mention_wrap_layout
+// SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:mention_wrap_layout
 @(test)
 mention_wrap_layout :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "mention_wrap_layout" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(800, 600, "Mention wrapping")
 	defer rl.CloseWindow()

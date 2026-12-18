@@ -88,12 +88,15 @@ if [ "$COMPONENT" = all ] || [ "$COMPONENT" = stb ]; then
   mkdir -p "$OUT/stb"
   # Preserve Odin's per-module archive names and provide one aggregate archive
   # for callers that link the entire Odin application as a single object.
-  for module in image image_write image_resize truetype rect_pack vorbis sprintf; do
+  objects=()
+  for module in image image_write image_resize2 truetype rect_pack vorbis sprintf; do
+    objects+=("$OUT/stb/$module.o")
     "$CC" -O2 -fPIC -c "$odin_root/vendor/stb/src/stb_$module.c" -o "$OUT/stb/$module.o"
     "$AR" rcs "$OUT/stb/stb_$module.a" "$OUT/stb/$module.o"
     cp "$OUT/stb/stb_$module.a" "$PREFIX/lib/"
   done
-  "$AR" rcs "$OUT/stb/stb.a" "$OUT/stb/"*.o
+  rm -f "$OUT/stb/stb.a"
+  "$AR" rcs "$OUT/stb/stb.a" "${objects[@]}"
   cp "$OUT/stb/stb.a" "$PREFIX/lib/libstb.a"
 fi
 
@@ -145,8 +148,6 @@ CMAKE
       --x-manifest-root="$OUT/deps-manifest" --x-install-root="$OUT/vcpkg-installed" \
       --x-buildtrees-root="$OUT/buildtrees" --x-packages-root="$OUT/packages"
     cp -a "$OUT/vcpkg-installed/$TARGET/." "$PREFIX/"
-    # vcpkg installs executable tools below tools/<port>, not bin/.
-    install -m755 "$PREFIX/tools/curl/curl" "$PREFIX/bin/curl"
     stamp vcpkg "$key"
   fi
 fi

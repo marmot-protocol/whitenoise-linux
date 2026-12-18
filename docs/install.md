@@ -28,7 +28,7 @@ For Japanese and Korean text, install Noto Sans CJK from your system packages: `
 
 - **Orchard gives you updates.** Install [Orchard](https://github.com/Letdown2491/orchard) 0.3 or newer and find White Noise in its Orchard catalog. Check the publisher against `orchard.txt` in this repository, then choose Verify and install.
 - **Orchard checks before it installs.** It verifies the signed release and each OCI component before installation; subsequent updates are managed by Orchard, outside White Noise's sandbox.
-- **The package targets GNOME 50.** It uses the GNOME 50 runtime and currently supports x86-64.
+- **The package targets Freedesktop 25.08.** It uses the Freedesktop 25.08 runtime and currently supports x86-64.
 
 Each release also ships a standalone Flatpak bundle for manual installation. This download does not set up an update remote:
 
@@ -48,11 +48,11 @@ Linux ARM64 and x86-64 tarballs and Windows x86-64 packages are built on Linux a
 | Linux ARM64 / x86-64 | `WhiteNoise-<version>-linux-{arm64,amd64}.tar.gz` | Extract and run the top-level `whitenoise` script | glibc 2.39 or newer |
 | Windows x86-64 | `WhiteNoise-win-Setup.exe` or `WhiteNoise-win-Portable.zip` | Run the installer, or extract the portable zip anywhere and run `White Noise.exe` | Windows 10 or newer |
 | macOS Intel / ARM64 | `WhiteNoise-<version>-darwin-{amd64,arm64}.tar.gz` | Extract `White Noise.app` | macOS 13 or newer |
-| OpenBSD amd64 | `WhiteNoise-<version>-openbsd-amd64.tar.gz` | Install as root under a protected prefix, then run as your normal user ([see below](#openbsd)) | OpenBSD 7.9 and `pkg_add libarchive libwebp mpv poppler cairo curl glib2 zenity libnotify` |
+| OpenBSD amd64 | `WhiteNoise-<version>-openbsd-amd64.tar.gz` | Install as root under a protected prefix, then run as your normal user ([see below](#openbsd)) | OpenBSD 7.9 and `pkg_add libarchive libwebp mpv poppler cairo curl glib2 zenity` |
 
 Reading aloud and dictation are not included in the OpenBSD package.
 
-Windows and macOS builds do not run webxdc (`.xdc`) apps. Linux retains its WebKitGTK webxdc viewer. Ordinary attachments, video, PDFs, 3D previews, speech and dictation are not disabled on the other targets.
+White Noise treats `.xdc` attachments as ordinary downloadable files.
 
 ## How each build updates itself
 

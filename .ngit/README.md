@@ -13,11 +13,12 @@ watches the repo over Nostr and runs `act/workflows/` using the
 | `.github/workflows/ci.yml` and `cross.yml` | GitHub Actions | Tests mirrored `develop` on Boat and uploads nightly staging packages. Full PR builds, including cross builds, use GitHub-hosted runners without release credentials. |
 | `.github/workflows/release.yml` and `promote.yml` | GitHub Actions | Builds the approved production source from `master`. Publication uses those same packages without rebuilding. |
 
-The static lane requires every introduced commit to be signed by a key in
-the base tree's `packaging/ci/team-signers.asc`. Each such commit needs one
-`Local-Checks:` trailer and one `Local-Review:` trailer naming the reviews.
-These are signed author assertions, not reviews run by CI. Missing history,
-untrusted signatures, and changes to gate policy take the full build lane.
+The static lane uses `packaging/ci/team-signers.asc` from mirrored `master`.
+Each new commit needs a trusted signature and unique check and review
+trailers. The [native check profile](../docs/development.md#where-the-build-checks-run)
+binds the author's assertion to the parent and tree. An older profile, a
+stale target, missing history, untrusted signatures or a policy change
+requires a full build.
 Maintainers inspect the base-to-head diff of policy changes because both
 forges can run PR-authored workflow YAML. Neither lane skips pre-commit or
 the maintainer's review.

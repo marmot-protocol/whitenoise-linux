@@ -23,8 +23,6 @@ location_acquire :: proc(generation: u64) -> (pin: Geo_Point, ok: bool) {
 	output_read, output_write, pipe_error := os.pipe()
 	if pipe_error != nil {return}
 	defer os.close(output_read)
-	// tool_exec is the curl-only OpenBSD broker contract. This helper
-	// is Linux-only and executes directly, exclusively on this worker.
 	child, start_error := os.process_start(
 		{
 			command = {

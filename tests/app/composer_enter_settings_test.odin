@@ -6,7 +6,7 @@ import "core:testing"
 
 @(test)
 composer_enter_settings_round_trip :: proc(t: ^testing.T) {
-	if !test_isolated("composer_enter_settings_round_trip") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	home, err := os.make_directory_temp("", "wn-composer-settings-*", context.temp_allocator)
 	if !testing.expect_value(t, err, nil) {return}

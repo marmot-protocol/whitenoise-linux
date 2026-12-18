@@ -132,21 +132,18 @@ place_tile :: proc(canvas: []u8, side: int, tile: rl.Image, at: [2]int, edge: in
 	}
 	w, h := fit_box(int(tile.width), int(tile.height), edge)
 	small := make([]u8, w * h * 4, context.temp_allocator)
-	ALPHA :: 3
 	resized := stbi.resize_uint8_srgb(
 		tile.data,
-		tile.width,
-		tile.height,
+		i64(tile.width),
+		i64(tile.height),
 		0,
 		raw_data(small),
-		i32(w),
-		i32(h),
+		i64(w),
+		i64(h),
 		0,
-		4,
-		ALPHA,
-		0,
+		.RGBA,
 	)
-	if resized == 0 {
+	if resized == nil {
 		blend_tile(canvas, side, tile, at, edge) // aliased beats missing
 		return
 	}

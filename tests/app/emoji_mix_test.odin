@@ -91,7 +91,7 @@ emoji_mix_layout :: proc(t: ^testing.T) {
 // and picks made meanwhile land in the preview once it catches up.
 @(test)
 emoji_mix_renders_later :: proc(t: ^testing.T) {
-	if !test_isolated("emoji_mix_renders_later") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(320, 240, "Emoji mix")
 	defer rl.CloseWindow()

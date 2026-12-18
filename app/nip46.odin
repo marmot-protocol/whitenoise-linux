@@ -277,7 +277,8 @@ nip46_detail :: proc(detail: string) -> string {
 		return tr("Your signer is unavailable.")
 	case "remote signer disconnected":
 		return tr("Your signer is disconnected.")
-	case "NIP-46 permissions require explicit approval":
+	case "NIP-46 permissions require explicit approval",
+	     "remote signer permissions require approval":
 		return tr("Allow the signer permissions to continue.")
 	case "remote signer request cancelled":
 		return tr("The signer request was cancelled.")
@@ -289,17 +290,21 @@ nip46_detail :: proc(detail: string) -> string {
 		return tr("Couldn't reach your signer. Please try again.")
 	case "remote signer identity or signed event mismatch":
 		return tr("Couldn't verify your signer. Reconnect to the intended signer.")
-	case "remote signer method unsupported":
+	case "remote signer method unsupported", "remote signer does not support the method":
 		return tr(
 			"Couldn't complete the signer request. Use a signer that supports this operation.",
 		)
-	case "remote signer request queue full":
+	case "remote signer request queue full", "remote signer is busy":
 		return tr("Couldn't send the signer request. Wait a moment and try again.")
-	case "NIP-46 credential storage failed":
+	case "NIP-46 credential storage failed", "remote signer credential storage failed":
 		return tr("Couldn't save your signer session in the encrypted vault. Please try again.")
+	case "invalid NIP-46 process proxy configuration", "invalid proxy configuration":
+		return tr("Check your proxy settings and try again.")
 	case "invalid NIP-46 configuration or protocol response",
 	     "NIP-46 relay publication failed",
-	     "no matching active NIP-46 request":
+	     "remote signer request publication failed",
+	     "no matching active NIP-46 request",
+	     "remote signer request not found":
 		return tr("Couldn't complete the signer request. Please try again.")
 	}
 	return detail

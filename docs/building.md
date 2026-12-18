@@ -31,7 +31,7 @@ nix --extra-experimental-features 'nix-command flakes' develop -c odin version
 
 | Tool | Version in the flake |
 | --- | --- |
-| Odin | upstream dev-2026-10 release binary, the same compiler CI uses |
+| Odin | upstream dev-2026-12 release binary, the same compiler CI uses |
 | LLVM | 21, including Clang, LLD and `llvm-config` |
 | OLS | dev-2026-10, pinned through the nixpkgs lock |
 | Rust | 1.100.1; install that toolchain with `rustup` if it is not already available |
@@ -43,23 +43,23 @@ The GUI needs access to your desktop session, display and audio sockets, and GPU
 
 You need:
 
-- **`just` and the [Odin dev-2026-10 release binary](https://github.com/odin-lang/Odin/releases/tag/dev-2026-10).** MDK compiles its Markdown parser with Odin and requires `odin version` to report commit `84bc3fc`; distribution packages may not.
+- **`just` and the [Odin dev-2026-12 release binary](https://github.com/odin-lang/Odin/releases/tag/dev-2026-12).**
 - **A C and C++ compiler, CMake, and a Rust toolchain.** Marmot's C bundle is built from source. The native Linux release build links the app with LLD.
-- **SDL 3.4 or newer and the media libraries the viewers bind.** Flatpak bundles SDL because the GNOME 50 SDK ships SDL 3.2.
+- **SDL 3.4 or newer and the media libraries the viewers bind.** Flatpak bundles SDL because the Freedesktop 25.08 SDK ships SDL 3.2.
 
 **Debian / Ubuntu** (SDL3 needs 25.04 or newer, or a source build):
 
 ```sh
 sudo apt-get install -y just pkg-config cmake clang lld git curl \
   libsdl3-dev libarchive-dev libmpv-dev libpoppler-glib-dev libcairo2-dev libglib2.0-dev \
-  libcurl4-openssl-dev libssl-dev libfreetype-dev libwebp-dev \
+  libcurl4-openssl-dev libfreetype-dev libwebp-dev \
   libavformat-dev libavcodec-dev libavutil-dev libswresample-dev zstd
 ```
 
 **Arch:**
 
 ```sh
-sudo pacman -S --needed just rust cmake clang lld sdl3 libarchive mpv ffmpeg poppler-glib cairo glib2 curl openssl freetype2 libwebp zstd
+sudo pacman -S --needed just rust cmake clang lld sdl3 libarchive mpv ffmpeg poppler-glib cairo glib2 curl freetype2 libwebp zstd
 ```
 
 **Then:**
@@ -143,7 +143,7 @@ Odin emits target objects; the target C linker links the app with Marmot, STB, t
 
 Source revisions are pinned in `DEPS_PIN`, and Windows/macOS dependency recipes are pinned by the vcpkg baseline in `packaging/cross/vcpkg.json`. FFmpeg includes dav1d for CPU AV1 decoding on Windows and macOS. Speech uses the same pinned upstream sherpa-onnx CPU runtime as the native build.
 
-Packages include the speech/font helpers, curl, their loader dependencies, fonts, emoji data and licenses. The GUST font license is checked in at `assets/fonts/GUST-FONT-LICENSE.txt` and staged locally by native and cross builds, without contacting CTAN mirrors.
+Packages include the speech/font helpers, their loader dependencies, fonts, emoji data and licenses. The GUST font license is checked in at `assets/fonts/GUST-FONT-LICENSE.txt` and staged locally by native and cross builds, without contacting CTAN mirrors.
 
 </details>
 
@@ -165,7 +165,7 @@ OpenBSD builds natively on OpenBSD 7.9. `scripts/openbsd-build.sh` lists the pac
 
 ```sh
 doas pkg_add bash git cmake ninja gmake coreutils llvm%21 rust unzip-- \
-  sdl3 libarchive libwebp mpv poppler cairo curl glib2 ffmpeg zenity libnotify zstd
+  sdl3 libarchive libwebp mpv poppler cairo curl glib2 ffmpeg zenity zstd
 bash scripts/openbsd-build.sh
 ```
 
@@ -174,7 +174,6 @@ Run the build as your normal user, with `sudo` or `doas` configured for package 
 - **Rust is older there.** OpenBSD's Rust package (1.94) is older than the toolchain Marmot pins, so `scripts/build.sh` enables the one unstable feature the build needs (`cfg_select`) on OpenBSD.
 - **The data size limit goes up.** The build also raises the per-process data size limit, which rustc and Odin's optimizing build otherwise run out of.
 - **Reading aloud and dictation are left out.** sherpa-onnx publishes no OpenBSD runtime, so those features report that they could not start.
-- **Webxdc is disabled.** `.xdc` attachments remain ordinary downloadable files; the build omits `wn-webview`, and installation removes an older copy.
 
 ### Checking cross builds
 

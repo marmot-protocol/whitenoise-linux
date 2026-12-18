@@ -1,9 +1,9 @@
 diff --git a/crates/marmot-app/src/client/mod.rs b/crates/marmot-app/src/client/mod.rs
-index 9626784b07a161405659b62bacbbccaa1e6bb22e..f149039171bb3ca0cb431c4a376a3e50cdc06096 100644
+index 637ec9f42..f652ef4d5 100644
 --- a/crates/marmot-app/src/client/mod.rs
 +++ b/crates/marmot-app/src/client/mod.rs
-@@ -7478,15 +7478,7 @@ impl AppClient {
-         max_bytes: u64,
+@@ -8247,15 +8247,7 @@ impl AppClient {
+         allow_untrusted_locators: bool,
      ) -> Result<Option<EncryptedMediaDownloadHttp>, AppError> {
          let group_id = &self.resolve_group_id(group_id)?;
 -        self.ensure_group(group_id)?;
@@ -19,7 +19,7 @@ index 9626784b07a161405659b62bacbbccaa1e6bb22e..f149039171bb3ca0cb431c4a376a3e50
          let version = EncryptedMediaVersion::parse(&reference.version)?;
          let storage = self.app.account_storage(&self.state.label)?;
          let origin_group_id = self.resolve_message_origin_group_id(group_id, message_id_hex)?;
-@@ -7589,6 +7581,7 @@ impl AppClient {
+@@ -8360,6 +8352,7 @@ impl AppClient {
      ) -> Result<EncryptedMediaDownloadHttp, AppError> {
          let group_id = &self.resolve_group_id(group_id)?;
          self.ensure_chat_hydrated(group_id)?;
@@ -27,7 +27,7 @@ index 9626784b07a161405659b62bacbbccaa1e6bb22e..f149039171bb3ca0cb431c4a376a3e50
          let policy = self.encrypted_media_policy_for_group(group_id)?;
          // The current group policy governs fetch endpoints, but the retained
          // attachment's own version governs KDF/AAD and which versioned cache
-@@ -7721,7 +7714,7 @@ impl AppClient {
+@@ -8494,7 +8487,7 @@ impl AppClient {
          group_id: &GroupId,
      ) -> Result<GroupImageDownloadHttp, AppError> {
          let group_id = &self.resolve_group_id(group_id)?;
@@ -36,7 +36,7 @@ index 9626784b07a161405659b62bacbbccaa1e6bb22e..f149039171bb3ca0cb431c4a376a3e50
          self.sync_runtime_groups_for_send("prepare_group_image_download", Some(group_id))
              .await?;
          let mut input = self.image_for_group(group_id);
-@@ -7962,6 +7955,22 @@ impl AppClient {
+@@ -8739,6 +8732,22 @@ impl AppClient {
          Ok(chain)
      }
  
@@ -60,7 +60,7 @@ index 9626784b07a161405659b62bacbbccaa1e6bb22e..f149039171bb3ca0cb431c4a376a3e50
          let group_id_hex = hex::encode(group_id.as_slice());
          if self.state.groups.get_hex(&group_id_hex).is_some() {
 diff --git a/crates/storage-sqlite/src/app/attachment_acquisition.rs b/crates/storage-sqlite/src/app/attachment_acquisition.rs
-index c7f24e99c248246d7f2ffdfa1e9e05f164bbcf1d..adab18278c34dceea634fa14cf209bccd06e1d65 100644
+index 1d7452a52..54b7b6ce3 100644
 --- a/crates/storage-sqlite/src/app/attachment_acquisition.rs
 +++ b/crates/storage-sqlite/src/app/attachment_acquisition.rs
 @@ -170,8 +170,22 @@ const SOURCE_MATCH: &str = "EXISTS(SELECT 1 FROM attachment_history h
@@ -88,7 +88,7 @@ index c7f24e99c248246d7f2ffdfa1e9e05f164bbcf1d..adab18278c34dceea634fa14cf209bcc
  
  /// Called after whole-group rebuild (never during its DELETE/INSERT interval).
  pub(crate) fn reconcile_attachment_acquisition_tx(
-@@ -344,12 +358,14 @@ impl SqliteAppStorage {
+@@ -346,12 +360,14 @@ impl SqliteAppStorage {
                  return Ok(AttachmentDemand::Suppressed);
              }
              let source = conn.query_row(
@@ -110,10 +110,10 @@ index c7f24e99c248246d7f2ffdfa1e9e05f164bbcf1d..adab18278c34dceea634fa14cf209bcc
                  |r| Ok((
                      r.get::<_, String>(0)?,
 diff --git a/crates/storage-sqlite/src/app/attachment_acquisition/controls.rs b/crates/storage-sqlite/src/app/attachment_acquisition/controls.rs
-index 90651cc216996cfdb4a73f6ca1cf5a636a5c49b7..3c009dca0211a36670883120cf327edff66c36ec 100644
+index dc4f4de8a..3aea9c9aa 100644
 --- a/crates/storage-sqlite/src/app/attachment_acquisition/controls.rs
 +++ b/crates/storage-sqlite/src/app/attachment_acquisition/controls.rs
-@@ -659,7 +659,7 @@ impl SqliteAppStorage {
+@@ -754,7 +754,7 @@ impl SqliteAppStorage {
          };
          let sql = format!(
              "SELECT token FROM attachment_acquisition AS q INDEXED BY {index}
@@ -122,7 +122,7 @@ index 90651cc216996cfdb4a73f6ca1cf5a636a5c49b7..3c009dca0211a36670883120cf327edf
              ORDER BY explicit_request DESC,priority_at DESC,due,token LIMIT ?2",
              super::outgoing::STAGED_UPLOAD_MATCH
          );
-@@ -1001,11 +1001,14 @@ impl SqliteAppStorage {
+@@ -1136,11 +1136,14 @@ impl SqliteAppStorage {
      ) -> StorageResult<Option<crate::AttachmentHistoryEntry>> {
          let conn = self.lock()?;
          let group = crate::app::reinit_lineage::message_hop_or_group_hex_tx(&conn, group, message)?;
@@ -143,7 +143,7 @@ index 90651cc216996cfdb4a73f6ca1cf5a636a5c49b7..3c009dca0211a36670883120cf327edf
                  Ok(crate::AttachmentHistoryEntry { reaction_artwork: false, emoji_tags: Vec::new(),message_id_hex:message.into(),source_message_id_hex:source.into(),attachment_index:index as usize,
                      source_epoch:r.get::<_,Option<i64>>(0)?.map(|v|v as u64),sender:r.get(1)?,timeline_at:nonnegative(r,2)?,received_at:nonnegative(r,3)?,
 diff --git a/crates/storage-sqlite/src/app/attachment_acquisition/lineage_tests.rs b/crates/storage-sqlite/src/app/attachment_acquisition/lineage_tests.rs
-index e8d0996a65283d6b08fbb24ff41eebe2701ad386..21b004ec700a60d6b8f7ceadf6531f213c5a08a8 100644
+index e8d0996a6..21b004ec7 100644
 --- a/crates/storage-sqlite/src/app/attachment_acquisition/lineage_tests.rs
 +++ b/crates/storage-sqlite/src/app/attachment_acquisition/lineage_tests.rs
 @@ -76,6 +76,48 @@ fn stitched_chat() -> (SqliteAccountStorage, AttachmentAssetRef, AttachmentAsset
@@ -196,7 +196,7 @@ index e8d0996a65283d6b08fbb24ff41eebe2701ad386..21b004ec700a60d6b8f7ceadf6531f21
  fn attachment_slot_lookups_by_any_hop_reach_the_hop_the_message_was_sent_in() {
      let (store, old, new) = stitched_chat();
 diff --git a/crates/storage-sqlite/src/app/attachment_acquisition/tests.rs b/crates/storage-sqlite/src/app/attachment_acquisition/tests.rs
-index 8bfc42d75699e90d809688b75a2a75bd7247723c..e9d101425ba65bf80aafec112b542717c020feed 100644
+index c35160932..3b5564e0b 100644
 --- a/crates/storage-sqlite/src/app/attachment_acquisition/tests.rs
 +++ b/crates/storage-sqlite/src/app/attachment_acquisition/tests.rs
 @@ -315,7 +315,14 @@ fn attachment_invite_visibility_and_source_changes_gate_admission_and_completion
@@ -216,7 +216,7 @@ index 8bfc42d75699e90d809688b75a2a75bd7247723c..e9d101425ba65bf80aafec112b542717
      let job = app
          .claim_attachment_acquisition(&r, 11, 100)
 diff --git a/crates/storage-sqlite/src/app/attachment_acquisition/work_schedule.rs b/crates/storage-sqlite/src/app/attachment_acquisition/work_schedule.rs
-index 92dacb946eb81d261f89d687f578313e09152d0d..acf52707cc0ed70fe396bac142885db96c9b4de2 100644
+index 92dacb946..acf52707c 100644
 --- a/crates/storage-sqlite/src/app/attachment_acquisition/work_schedule.rs
 +++ b/crates/storage-sqlite/src/app/attachment_acquisition/work_schedule.rs
 @@ -36,7 +36,7 @@ impl SqliteAppStorage {

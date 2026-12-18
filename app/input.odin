@@ -857,7 +857,7 @@ forced_release := false
 forced_press := false
 
 // The injected position, in raw pixels, for the paths that read the
-// mouse directly instead of through nendo (the webxdc modal).
+// mouse directly instead of through nendo.
 test_pointer: [2]f32
 test_pointer_on := false
 
@@ -905,8 +905,6 @@ arc_views: map[string]^Arc_View
 // And for torrents (the metainfo is parsed once).
 tor_views: map[string]^Tor_View
 
-// And for webxdc apps (icon texture + manifest name).
-xdc_views: map[string]^Xdc_View
 
 // And for text/markdown and font specimens.
 txt_views: map[string]^Txt_View

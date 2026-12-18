@@ -33,7 +33,7 @@ speech_test_process :: proc() -> (os.Process, ^os.File, bool) {
 
 @(test)
 tts_controls :: proc(t: ^testing.T) {
-	if !TTS_AVAILABLE {return}
+	if !test_available(TTS_AVAILABLE) {return}
 	prefs: Prefs
 	testing.expect(
 		t,

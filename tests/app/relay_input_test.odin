@@ -10,33 +10,10 @@ import "core:text/edit"
 import "nendo"
 import rl "sdlrl"
 
-offline_relay_test_client :: proc(t: ^testing.T, home: string) -> ^marmot.Client {
-	deployment: ^marmot.Deployment
-	if !testing.expect_value(
-		t,
-		restore_test_deployment(&deployment),
-		marmot.Status.OK,
-	) {return nil}
-	defer marmot.deployment_free(deployment)
-	relays := [1]cstring{"wss://127.0.0.1:9"}
-	store := vault_secret_store()
-	client: ^marmot.Client
-	status := marmot.client_new_with_configuration(
-		strings.clone_to_cstring(home, context.temp_allocator),
-		raw_data(relays[:]),
-		uint(len(relays)),
-		&marmot.Client_Options{store = &store, relay_policy = .ALLOW_LOOPBACK},
-		deployment,
-		&client,
-	)
-	if !testing.expect_value(t, status, marmot.Status.OK) {return nil}
-	return client
-}
-
 // SDL and nendo own process globals, so run this in its own process.
 @(test)
 relay_input_dispatch :: proc(t: ^testing.T) {
-	if !test_isolated("relay_input_dispatch") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1024, 900, "Relay input")
 	defer rl.CloseWindow()
@@ -85,7 +62,7 @@ relay_input_dispatch :: proc(t: ^testing.T) {
 	data_home = client_dir
 	defer {vault_lock(); data_home = previous_home}
 	if !testing.expect_value(t, vault_create("disposable-test-password"), Vault_Err.None) {return}
-	client := offline_relay_test_client(t, client_dir)
+	client := test_client_open(t, client_dir)
 	if client == nil {return}
 	defer marmot.client_free(client)
 	previous_jobs := account_jobs

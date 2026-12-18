@@ -12,7 +12,7 @@ import rl "sdlrl"
 
 @(test)
 pending_invite_renders_without_remote_previews :: proc(t: ^testing.T) {
-	if !test_isolated("pending_invite_renders_without_remote_previews") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1000, 700, "Invite preview")
 	defer rl.CloseWindow()
@@ -59,7 +59,7 @@ pending_invite_renders_without_remote_previews :: proc(t: ^testing.T) {
 
 @(test)
 reinitialized_chat_keeps_readable_history :: proc(t: ^testing.T) {
-	if !test_isolated("reinitialized_chat_keeps_readable_history") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1000, 700, "Reinitialized chat")
 	defer rl.CloseWindow()
@@ -151,7 +151,7 @@ reinitialized_chat_keeps_readable_history :: proc(t: ^testing.T) {
 
 @(test)
 bare_profile_reference_respects_link_preview_opt_in :: proc(t: ^testing.T) {
-	if !test_isolated("bare_profile_reference_respects_link_preview_opt_in") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1000, 700, "Profile reference")
 	defer rl.CloseWindow()
@@ -186,7 +186,7 @@ bare_profile_reference_respects_link_preview_opt_in :: proc(t: ^testing.T) {
 // Run alone because nendo and SDL state are global.
 @(test)
 group_settings_permissions :: proc(t: ^testing.T) {
-	if !test_isolated("group_settings_permissions") {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1200, 1000, "Group settings permissions")
 	defer rl.CloseWindow()
@@ -351,10 +351,10 @@ group_settings_permissions :: proc(t: ^testing.T) {
 	)
 }
 
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=thread_reply_count_layout
+// SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:thread_reply_count_layout
 @(test)
 thread_reply_count_layout :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "thread_reply_count_layout" {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(600, 400, "Thread reply counts")
 	defer rl.CloseWindow()
@@ -398,7 +398,7 @@ thread_reply_count_layout :: proc(t: ^testing.T) {
 
 @(test)
 chat_title_overflow :: proc(t: ^testing.T) {
-	if !test_isolated("chat_title_overflow") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(987, 1382, "Layout regression")
 	defer rl.CloseWindow()
@@ -545,10 +545,10 @@ chat_title_overflow :: proc(t: ^testing.T) {
 
 // A preview too long for its row ends in an ellipsis inside the clip,
 // and the fit stays put frame to frame and follows a rail resize.
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=chat_preview_ellipsis
+// SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:chat_preview_ellipsis
 @(test)
 chat_preview_ellipsis :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "chat_preview_ellipsis" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1400, 700, "Chat previews")
 	defer rl.CloseWindow()
@@ -778,7 +778,7 @@ chat_draft_text_resolution :: proc(t: ^testing.T) {
 
 @(test)
 chat_row_draft_preview :: proc(t: ^testing.T) {
-	if !test_isolated("chat_row_draft_preview") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1200, 800, "Chat row draft preview")
 	defer rl.CloseWindow()

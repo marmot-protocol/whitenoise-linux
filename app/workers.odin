@@ -725,6 +725,7 @@ Pending_Send :: struct {
 	dismissed:          bool, // hidden during an active send; freed when its worker completes
 	purged:             bool, // wiped while a worker still borrows the row
 	attempts:           int, // failed tries so far, capped by MAX_SEND_ATTEMPTS
+	retry_checkpoint:   Maybe(int), // failed attempts to restore if a manual retry is interrupted
 }
 
 // One attachment moved out of Staged_File at send time. The worker's
@@ -1329,6 +1330,7 @@ drain_sends :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			}
 			fmt.eprintfln("send: ticket=%d settled err=%s", d.ticket, d.err)
 			offline_changed = true
+			p.retry_checkpoint = nil
 			p.thread_unavailable = d.thread_unavailable
 			p.group_read_only ||= d.group_read_only
 			if p.purged || account_revoked(ui, p.account_ref) {
@@ -2458,6 +2460,7 @@ auth_stop :: proc() {
 }
 
 auth_job_free :: proc(job: ^Auth_Job) {
+	if job.previous_session != nil {nip46_account_free(job.previous_session)}
 	if job.session != nil {marmot.nip46_free(job.session)}
 	nip46_state_free(&job.signer_state)
 	nip46_grants_free(&job.grants)
@@ -2565,28 +2568,7 @@ auth_worker :: proc(t: ^thread.Thread) {
 		} else if !job.remote_login {
 			auth_connect(job)
 		} else {
-			if job.previous_session !=
-			   nil {nip46_account_free(job.previous_session); job.previous_session = nil}
-			// MDK persists the verified session; nothing goes to the vault.
-			summary: ^marmot.Account_Summary
-			status := marmot.nip46_login(
-				job.client,
-				job.session,
-				raw_data(ONBOARDING_RELAYS),
-				len(ONBOARDING_RELAYS),
-				raw_data(ONBOARDING_RELAYS),
-				len(ONBOARDING_RELAYS),
-				nil,
-				0,
-				&summary,
-			)
-			if status != .OK {
-				job.err = marmot.last_error()
-				auth_check_unlinked(job, status, job.err)
-			} else {
-				delete(job.hex); job.hex = strings.clone(string(summary.account_id_hex))
-				marmot.account_summary_free(summary)
-			}
+			auth_nip46_login(job)
 		}
 	case .Local:
 		auth_local(job)
@@ -2690,6 +2672,48 @@ auth_connect :: proc(job: ^Auth_Job) {
 	user: cstring
 	if marmot.nip46_connect(job.session, &user) != .OK {job.err = marmot.last_error(); return}
 	job.hex = strings.clone(string(user)); marmot.string_free(user)
+}
+
+@(private)
+auth_nip46_login :: proc(job: ^Auth_Job) {
+	if job.previous_session != nil {
+		nip46_account_free(job.previous_session)
+		job.previous_session = nil
+	}
+	// MDK keeps an account's prior NIP-46 session in its own registry even
+	// after nip46_cancel and nip46_free, so replacing a signer must detach
+	// the old session first or nip46_login fails with "remote signer is busy".
+	if job.hex != "" {
+		account := strings.clone_to_cstring(job.hex, context.temp_allocator)
+		remove_status := marmot.nip46_remove(job.client, account)
+		if remove_status != .OK && remove_status != .UNKNOWN_ACCOUNT {
+			job.err = marmot.last_error()
+			return
+		}
+	}
+	// MDK persists the verified session; nothing goes to the vault.
+	summary: ^marmot.Account_Summary
+	status := marmot.nip46_login(
+		job.client,
+		job.session,
+		raw_data(ONBOARDING_RELAYS),
+		len(ONBOARDING_RELAYS),
+		raw_data(ONBOARDING_RELAYS),
+		len(ONBOARDING_RELAYS),
+		nil,
+		0,
+		&summary,
+	)
+	if status != .OK {
+		job.err = marmot.last_error()
+		auth_check_unlinked(job, status, job.err)
+		return
+	}
+	delete(job.hex); job.hex = strings.clone(string(summary.account_id_hex))
+	marmot.account_summary_free(summary)
+	// If this account previously signed through a local NIP-5F daemon, drop
+	// its vault entry so boot restores the new NIP-46 session instead.
+	local_signer_remove(job.hex)
 }
 
 // The signer asks which account to give White Noise, then may prompt again
@@ -2930,6 +2954,7 @@ drain_auth :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 	if job.method == .Local {local_signer_adopt(job.hex, job.local_name)}
 	if job.session != nil {
+		local_signer_forget(job.hex)
 		item := new(
 			Nip46_Account,
 		); item.account = strings.clone(job.hex); item.client = client; item.registered = true; append(&nip46_accounts, item)

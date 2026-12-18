@@ -9,7 +9,7 @@ import rl "sdlrl"
 
 @(test)
 tts_layout :: proc(t: ^testing.T) {
-	if !test_isolated("tts_layout") || !TTS_AVAILABLE {return}
+	if !test_isolated(available = TTS_AVAILABLE) {return}
 	// Renderer caches have process lifetime, not the test allocator's lifetime.
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(720, 1100, "Voice rows")

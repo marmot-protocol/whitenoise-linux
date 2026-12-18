@@ -10,10 +10,10 @@ import marmot "../marmot"
 import "nendo"
 import rl "sdlrl"
 
-// SDL and nendo are process-global; run this test alone with ODIN_TEST_NAMES.
+// SDL and nendo are process-global; run this test alone.
 @(test)
 mobile_chat_layout_boundaries :: proc(t: ^testing.T) {
-	if !test_isolated("mobile_chat_layout_boundaries") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(360, 640, "Mobile conversation layouts")
 	defer rl.CloseWindow()

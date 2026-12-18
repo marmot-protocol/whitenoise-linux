@@ -476,7 +476,9 @@ timeline_pointer :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
 		}
 		if press_at != position {nendo.set_pointer(press_at, .Down)}
 		if p := pending_retry_at(ui); p != nil {
-			ui.timeline_press = {id = pending_retry_id(p.ticket).id}
+			ui.timeline_press = {
+				id = pending_retry_id(p.ticket).id,
+			}
 		} else {
 			ui.timeline_press = timeline_message_pointer(ui, ui.messages[:])
 			// A worker may replace the rows before the displayed layout is hit-tested.
@@ -491,8 +493,7 @@ timeline_pointer :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
 		press_id := held.id
 		ui.timeline_press = {}
 		// SDL may deliver a swipe and lift together, before scroll observes the move.
-		if held.allow_scroll && !forced_release &&
-		   travel > DRAG_MIN * UI_ZOOM {return true}
+		if held.allow_scroll && !forced_release && travel > DRAG_MIN * UI_ZOOM {return true}
 		if available && mouse_released() && nendo.pointer_over({id = press_id}) {
 			if p := pending_retry_at(ui); p != nil && pending_retry_id(p.ticket).id == press_id {
 				retry_pending(ui, client, p)
@@ -504,7 +505,9 @@ timeline_pointer :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
 					open_msg_menu(ui, msg.id, .Button, msg.group)
 					break
 				}
-				if url := giphy_message_url(msg.body); !msg.deleted && url != "" &&
+				if url := giphy_message_url(msg.body);
+				   !msg.deleted &&
+				   url != "" &&
 				   giphy_load_id(msg.id, msg.group, url).id == press_id {
 					giphy_load(url, .Manual)
 					break
@@ -564,7 +567,7 @@ timeline_button_visible :: proc(id: nendo.Id, view: nendo.Rect) -> bool {
 
 @(private)
 timeline_keys :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
-	if ui.show_members || web_modal.open {return false}
+	if ui.show_members {return false}
 	focus := ui.timeline_focus
 	focused := focus.id.id != 0
 	if !focused &&

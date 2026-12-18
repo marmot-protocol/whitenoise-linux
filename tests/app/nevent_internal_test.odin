@@ -4,10 +4,10 @@ import "base:runtime"
 import nev_mem "core:mem"
 import "core:testing"
 
-// Run explicitly: tests/odin.sh app -define:ODIN_TEST_NAMES=trailing_image_grid
+// Run explicitly: tests/odin.sh app -- -tests:trailing_image_grid
 @(test)
 trailing_image_grid :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "trailing_image_grid" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(760, 900, "Trailing image links")
 	defer rl.CloseWindow()
@@ -336,36 +336,13 @@ nev_highlight_test_compact :: proc(text: string) -> string {
 	return strings.to_string(out)
 }
 
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=highlight_card_layout
+// SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:highlight_card_layout
 @(test)
 highlight_card_layout :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "highlight_card_layout" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
-	dir, err := os.make_directory_temp("/tmp", "wn-highlight-*", context.temp_allocator)
-	if !testing.expect_value(t, err, nil) {return}
-	defer os.remove_all(dir)
-	deployment: ^marmot.Deployment
-	if !testing.expect_value(
-		t,
-		marmot.deployment_white_noise(&deployment),
-		marmot.Status.OK,
-	) {return}
-	defer marmot.deployment_free(deployment)
-	client: ^marmot.Client
-	store := vault_secret_store()
-	if !testing.expect_value(
-		t,
-		marmot.client_new_with_secret_store(
-			strings.clone_to_cstring(dir, context.temp_allocator),
-			nil,
-			0,
-			&store,
-			deployment,
-			&client,
-		),
-		marmot.Status.OK,
-	) {return}
-	defer marmot.client_free(client)
+	client, _ := temp_test_client(t)
+	if client == nil {return}
 	rl.InitWindow(900, 2400, "Highlight preview")
 	defer rl.CloseWindow()
 	UI_ZOOM, UI_SCALE = 1, 1
@@ -675,36 +652,13 @@ highlight_card_layout :: proc(t: ^testing.T) {
 	}
 }
 
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=git_card_layout
+// SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:git_card_layout
 @(test)
 git_card_layout :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "git_card_layout" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
-	dir, err := os.make_directory_temp("/tmp", "wn-git-card-*", context.temp_allocator)
-	if !testing.expect_value(t, err, nil) {return}
-	defer os.remove_all(dir)
-	deployment: ^marmot.Deployment
-	if !testing.expect_value(
-		t,
-		marmot.deployment_white_noise(&deployment),
-		marmot.Status.OK,
-	) {return}
-	defer marmot.deployment_free(deployment)
-	client: ^marmot.Client
-	store := vault_secret_store()
-	if !testing.expect_value(
-		t,
-		marmot.client_new_with_secret_store(
-			strings.clone_to_cstring(dir, context.temp_allocator),
-			nil,
-			0,
-			&store,
-			deployment,
-			&client,
-		),
-		marmot.Status.OK,
-	) {return}
-	defer marmot.client_free(client)
+	client, _ := temp_test_client(t)
+	if client == nil {return}
 	rl.InitWindow(1200, 720, "Git event preview")
 	defer rl.CloseWindow()
 	UI_ZOOM, UI_SCALE = 1, 1
@@ -876,10 +830,10 @@ patch_open_client :: proc(t: ^testing.T) {
 	testing.expect_value(t, nev_open_url(1, note), "")
 }
 
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=patch_card_layout
+// SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:patch_card_layout
 @(test)
 patch_card_layout :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "patch_card_layout" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1200, 1400, "Patch event preview")
 	defer rl.CloseWindow()
@@ -1000,10 +954,10 @@ nev_test_image_requested :: proc(url: string) -> bool {
 }
 
 // Place /tmp/wn-robocoin.webp before running to include the real product photo.
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=product_card_layout
+// SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:product_card_layout
 @(test)
 product_card_layout :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "product_card_layout" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(800, 700, "Product preview")
 	defer rl.CloseWindow()
@@ -1059,7 +1013,7 @@ product_card_layout :: proc(t: ^testing.T) {
 // Explicit network check using an empty cache and only the default fetch relays.
 @(test)
 nostr_live_lookup :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "nostr_live_lookup" {return}
+	if !test_isolated(.Live) {return}
 	context.allocator = reload_allocator()
 	path, err := os.make_directory_temp("/tmp", "wn-nostr-live-*", context.allocator)
 	testing.expect(t, err == nil)
@@ -1093,7 +1047,7 @@ nostr_live_lookup :: proc(t: ^testing.T) {
 // Optional real assets: /tmp/wn-geocache.jpg and /tmp/wn-osm.png.
 @(test)
 geocache_card_layout :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "geocache_card_layout" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(800, 900, "Geocache preview")
 	defer rl.CloseWindow()

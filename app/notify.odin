@@ -2,7 +2,9 @@
 package main
 
 import marmot "../marmot"
+import "core:c"
 import "core:fmt"
+import "core:mem"
 import "core:strings"
 import "core:sync"
 import "core:thread"
@@ -13,8 +15,6 @@ _ :: fmt
 // Chat message; everything else on a group (kind-1009 edits, kind-5
 // deletes, kind-7 reactions, kind-1210 system rows) must not notify.
 KIND_CHAT_MESSAGE :: 9
-
-NOTIFY_SOUND :: "paplay /usr/share/sounds/freedesktop/stereo/message.oga || canberra-gtk-play -i message-new-instant"
 
 // group id → the message id last notified for it. Dedupes a refire on
 // the same latest message: an edit or reaction rewrites the chat row
@@ -203,23 +203,15 @@ display notification (item 2 of argv) with title (item 1 of argv)
 end run`
 		spawn_argv({"osascript", "-e", script, "--", title, shown})
 		if ui.prefs.notify_sound {spawn_argv({"afplay", "/System/Library/Sounds/Glass.aiff"})}
-	} else when ODIN_OS == .OpenBSD {
-		sound :=
-			ui.prefs.notify_sound ? "string:sound-name:message-new-instant" : "boolean:suppress-sound:true"
-		if error := sandbox_notify({"-a", "White Noise", "--hint", sound, "--", title, shown});
-		   error != 0 {
-			toast(ui, tr("Couldn't send the notification. Please try again."))
-			fmt.eprintfln("OpenBSD notification: error %d", error)
-			return false
-		}
+	} else when DESKTOP_DBUS {
+		return notify_start(title, shown, ui.prefs.notify_sound, false)
 	} else {
-		spawn_argv({"notify-send", "-a", WIN_TITLE, "--", title, shown})
-		if ui.prefs.notify_sound {spawn_cmd(NOTIFY_SOUND)}
+		return false
 	}
 	return true
 }
 
-// A test must report the native helper's result, not only start a process.
+// A successful test requires a reply from the notification service.
 @(private)
 notify_test_pending: bool
 @(private)
@@ -232,30 +224,61 @@ Notify_Test_Result :: enum {
 }
 @(private)
 notify_test_result: Notify_Test_Result
-@(private)
-notify_test_title, notify_test_body: string
-@(private = "file")
-notify_test_sound: bool
 
 @(private)
 notify_test_enabled :: proc(ui: ^Ui_State) -> bool {
 	return ui.prefs.notify_desktop && !notify_test_pending
 }
 
-@(private)
-notify_test_worker :: proc() {
-	context.allocator = reload_allocator()
-	defer free_all(context.temp_allocator)
-	defer frame_wake()
-	state, out, errors, err := host_process_exec(
-		{command = {"notify-send", "-a", WIN_TITLE, "--", notify_test_title, notify_test_body}},
-		context.allocator,
-	)
-	delete(out)
-	delete(errors)
-	accepted := err == nil && state.success && state.exit_code == 0
-	if accepted && notify_test_sound {spawn_cmd(NOTIFY_SOUND)}
-	sync.atomic_store(&notify_test_result, accepted ? .Accepted : .Failed)
+@(private = "file")
+DESKTOP_DBUS :: (ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android) || ODIN_OS == .OpenBSD
+
+when DESKTOP_DBUS {
+	foreign import notifications {"system:gio-2.0", "system:gobject-2.0", "system:glib-2.0"}
+	@(private = "file")
+	foreign notifications {
+		wn_notify :: proc "c" (app, title, body: cstring, sound: c.int) -> c.int ---
+	}
+
+	@(private = "file")
+	Notify_Job :: struct {
+		title, body: cstring,
+		sound, test: bool,
+		allocator:   mem.Allocator,
+	}
+
+	@(private = "file")
+	notify_start :: proc(title, body: string, sound, test: bool) -> bool {
+		worker := thread.create(notify_worker)
+		if worker == nil {return false}
+		allocator := reload_allocator()
+		job := new(Notify_Job, allocator)
+		job^ = {
+			title     = strings.clone_to_cstring(title, allocator),
+			body      = strings.clone_to_cstring(body, allocator),
+			sound     = sound,
+			test      = test,
+			allocator = allocator,
+		}
+		worker.data = job
+		append(&send_threads, worker)
+		thread.start(worker)
+		return true
+	}
+
+	@(private = "file")
+	notify_worker :: proc(worker: ^thread.Thread) {
+		job := (^Notify_Job)(worker.data)
+		context.allocator = job.allocator
+		defer free(job)
+		defer delete(job.title)
+		defer delete(job.body)
+		accepted := wn_notify(WIN_TITLE, job.title, job.body, c.int(job.sound)) != 0
+		if job.test {
+			sync.atomic_store(&notify_test_result, accepted ? .Accepted : .Failed)
+			frame_wake()
+		}
+	}
 }
 
 @(private)
@@ -263,23 +286,15 @@ notify_test_start :: proc(ui: ^Ui_State) {
 	if !notify_test_enabled(ui) {return}
 	title := tr("Test notification")
 	body := tr("This is what a message alert looks like.")
-	when ODIN_OS == .Linux {
-		notify_test_title = strings.clone(title)
-		notify_test_body = strings.clone(ui.prefs.notify_preview ? body : tr("New message"))
-		notify_test_sound = ui.prefs.notify_sound
+	when DESKTOP_DBUS {
 		notify_test_pending = true
 		sync.atomic_store(&notify_test_result, .Pending)
-		// drain_sends reaps this worker and the reload gate waits for it.
-		if worker := thread.create_and_start(notify_test_worker); worker != nil {
-			append(&send_threads, worker)
-		} else {
+		shown := ui.prefs.notify_preview ? body : tr("New message")
+		if !notify_start(title, shown, ui.prefs.notify_sound, true) {
 			sync.atomic_store(&notify_test_result, .Failed)
 		}
 	} else {
 		result := Notify_Test_Result.Unconfirmed
-		when ODIN_OS == .OpenBSD {
-			result = .Accepted
-		}
 		notify_test_result = do_notify(ui, title, body) ? result : .Failed
 	}
 }
@@ -289,7 +304,4 @@ notify_test_tick :: proc(_: ^Ui_State) {
 	if !notify_test_pending {return}
 	if sync.atomic_load(&notify_test_result) == .Pending {return}
 	notify_test_pending = false
-	delete(notify_test_title)
-	delete(notify_test_body)
-	notify_test_title, notify_test_body = "", ""
 }

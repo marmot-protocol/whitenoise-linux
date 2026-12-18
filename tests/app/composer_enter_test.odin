@@ -12,7 +12,7 @@ import rl "sdlrl"
 
 @(test)
 composer_enter_modes :: proc(t: ^testing.T) {
-	if !test_isolated("composer_enter_modes") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(900, 700, "Composer Enter")
 	defer rl.CloseWindow()

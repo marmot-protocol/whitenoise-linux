@@ -94,10 +94,10 @@ test_initial_relay_state :: proc(t: ^testing.T) {
 
 // Exercise the shell consumer, not just its fit calculation: after unlocking
 // and opening a chat the default window must contain both the list and chat.
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=rail_default_window
+// SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:rail_default_window
 @(test)
 rail_default_window :: proc(t: ^testing.T) {
-	if !test_isolated("rail_default_window") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	dir, err := os.make_directory_temp("/tmp", "wn-rail-default-*", context.temp_allocator)
 	if !testing.expect_value(t, err, nil) {return}
@@ -293,7 +293,7 @@ rail_default_window :: proc(t: ^testing.T) {
 
 @(test)
 status_bar_viewports :: proc(t: ^testing.T) {
-	if !test_isolated("status_bar_viewports") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	dir, err := os.make_directory_temp("", "wn-status-viewport-*", context.temp_allocator)
 	if !testing.expect_value(t, err, nil) {return}
@@ -750,10 +750,10 @@ settings_modal_reflow :: proc(t: ^testing.T, ui: ^Ui_State) {
 // A two-card window too narrow for the saved rail collapses it on its
 // own; the expand toggle must still open the list there, and collapse
 // it again. A rail command in Settings must not change the chat layout.
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=rail_expand_narrow
+// SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:rail_expand_narrow
 @(test)
 rail_expand_narrow :: proc(t: ^testing.T) {
-	if !test_isolated("rail_expand_narrow") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(600, 700, "Rail expand")
 	defer rl.CloseWindow()

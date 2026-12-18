@@ -12,17 +12,6 @@ import "nendo"
 import rl "sdlrl"
 import sdl "vendor:sdl3"
 
-// Neutral deployment keeps this generated fixture off public infrastructure.
-@(default_calling_convention = "c")
-foreign _ {
-	@(link_name = "marmot_deployment_neutral")
-	restore_test_deployment :: proc(out: ^^marmot.Deployment) -> marmot.Status ---
-	@(link_name = "marmot_create_identity_with_profile")
-	restore_test_identity :: proc(client: ^marmot.Client, relays: [^]cstring, relays_len: uint, bootstrap: [^]cstring, bootstrap_len: uint, inbox: [^]cstring, inbox_len: uint, out: ^rawptr) -> marmot.Status ---
-	@(link_name = "marmot_identity_creation_result_free")
-	restore_test_identity_free :: proc(result: rawptr) ---
-}
-
 // The rail read drain_live runs on a worker, run in place so a test can
 // assert on the rows it lands.
 chat_list_now :: proc(client: ^marmot.Client, account: string, ui: ^Ui_State) -> bool {
@@ -40,7 +29,7 @@ chat_list_now :: proc(client: ^marmot.Client, account: string, ui: ^Ui_State) ->
 
 @(test)
 restore_chat_dispatch :: proc(t: ^testing.T) {
-	if !test_isolated("restore_chat_dispatch") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	dir, err := os.make_directory_temp("", "wn-restore-chat-*", context.temp_allocator)
 	if !testing.expect_value(t, err, nil) {return}
@@ -51,66 +40,14 @@ restore_chat_dispatch :: proc(t: ^testing.T) {
 	data_home = dir
 	defer {vault_lock(); data_home = previous_home}
 	if !testing.expect_value(t, vault_create("disposable-test-password"), Vault_Err.None) {return}
-	deployment: ^marmot.Deployment
-	if !testing.expect_value(t, restore_test_deployment(&deployment), marmot.Status.OK) {return}
-	defer marmot.deployment_free(deployment)
-	client: ^marmot.Client
-	store := vault_secret_store()
 	long_relay :: "wss://127.0.0.1:9/a-long-relay-path/for-a-group-that-routes-its-encrypted-messages-through-a-specific-endpoint/keep-the-whole-address"
-	relays := []cstring{"wss://127.0.0.1:9", "wss://127.0.0.1:9/", long_relay}
-	options := marmot.Client_Options {
-		store        = &store,
-		relay_policy = .ALLOW_LOOPBACK,
-	}
-	if !testing.expect_value(
-		t,
-		marmot.client_new_with_configuration(
-			strings.clone_to_cstring(dir, context.temp_allocator),
-			raw_data(relays),
-			uint(len(relays)),
-			&options,
-			deployment,
-			&client,
-		),
-		marmot.Status.OK,
-	) {return}
-	defer {marmot.client_free(client)}
-	// Never start networking. Local-ready identity creation persists its key and
-	// relay list; any background bootstrap can reach only the closed loopback port.
-	result: rawptr
-	status := restore_test_identity(
-		client,
-		raw_data(relays),
-		uint(len(relays)),
-		nil,
-		0,
-		nil,
-		0,
-		&result,
-	)
-	if !testing.expect(t, status == .OK, marmot.last_error()) {return}
-	account := strings.clone(string((^marmot.Account_Summary)(result).label))
+	relays := []cstring{TEST_RELAY, "wss://127.0.0.1:9/", long_relay}
+	client, account := test_client_reopen(t, dir, relays)
+	if client == nil {return}
 	defer delete(account)
-	restore_test_identity_free(result)
-	// Reopen without starting the runtime, so setup retries cannot race the
-	// local group fixture or add network-dependent waits to UI assertions.
-	marmot.client_shutdown(client)
-	marmot.client_free(client)
-	client = nil
-	if !testing.expect_value(
-		t,
-		marmot.client_new_with_configuration(
-			strings.clone_to_cstring(dir, context.temp_allocator),
-			raw_data(relays),
-			uint(len(relays)),
-			&options,
-			deployment,
-			&client,
-		),
-		marmot.Status.OK,
-	) {return}
+	defer marmot.client_free(client)
 	created: ^marmot.Group_Creation_Result
-	status = marmot.create_group(
+	status := marmot.create_group(
 		client,
 		strings.clone_to_cstring(account, context.temp_allocator),
 		"Restored conversation",

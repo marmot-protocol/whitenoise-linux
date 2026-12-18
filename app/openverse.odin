@@ -1,7 +1,7 @@
 // Openverse remote image search.
 // "Search images" in the group hero opens a centered modal with a
 // query box and a thumbnail grid. Openverse indexes openly licensed
-// images and needs no key for basic search. A one-shot curl worker
+// images and needs no key for basic search. A one-shot libcurl worker
 // fetches the JSON; thumbnails ride the shared url_pic pipeline; a
 // click applies the hit's full URL as the group's published avatar
 // (marmot_update_group_avatar_url).
@@ -13,6 +13,7 @@ package main
 
 import "core:encoding/json"
 import "core:fmt"
+import "core:net"
 import "core:strings"
 import "core:sync"
 import "core:thread"
@@ -74,37 +75,22 @@ ov_search :: proc(ui: ^Ui_State) {
 	append(&send_threads, thread.create_and_start(ov_worker))
 }
 
-// One-shot worker: curl the search endpoint (-G --data-urlencode
-// handles the query escaping) and parse the results.
 @(private = "file")
 ov_worker :: proc() {
 	context.allocator = reload_allocator()
 	defer frame_wake() // results or the error repaint without waiting for input
-	q := fmt.aprintf("q=%s", ov_query)
-	defer delete(q)
-	ps := fmt.aprintf("page_size=%d", OV_PAGE_SIZE)
-	defer delete(ps)
-	state, out, _, err := tool_exec(
-		{
-			command = {
-				curl_path(),
-				"-sfG",
-				"--max-time",
-				"15",
-				"--data-urlencode",
-				q,
-				"--data-urlencode",
-				ps,
-				OV_ENDPOINT,
-			},
-		},
-		context.allocator,
+	url := fmt.tprintf(
+		"%s?q=%s&page_size=%d",
+		OV_ENDPOINT,
+		net.percent_encode(ov_query, context.temp_allocator),
+		OV_PAGE_SIZE,
 	)
+	out := http_get(url, 8 << 20, 15)
 	defer delete(out)
 
 	hits: [dynamic]Ov_Hit
 	fail: string
-	if err != nil || state.exit_code != 0 || len(out) == 0 {
+	if len(out) == 0 {
 		fail = N_("Couldn't search. Please try again.")
 	} else {
 		hits, fail = ov_parse(out)

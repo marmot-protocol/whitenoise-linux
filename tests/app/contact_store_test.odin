@@ -62,7 +62,7 @@ contact_test_photo :: proc(edge: i32) -> (Pic_Draft, bool) {
 
 @(test)
 contact_store_round_trip :: proc(t: ^testing.T) {
-	if !test_isolated("contact_store_round_trip") {return}
+	if !test_isolated() {return}
 	sync.lock(&test_home_lock)
 	defer sync.unlock(&test_home_lock)
 	home, err := os.make_directory_temp("", "wn-contact-store-*", context.temp_allocator)

@@ -120,24 +120,11 @@ gh_worker :: proc(key: string) {
 	defer frame_wake()
 	url := fmt.aprintf("%s%s", GH_API, key)
 	defer delete(url)
-	state, out, _, err := tool_exec(
-		{
-			command = {
-				curl_path(),
-				"-sf",
-				"--max-time",
-				"10",
-				"-H",
-				"Accept: application/vnd.github+json",
-				url,
-			},
-		},
-		context.allocator,
-	)
+	out := http_get(url, 4 << 20, 10, header = "Accept: application/vnd.github+json")
 	defer delete(out)
 
 	card: Gh_Card
-	if err == nil && state.exit_code == 0 && len(out) > 0 {
+	if out != nil && len(out) > 0 {
 		card = gh_parse(out)
 	}
 

@@ -125,7 +125,7 @@ fbx_texture_paths :: proc(t: ^testing.T) {
 
 @(test)
 fbx_texture_render :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "fbx_texture_render" {return}
+	if !test_isolated() {return}
 	rl.InitWindow(512, 512, "FBX texture regression")
 	defer rl.CloseWindow()
 	UI_SCALE, UI_ZOOM = 1, 1

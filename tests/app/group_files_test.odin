@@ -25,11 +25,7 @@ group_files_filter_history :: proc(t: ^testing.T) {
 			name, mime: string,
 			kind:       Group_File_Type,
 		}{{"photo.png", "image/png", .Images}, {"ANIM.GIF", "", .Images}, {"film.mp4", "", .Videos}, {"voice.ogg", "", .Audio}, {"plan.pdf", "", .Documents}, {"notes.txt", "text/plain", .Documents}, {"table.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", .Documents}, {"backup.zip", "", .Archives}, {"part.stl", "", .Models}, {"font.ttf", "", .Fonts}, {"unknown.bin", "", .Other}}) {testing.expect_value(t, group_file_type(item.name, item.mime), item.kind)}
-	when ODIN_OS == .OpenBSD {
-		testing.expect_value(t, group_file_type("game.xdc", ""), Group_File_Type.Other)
-	} else {
-		testing.expect_value(t, group_file_type("game.xdc", ""), Group_File_Type.Apps)
-	}
+	testing.expect_value(t, group_file_type("game.xdc", ""), Group_File_Type.Other)
 	media := [?]marmot.Media_Attachment_Outcome {
 		{tag = .REJECTED, body = {rejected = {0, {.INVALID_STRUCTURE, "bad"}}}},
 		{
@@ -189,10 +185,10 @@ group_files_cancel_scope :: proc(t: ^testing.T) {
 }
 
 // Run alone to render the large list at desktop and narrow widths.
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=group_files_layout
+// SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:group_files_layout
 @(test)
 group_files_layout :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "group_files_layout" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1000, 800, "Group files")
 	defer rl.CloseWindow()
@@ -453,7 +449,7 @@ group_files_layout :: proc(t: ^testing.T) {
 
 @(test)
 group_file_preview_clicks :: proc(t: ^testing.T) {
-	if !test_isolated("group_file_preview_clicks") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	dir, err := os.make_directory_temp("/tmp", "wn-group-file-preview-*", context.temp_allocator)
 	if !testing.expect_value(t, err, nil) {return}
@@ -463,27 +459,8 @@ group_file_preview_clicks :: proc(t: ^testing.T) {
 	defer {vault_lock(); data_home = old_home}
 	if !testing.expect_value(t, vault_create("test"), Vault_Err.None) {return}
 	os.make_directory(media_cache_dir())
-	deployment: ^marmot.Deployment
-	if !testing.expect_value(
-		t,
-		marmot.deployment_white_noise(&deployment),
-		marmot.Status.OK,
-	) {return}
-	defer marmot.deployment_free(deployment)
-	client: ^marmot.Client
-	store := vault_secret_store()
-	if !testing.expect_value(
-		t,
-		marmot.client_new_with_secret_store(
-			strings.clone_to_cstring(dir, context.temp_allocator),
-			nil,
-			0,
-			&store,
-			deployment,
-			&client,
-		),
-		marmot.Status.OK,
-	) {return}
+	client := test_client_open(t, dir)
+	if client == nil {return}
 	defer marmot.client_free(client)
 
 	rl.InitWindow(1024, 800, "Group Files")
@@ -603,7 +580,7 @@ trailer
 	page := nendo.element(nendo.id("PvPdf")).rect
 	testing.expect(t, page.height > page.width, "the second page is portrait")
 	testing.expect_value(t, pdf_views[sha].page, 0)
-	if #config(ODIN_TEST_NAMES, "") == "group_file_preview_clicks" {
+	if test_focused() {
 		rl.BeginDrawing(); render_nendo(commands)
 		rl.TakeScreenshot("/tmp/wn-group-files-pdf.png")
 		rl.EndDrawing()

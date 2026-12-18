@@ -22,7 +22,7 @@ test_home_lock: sync.Mutex
 VAULT_TEST_HOME :: "/tmp/wn-odin-vault-test"
 
 // Run both configurations: tests/odin.sh app -define:WN_DEV=true
-// -define:ODIN_TEST_NAMES=vault_dev_session (and without WN_DEV).
+// -- -tests:vault_dev_session (and without WN_DEV).
 @(test)
 vault_dev_session :: proc(t: ^testing.T) {
 	sync.lock(&test_home_lock)

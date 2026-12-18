@@ -29,7 +29,7 @@ message_is_mine :: proc(direction, sender: cstring, account_id: string) -> bool 
 //   Message       chat, thread, poll, ...  rich row      reading_text
 //   System        1210 group change        sentence row  the same sentence
 //   Theme         30078 theme pack         offer card    skipped
-//   Webxdc        "wnxdc1:" text           feeds the app skipped
+//   Webxdc        "wnxdc1:" text           legacy update skipped
 //   Agent_Item    1201                     rich row      skipped, reading_text
 //   Hidden        1200, 1202               skipped       skipped
 //   Modifier      edit, deletion, vote     skipped       skipped
@@ -69,7 +69,7 @@ record_class :: proc(kind: u64, plaintext: string) -> Record_Class {
 	case THEME_EVENT_KIND:
 		return .Theme
 	case KIND_CHAT_MESSAGE:
-		if strings.has_prefix(strings.trim_left_space(plaintext), XDC_SENTINEL) {
+		if strings.has_prefix(strings.trim_left_space(plaintext), "wnxdc1:") {
 			return .Webxdc
 		}
 		return .Message

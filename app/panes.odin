@@ -659,8 +659,8 @@ account_row :: proc(
 
 // hex pubkey → npub bech32; "" when the hex is malformed.
 hex_npub :: proc(hex_str: string) -> string {
-	bytes, ok := hex.decode(transmute([]u8)hex_str, context.temp_allocator)
-	if !ok || len(bytes) != 32 {
+	bytes, err := hex.decode(transmute([]u8)hex_str, context.temp_allocator)
+	if err != nil || len(bytes) != 32 {
 		return ""
 	}
 	return bech32_encode("npub", bytes)

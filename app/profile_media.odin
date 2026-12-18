@@ -73,28 +73,10 @@ profile_font_worker :: proc(font: ^Profile_Font) {
 		os.make_directory(dir)
 		tmp := fmt.tprintf("%s.download", path)
 		defer os.remove(tmp)
-		state, _, _, err := tool_exec(
-			{
-				command = {
-					curl_path(),
-					"-sfL",
-					"--proto",
-					"=http,https",
-					"--proto-redir",
-					"=http,https",
-					"--max-time",
-					"15",
-					"--max-filesize",
-					"8388608",
-					"-o",
-					tmp,
-					"--",
-					font.url,
-				},
-			},
-			context.temp_allocator,
-		)
-		if err != nil || state.exit_code != 0 {return}
+		download := http_get(font.url, 8 << 20, 15, 50, true)
+		defer delete(download)
+		if download == nil ||
+		   os.write_entire_file(tmp, download, {.Read_User, .Write_User}) != nil {return}
 		helper := helper_path("wn-font")
 		request := os.Process_Desc {
 			command = {helper, tmp},

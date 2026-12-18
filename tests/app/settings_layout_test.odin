@@ -14,7 +14,7 @@ import rl "sdlrl"
 // Runs in its own headless process through scripts/build.sh test.
 @(test)
 settings_viewport :: proc(t: ^testing.T) {
-	if !test_isolated("settings_viewport") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	sync.lock(&test_home_lock)
 	defer sync.unlock(&test_home_lock)

@@ -11,7 +11,7 @@ import rl "sdlrl"
 
 @(test)
 tooltip_labels_fit :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "tooltip_labels_fit" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1024, 700, "Navigation tooltips")
 	defer rl.CloseWindow()
@@ -80,7 +80,7 @@ tooltip_labels_fit :: proc(t: ^testing.T) {
 
 @(test)
 tooltip_window_edges :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "tooltip_window_edges" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(600, 400, "Tooltip window edges")
 	defer rl.CloseWindow()

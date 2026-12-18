@@ -104,7 +104,7 @@ group_file_type :: proc(name, media_type: string) -> Group_File_Type {
 		return .Models
 	case .Font:
 		return .Fonts
-	case .Xdc, .Nes:
+	case .Nes:
 		return .Apps
 	case .File, .Torrent:
 		if strings.has_prefix(mime, "text/") ||
@@ -530,8 +530,17 @@ group_file_card :: proc(ui: ^Ui_State, job: ^Group_Files_Job, index: int, size: 
 	if file.kind == .Images {
 		cached: bool
 		tex, cached = media_textures[key]
-		if !cached &&
-		   job.client != nil {media_enqueue(job.client, job.account, file.group, ref, .Image, key)}
+		if !cached && job.client != nil {
+			media_enqueue(
+				job.client,
+				job.account,
+				file.group,
+				string(file.record.message_id_hex),
+				ref,
+				.Image,
+				key,
+			)
+		}
 	}
 	if nendo.box(nendo.id("GroupFile", u32(index)))(
 	{

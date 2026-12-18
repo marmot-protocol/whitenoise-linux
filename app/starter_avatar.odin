@@ -224,7 +224,7 @@ image_png :: proc(image: rl.Image, allocator := context.temp_allocator) -> []u8 
 		   image.height,
 		   4,
 		   image.data,
-		   image.width * 4,
+		   c.ptrdiff_t(image.width) * 4,
 	   ) ==
 	   0 {delete(write.bytes); return nil}
 	return write.bytes[:]

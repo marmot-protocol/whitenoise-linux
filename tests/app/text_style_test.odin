@@ -74,10 +74,10 @@ markdown_emphasis :: proc(t: ^testing.T) {
 	}
 }
 
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=rich_text_layout
+// SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:rich_text_layout
 @(test)
 rich_text_layout :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "rich_text_layout" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(700, 900, "Rich text")
 	defer rl.CloseWindow()

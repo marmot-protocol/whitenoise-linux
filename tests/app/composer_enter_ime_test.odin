@@ -11,7 +11,7 @@ import rl "sdlrl"
 
 @(test)
 composer_enter_ime_and_edit :: proc(t: ^testing.T) {
-	if !test_isolated("composer_enter_ime_and_edit") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(900, 700, "Composer IME")
 	defer rl.CloseWindow()

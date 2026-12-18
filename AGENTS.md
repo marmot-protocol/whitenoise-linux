@@ -68,12 +68,11 @@ output is already present, so only the first run is slow:
   mesh helper needs cgltf), and always on OpenBSD. The overlay symlinks the
   real install and swaps in writable `vendor/stb` and `vendor/cgltf` copies it
   can run `build_stb.sh` and `build_cgltf.sh` in. On OpenBSD it also points
-  those bindings at the built archives, which they name for Linux only.
+  the cgltf binding at the built archive, which it names for Linux only.
   OpenBSD also builds the pinned SDL statically with `NO_SHARED_MEMORY`,
   points the SDL bindings at that archive, and patches Odin's executable
-  probe to use `access(X_OK)` rather than a read-opening `O_EXEC` substitute,
-  and its futex waits to treat `EAGAIN`, `EINTR` and `ECANCELED` as wakeups
-  instead of panicking.
+  probe to use `access(X_OK)` rather than a read-opening `O_EXEC` substitute.
+  Its futex waits read `errno` as a 32-bit C int.
 
 `DEPS_PIN` holds every third-party input, one per line: each git checkout as
 `<name>-commit = <sha>`, each download as `<name>-file = <sha256> <url>`.
@@ -94,7 +93,7 @@ Direct unprivileged `build/app` runs are rejected.
 The OpenBSD main process keeps networking, desktop access and the data,
 settings and Downloads roots, but no `exec` promise. Start both brokers
 before SDL or workers: `helper_broker.c` freezes helper paths/arguments and
-`tool_broker.c` confines curl, notifications and dialogs. Link OpenBSD app
+`tool_broker.c` confines file dialogs. Link OpenBSD app
 and package-private tests with `--wrap=execve` and
 `--exclude-libs=libmarmot_c.a`; the latter keeps bundled OpenSSL symbols out of
 system LibreSSL callers. Stop workers and SDL before the brokers, then remove
@@ -151,16 +150,15 @@ the offline queue. UI prefs are a separate JSON blob at
 
 ### System dependencies
 
-Odin dev-2026-10 (the upstream release binary, pinned in
-`packaging/ci/Containerfile`; MDK's Markdown parser requires `odin version`
-to report commit `84bc3fc`), a C and
+Odin dev-2026-12 (the upstream release binary, pinned in
+`packaging/ci/Containerfile`), a C and
 C++ compiler, CMake, a Rust toolchain for `marmot-c` and `svg-decoder`, and
 `zstd` to stage the emoji bundle. `rsvg-convert` is only needed to regenerate
 that bundle.
 Then SDL3 plus
 `libarchive` (`archive.c`), `libmpv` (`mpv.odin`), `poppler-glib` + `glib` +
 `gobject` + `fontconfig` (`pdf.c`), `cairo` (`pdf.c`, `math.odin`) and `libcurl`
-(`ws_shim.c`, the nevent card fetch). Archive and PDF parsing run in the
+(`ws_shim.c`, HTTP requests and Nostr WebSockets). Archive and PDF parsing run in the
 packaged `wn-archive` and `wn-pdf` helpers, not in the UI process.
 
 ## Architecture
@@ -363,8 +361,7 @@ MDK RC pin on `develop`. See the [release guide](docs/building.md#publish-a-prod
 
 The Flatpak manifest is
 `packaging/flatpak/dev.ipf.whitenoise.yml`; it builds
-the app inside the GNOME 50 SDK (freedesktop 25.08 base, which is what
-ships webkit2gtk-4.1 for wn-webview; libmpv and poppler as modules,
+the app inside the Freedesktop 25.08 SDK (libmpv and poppler as modules,
 network on during the build for cargo and the pinned clones), so it is a
 self-published bundle, not a Flathub submission.
 

@@ -138,10 +138,10 @@ preview_attachment :: proc(
 	switch kind {
 	case .Image, .Loop, .Video, .Audio, .Pdf, .Arc, .Mesh, .Gcode, .Text, .Code, .Font:
 		if view, _ := media_cached(kind, key); view == nil && client != nil {
-			media_enqueue(client, account, group, ref, kind, key)
+			media_enqueue(client, account, group, pick.msg_id, ref, kind, key)
 		}
 		preview_attachment_poll()
-	case .File, .Sticker, .Emoji, .Xdc, .Torrent, .Nes, .Original:
+	case .File, .Sticker, .Emoji, .Torrent, .Nes, .Original:
 		preview.kind = .Unsupported
 	}
 }
@@ -191,7 +191,7 @@ preview_attachment_poll :: proc() {
 		preview.kind, preview.code = .Code, (^Code_View)(view)
 	case .Font:
 		preview.kind, preview.font = .Font, (^Ttf_View)(view)
-	case .File, .Sticker, .Emoji, .Xdc, .Torrent, .Nes, .Original:
+	case .File, .Sticker, .Emoji, .Torrent, .Nes, .Original:
 	}
 }
 
@@ -614,6 +614,7 @@ slide_original_request :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		client,
 		strings.clone_to_cstring(ui.account_ref, context.temp_allocator),
 		strings.clone_to_cstring(s.group, context.temp_allocator),
+		s.msg_id,
 		reference,
 		.Original,
 		s.key,

@@ -12,7 +12,9 @@ pending_invite_holds_group_avatar :: proc(t: ^testing.T) {
 	old_queue, old_asked := gimg_queue, gimg_asked
 	gimg_queue, gimg_asked = {}, {}
 	defer {gimg_queue, gimg_asked = old_queue, old_asked}
-	ui := Ui_State{account_ref = "account"}
+	ui := Ui_State {
+		account_ref = "account",
+	}
 	append(&ui.chats, Chat_Row_Ui{group_id = "invite", pending = true, image_hash = "photo"})
 	queue_group_pics(&ui, nil)
 	testing.expect_value(t, len(gimg_queue), 0)
@@ -37,10 +39,10 @@ photo_test_layout :: proc(ui: ^Ui_State) {
 }
 
 // Run alone: SDL_VIDEODRIVER=dummy tests/odin.sh app
-// -define:ODIN_TEST_NAMES=photo_preview_flow
+// -- -tests:photo_preview_flow
 @(test)
 photo_preview_flow :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "photo_preview_flow" {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	sync.lock(&nendo_test_mutex)
 	defer sync.unlock(&nendo_test_mutex)
@@ -83,11 +85,23 @@ photo_preview_flow :: proc(t: ^testing.T) {
 			"Staging does not dispatch or change the avatar",
 		)
 		photo_test_layout(&ui)
-		for id in ([]string{"PhotoPreview", "PhotoImage", "PhotoUse", "PhotoCancel"}) {
-			box := nendo.element(nendo.id(id))
-			testing.expect(t, box.found)
-			testing.expect(t, box.rect.y >= 0 && box.rect.y + box.rect.height <= 300)
+		pane := nendo.id("PhotoPreview")
+		preview := nendo.element(pane)
+		testing.expect(
+			t,
+			preview.found && preview.rect.y >= 0 && preview.rect.y + preview.rect.height <= 300,
+		)
+		for id in ([]string{"PhotoImage", "PhotoCancel", "PhotoUse"}) {
+			target := nendo.id(id)
+			if kind == .Profile && id == "PhotoUse" {
+				scroll_into_view(pane, nendo.id("PhotoPublishBlock"))
+				photo_test_layout(&ui)
+				testing.expect(t, fully_in_scroll_view(pane, nendo.id("PhotoPublishDisclosure")))
+			}
+			testing.expect(t, fully_in_scroll_view(pane, target), id)
 		}
+		scroll_into_view(pane, nendo.id("PhotoImage"))
+		photo_test_layout(&ui)
 		// Exercise Crop and Use original through real modal hit testing. Neither may
 		// dispatch uploads or replace the source/committed avatar.
 		original_data := ui.photo.draft.data
@@ -242,25 +256,8 @@ photo_preview_flow :: proc(t: ^testing.T) {
 	testing.expect(t, photo_can_use(&ui))
 
 	// Real runtime handle; no image worker is started in this queue test.
-	deployment: ^marmot.Deployment
-	if !testing.expect_value(
-		t,
-		marmot.deployment_white_noise(&deployment),
-		marmot.Status.OK,
-	) {return}
-	defer marmot.deployment_free(deployment)
-	client: ^marmot.Client
-	if !testing.expect_value(
-		t,
-		marmot.client_new(
-			strings.clone_to_cstring(dir, context.temp_allocator),
-			nil,
-			0,
-			deployment,
-			&client,
-		),
-		marmot.Status.OK,
-	) {return}
+	client := test_client_open(t, dir)
+	if client == nil {return}
 	defer marmot.client_free(client)
 	defer photo_crop_stop()
 	// Cancellation wins even if encoding has completed before this frame.
@@ -384,7 +381,7 @@ photo_preview_flow :: proc(t: ^testing.T) {
 
 @(test)
 photo_contact_flow :: proc(t: ^testing.T) {
-	if !test_isolated("photo_contact_flow") {return}
+	if !test_isolated() {return}
 	rl.InitWindow(320, 300, "Contact photo preview")
 	defer rl.CloseWindow()
 	UI_ZOOM, UI_SCALE = 1, 1

@@ -6,7 +6,6 @@ package main
 
 import marmot "../marmot"
 import "base:runtime"
-import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:strings"
@@ -129,10 +128,10 @@ notify_mode_choice :: proc(t: ^testing.T) {
 
 // Nothing writes MDK's chat mute through marmot-c and Only mentions clears
 // it; both hold after the chat list is read back from MDK.
-// Run alone: tests/odin.sh app -define:ODIN_TEST_NAMES=notify_mode_sync
+// Run alone: tests/odin.sh app -- -tests:notify_mode_sync
 @(test)
 notify_mode_sync :: proc(t: ^testing.T) {
-	if !test_isolated("notify_mode_sync") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	dir, err := os.make_directory_temp("", "wn-notify-sync-*", context.temp_allocator)
 	if !testing.expect_value(t, err, nil) {return}
@@ -143,51 +142,14 @@ notify_mode_sync :: proc(t: ^testing.T) {
 	data_home = dir
 	defer {vault_lock(); data_home = previous_home}
 	if !testing.expect_value(t, vault_create("disposable-test-password"), Vault_Err.None) {return}
-	deployment: ^marmot.Deployment
-	if !testing.expect_value(t, restore_test_deployment(&deployment), marmot.Status.OK) {return}
-	defer marmot.deployment_free(deployment)
-	store := vault_secret_store()
-	relays := []cstring{"wss://127.0.0.1:9"}
-	options := marmot.Client_Options {
-		store        = &store,
-		relay_policy = .ALLOW_LOOPBACK,
-	}
-	root := strings.clone_to_cstring(dir, context.temp_allocator)
-	client: ^marmot.Client
-	open :: proc(
-		t: ^testing.T,
-		root: cstring,
-		relays: []cstring,
-		options: ^marmot.Client_Options,
-		deployment: ^marmot.Deployment,
-		client: ^^marmot.Client,
-	) -> bool {
-		status := marmot.client_new_with_configuration(
-			root,
-			raw_data(relays),
-			uint(len(relays)),
-			options,
-			deployment,
-			client,
-		)
-		return testing.expect_value(t, status, marmot.Status.OK)
-	}
-	if !open(t, root, relays, &options, deployment, &client) {return}
-	// Never start networking; the relay is a closed loopback port.
-	result: rawptr
-	status := restore_test_identity(client, raw_data(relays), 1, nil, 0, nil, 0, &result)
-	if !testing.expect(t, status == .OK, marmot.last_error()) {marmot.client_free(client); return}
-	account := strings.clone(string((^marmot.Account_Summary)(result).label))
+	relays := []cstring{TEST_RELAY}
+	client, account := test_client_reopen(t, dir, relays)
+	if client == nil {return}
 	defer delete(account)
-	restore_test_identity_free(result)
-	marmot.client_shutdown(client)
-	marmot.client_free(client)
-	client = nil
-	if !open(t, root, relays, &options, deployment, &client) {return}
 	defer marmot.client_free(client)
 	created: ^marmot.Group_Creation_Result
 	account_c := strings.clone_to_cstring(account, context.temp_allocator)
-	status = marmot.create_group(client, account_c, "Busy group", nil, 0, "", &created)
+	status := marmot.create_group(client, account_c, "Busy group", nil, 0, "", &created)
 	if !testing.expect(t, status == .OK, marmot.last_error()) {return}
 	group := strings.clone(string(created.group_id_hex))
 	defer delete(group)
@@ -265,56 +227,13 @@ notify_mark_dedupes :: proc(t: ^testing.T) {
 when ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android {
 	@(test)
 	notify_test_send :: proc(t: ^testing.T) {
-		if !test_isolated("notify_test_send") {return}
-		dir, err := os.make_directory_temp("", "wn-notify-test", context.temp_allocator)
-		if !testing.expect_value(t, err, nil) {return}
-		defer os.remove_all(dir)
-
-		bin := fmt.tprintf("%s/bin", dir)
-		log_path := fmt.tprintf("%s/notify.log", dir)
-		if !testing.expect_value(t, os.make_directory(bin), nil) {return}
-
-		mode := os.Permissions{.Read_User, .Write_User, .Execute_User}
-		notify_script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$WN_NOTIFY_LOG\"\nexit \"${WN_NOTIFY_EXIT:-0}\"\n"
-		fail_audio := "#!/bin/sh\necho 'audio unavailable' >&2\nexit 1\n"
-		noisy_sh := "#!/bin/sh\necho 'shell stderr' >&2\nexec /bin/sh \"$@\"\n"
-		if !testing.expect_value(
-			   t,
-			   os.write_entire_file(
-				   fmt.tprintf("%s/notify-send", bin),
-				   transmute([]u8)notify_script,
-				   mode,
-			   ),
-			   nil,
-		   ) ||
-		   !testing.expect_value(
-				   t,
-				   os.write_entire_file(
-					   fmt.tprintf("%s/paplay", bin),
-					   transmute([]u8)fail_audio,
-					   mode,
-				   ),
-				   nil,
-			   ) ||
-		   !testing.expect_value(
-				   t,
-				   os.write_entire_file(
-					   fmt.tprintf("%s/canberra-gtk-play", bin),
-					   transmute([]u8)fail_audio,
-					   mode,
-				   ),
-				   nil,
-			   ) {
-			return
-		}
-
-		old_path := os.get_env("PATH", context.temp_allocator)
-		os.set_env("PATH", fmt.tprintf("%s:%s", bin, old_path))
-		os.set_env("WN_NOTIFY_LOG", log_path)
+		if !test_isolated() {return}
+		// Never contact the user's desktop in this isolated worker test.
+		old := os.get_env("DBUS_SESSION_BUS_ADDRESS", context.temp_allocator)
+		os.set_env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/dev/null")
 		defer {
-			if old_path == "" {os.unset_env("PATH")} else {os.set_env("PATH", old_path)}
-			os.unset_env("WN_NOTIFY_LOG")
-			os.unset_env("WN_NOTIFY_EXIT")
+			if old !=
+			   "" {os.set_env("DBUS_SESSION_BUS_ADDRESS", old)} else {os.unset_env("DBUS_SESSION_BUS_ADDRESS")}
 		}
 
 		track: mem.Tracking_Allocator
@@ -327,40 +246,11 @@ when ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android {
 			prefs = {notify_desktop = true, notify_sound = true, notify_preview = true},
 		}
 
-		// Exercise spawn_cmd under a tracking allocator, both when a compound
-		// background command fails and when sh itself writes to stderr.
-		testing.expect(t, do_notify(&ui, "Alice", "Hello"))
-		if !testing.expect_value(
-			t,
-			os.write_entire_file(fmt.tprintf("%s/sh", bin), transmute([]u8)noisy_sh, mode),
-			nil,
-		) {
-			return
-		}
 		testing.expect(t, do_notify(&ui, "Alice", "Hello"))
 
 		notify_test_start(&ui)
 		testing.expect(t, notify_test_pending)
 		testing.expect(t, !notify_test_enabled(&ui))
-		for _ in 0 ..< 500 {
-			notify_test_tick(&ui)
-			if !notify_test_pending {break}
-			time.sleep(2 * time.Millisecond)
-		}
-		testing.expect(t, !notify_test_pending)
-		testing.expect_value(t, notify_test_result, Notify_Test_Result.Accepted)
-		logged, read_err := os.read_entire_file(log_path, context.temp_allocator)
-		testing.expect_value(t, read_err, nil)
-		testing.expect(
-			t,
-			strings.contains(
-				string(logged),
-				"Test notification\nThis is what a message alert looks like.\n",
-			),
-		)
-
-		os.set_env("WN_NOTIFY_EXIT", "1")
-		notify_test_start(&ui)
 		for _ in 0 ..< 500 {
 			notify_test_tick(&ui)
 			if !notify_test_pending {break}

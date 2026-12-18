@@ -110,7 +110,7 @@ prepare_odin() {
     *) ln -s "$entry" "$root/vendor/$name" ;;
     esac
   done
-  for name in image image_write image_resize truetype rect_pack vorbis sprintf; do
+  for name in image image_write image_resize2 truetype rect_pack vorbis sprintf; do
     ln -s "$OUT/stb/stb_$name.a" "$root/vendor/stb/lib/stb_$name.a"
   done
   ln -s "$OUT/cgltf.a" "$root/vendor/cgltf/lib/cgltf.a"
@@ -142,8 +142,7 @@ build_native() {
   "$AR" rcs "$OUT/cgltf.a" "$OUT/cgltf.o"
   env -u WN_METRICS_WRITE_TOKEN -u WN_AUDIT_WRITE_TOKEN bash "$HERE/scripts/observability.sh"
   odin_object app app "${app_flags[@]}"
-  "$TOOLS/llvm-objcopy" --redefine-sym main=wn_odin_main "$OUT/app.o" "$OUT/android-app.o"
-  "$CC" "${CFLAGS[@]}" -shared "$OUT/android-app.o" "$HERE/packaging/android/native/main.c" \
+  "$CC" "${CFLAGS[@]}" -shared "$OUT/app.o" "$HERE/packaging/android/native/main.c" \
     "$OUT/libwnws.a" "$OUT/libwnipc.a" "$OUT/libwndecoder.a" "$OUT/libwntimestamp.a" \
     "$OUT/stb/stb.a" "$OUT/libmarmot_c.a" \
     "${LDFLAGS[@]}" -Wl,--exclude-libs=libmarmot_c.a -Wl,--no-undefined \
@@ -190,7 +189,6 @@ package_apk() {
   for name in image font archive fbx mesh nes pdf math; do
     cp "$OUT/wn-$name" "$apk/lib/$ABI/libwn-$name.so"
   done
-  cp "$PREFIX/bin/curl" "$apk/lib/$ABI/libwn-curl.so"
   for library in "$apk/lib/$ABI/"*.so; do
     # Android extracts only lib*.so entries; keep every DT_NEEDED name in sync.
     name="${library##*/}"

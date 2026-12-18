@@ -150,8 +150,6 @@ static unsigned char *gif_still(const unsigned char *input, uint32_t size, int *
         }
     }
     STBI_FREE(gif.out);
-    STBI_FREE(gif.history);
-    STBI_FREE(gif.background);
     return still;
 }
 

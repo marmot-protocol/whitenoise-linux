@@ -57,7 +57,6 @@ The downloaded model includes its MIT license.
 
 ```sh
 SDL_VIDEODRIVER=dummy just test
-SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=tts_layout
+SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:tts_layout
 ```
-
 </details>

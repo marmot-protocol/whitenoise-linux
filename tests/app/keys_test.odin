@@ -13,7 +13,7 @@ import sdl "vendor:sdl3"
 
 @(test)
 keys_package_layout :: proc(t: ^testing.T) {
-	if !test_isolated("keys_package_layout") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	sync.lock(&test_home_lock)
 	defer sync.unlock(&test_home_lock)

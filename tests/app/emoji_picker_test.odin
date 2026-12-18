@@ -11,7 +11,7 @@ import rl "sdlrl"
 
 @(test)
 emoji_fallback_after_layout :: proc(t: ^testing.T) {
-	if !test_isolated("emoji_fallback_after_layout") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(320, 120, "Emoji fallback")
 	defer rl.CloseWindow()
@@ -59,7 +59,7 @@ emoji_fallback_after_layout :: proc(t: ^testing.T) {
 
 @(test)
 emoji_picker_scroll :: proc(t: ^testing.T) {
-	if !test_isolated("emoji_picker_scroll") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(900, 760, "Emoji picker")
 	defer rl.CloseWindow()

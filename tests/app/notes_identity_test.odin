@@ -48,7 +48,7 @@ notes_test_apply :: proc(
 
 @(test)
 notes_converges_on_arrival_and_preserves_draft :: proc(t: ^testing.T) {
-	if !test_isolated("notes_converges_on_arrival_and_preserves_draft") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	defer profile_session_clear()
 	ui := Ui_State {
@@ -152,7 +152,7 @@ notes_converges_on_arrival_and_preserves_draft :: proc(t: ^testing.T) {
 
 @(test)
 notes_open_adopts_existing_native_groups :: proc(t: ^testing.T) {
-	if !test_isolated("notes_open_adopts_existing_native_groups") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	dir, err := os.make_directory_temp("", "wn-notes-*", context.temp_allocator)
 	if !testing.expect_value(t, err, nil) {return}
@@ -161,28 +161,12 @@ notes_open_adopts_existing_native_groups :: proc(t: ^testing.T) {
 	data_home = dir
 	defer {vault_lock(); data_home = previous_home}
 	if !testing.expect_value(t, vault_create("disposable-test-password"), Vault_Err.None) {return}
-	deployment: ^marmot.Deployment
-	if !testing.expect_value(t, restore_test_deployment(&deployment), marmot.Status.OK) {return}
-	defer marmot.deployment_free(deployment)
-	client: ^marmot.Client
-	relays := []cstring{"wss://127.0.0.1:9"}
-	store := vault_secret_store()
-	options := marmot.Client_Options {
-		store        = &store,
-		relay_policy = .ALLOW_LOOPBACK,
-	}
-	status := marmot.client_new_with_configuration(
-		strings.clone_to_cstring(dir, context.temp_allocator),
-		raw_data(relays),
-		1,
-		&options,
-		deployment,
-		&client,
-	)
-	if !testing.expect(t, status == .OK, marmot.last_error()) {return}
+	relays := []cstring{TEST_RELAY}
+	client := test_client_open(t, dir, relays)
+	if client == nil {return}
 	defer marmot.client_free(client)
 	identity: rawptr
-	status = restore_test_identity(client, raw_data(relays), 1, nil, 0, nil, 0, &identity)
+	status := restore_test_identity(client, raw_data(relays), 1, nil, 0, nil, 0, &identity)
 	if !testing.expect(t, status == .OK, marmot.last_error()) {return}
 	defer restore_test_identity_free(identity)
 	account := (^marmot.Account_Summary)(identity).label

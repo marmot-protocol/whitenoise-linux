@@ -1299,7 +1299,7 @@ TakeScreenshot :: proc(path: cstring) {
 		return
 	}
 	defer sdl.DestroySurface(rgba)
-	stbi.write_png(path, rgba.w, rgba.h, 4, rgba.pixels, rgba.pitch)
+	stbi.write_png(path, rgba.w, rgba.h, 4, rgba.pixels, c.ptrdiff_t(rgba.pitch))
 	fmt.eprintfln("sdlrl: screenshot saved to %s", path)
 }
 

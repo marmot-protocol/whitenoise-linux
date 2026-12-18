@@ -40,7 +40,7 @@ url_host_parse :: proc(t: ^testing.T) {
 
 @(test)
 link_address_scroll :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "link_address_scroll" {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1024, 700, "Link address")
 	defer rl.CloseWindow()

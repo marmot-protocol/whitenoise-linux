@@ -31,24 +31,6 @@ stage_clean() {
   done <"$listing"
   rm -f "$listing"
 }
-find_curl() {
-  local listing path
-  listing="$(mktemp)"
-  if ! find "$PREFIX" \( -name .git -o -name .hg -o -name .svn -o -name .env -o -name '*.env' \) -prune -o \
-    -type f -name "curl$EXE" -print0 >"$listing"; then
-    rm -f "$listing"
-    return 1
-  fi
-  while IFS= read -r -d '' path; do
-    if package_allowed "$path"; then
-      printf '%s\n' "$path"
-      rm -f "$listing"
-      return 0
-    fi
-  done <"$listing"
-  rm -f "$listing"
-  return 1
-}
 copy_resources() {
   if ! package_allowed "$1"; then
     echo 'Excluded package resource directory' >&2
@@ -138,7 +120,7 @@ if [ "$SYSTEM" != darwin ]; then
     INPUTS+=("$OUT/$helper$EXE")
   done
   if [ "$SYSTEM" = linux ]; then
-    INPUTS+=("$OUT/wn-webview" "$OUT/wn-location" "$OUT/wn-ocarina" "$PREFIX/bin/curl")
+    INPUTS+=("$OUT/wn-location" "$OUT/wn-ocarina")
   fi
   for input in "${INPUTS[@]}"; do
     if ! package_allowed "$input"; then
@@ -159,13 +141,10 @@ if [ "$PACKAGE_CACHE" = true ]; then
   if [ "$SYSTEM" = linux ]; then
     ROOTS+=("$SYSROOT/lib")
     INPUTS+=("$(command -v readelf)" "$(command -v patchelf)" "$(command -v glib-compile-schemas)")
-    for dir in webkit2gtk-4.1 gstreamer-1.0 gio; do
-      if [ -d "$PREFIX/lib/$TRIPLE/$dir" ]; then INPUTS+=("$PREFIX/lib/$TRIPLE/$dir"); fi
-    done
-    for dir in glib-2.0 gstreamer-1.0 mime fontconfig fonts; do
+    if [ -d "$PREFIX/lib/$TRIPLE/gio" ]; then INPUTS+=("$PREFIX/lib/$TRIPLE/gio"); fi
+    for dir in glib-2.0 mime fontconfig fonts; do
       if [ -d "$PREFIX/share/$dir" ]; then INPUTS+=("$PREFIX/share/$dir"); fi
     done
-    if [ -d "$PREFIX/libexec" ]; then INPUTS+=("$PREFIX/libexec"); fi
     INPUT_LIST="$(mktemp)"
     if ! find -L "$SYSROOT/usr/share/doc" -maxdepth 2 \
       \( -name .git -o -name .hg -o -name .svn -o -name .env -o -name '*.env' \) -prune -o \
@@ -186,9 +165,6 @@ if [ "$PACKAGE_CACHE" = true ]; then
     for license in "$PREFIX/share/"*/copyright; do
       if package_allowed "$license"; then INPUTS+=("$license"); fi
     done
-    CURL="$(find_curl)"
-    test -n "$CURL"
-    INPUTS+=("$CURL")
   fi
   for root in "${ROOTS[@]}"; do
     test -d "$root"
@@ -261,20 +237,15 @@ FONTCONFIG
   cp "$CA_BUNDLE" "$RES/cacert.pem"
 
   if [ "$SYSTEM" = linux ]; then
-    cp "$OUT/wn-webview" "$OUT/wn-location" "$OUT/wn-ocarina" "$PREFIX/bin/curl" "$HELPERS/"
-    # WebKit and GStreamer load these subprocesses/plugins dynamically: ELF
-    # DT_NEEDED alone cannot discover them. Include their data as well.
+    cp "$OUT/wn-location" "$OUT/wn-ocarina" "$HELPERS/"
     mkdir -p "$STAGE/usr/lib" "$STAGE/usr/share"
-    for dir in webkit2gtk-4.1 gstreamer-1.0 gio; do
-      if [ -d "$PREFIX/lib/$TRIPLE/$dir" ]; then
-        copy_resources "$PREFIX/lib/$TRIPLE/$dir" "$STAGE/usr/lib/$dir"
-      fi
-    done
-    for dir in glib-2.0 gstreamer-1.0 mime fontconfig fonts; do
+    if [ -d "$PREFIX/lib/$TRIPLE/gio" ]; then
+      copy_resources "$PREFIX/lib/$TRIPLE/gio" "$STAGE/usr/lib/gio"
+    fi
+    for dir in glib-2.0 mime fontconfig fonts; do
       if [ -d "$PREFIX/share/$dir" ]; then copy_resources "$PREFIX/share/$dir" "$STAGE/usr/share/$dir"; fi
     done
     glib-compile-schemas "$STAGE/usr/share/glib-2.0/schemas"
-    if [ -d "$PREFIX/libexec" ]; then copy_resources "$PREFIX/libexec" "$STAGE/usr/libexec"; fi
     # License texts only; the rest of usr/share/doc is changelogs and manuals.
     while IFS= read -r -d '' copyright; do
       if ! package_allowed "$copyright"; then continue; fi
@@ -292,18 +263,11 @@ export LD_LIBRARY_PATH="$root/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export XDG_DATA_DIRS="$root/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 export GSETTINGS_SCHEMA_DIR="$root/usr/share/glib-2.0/schemas"
 export GIO_MODULE_DIR="$root/usr/lib/gio/modules"
-export GST_PLUGIN_SYSTEM_PATH_1_0="$root/usr/lib/gstreamer-1.0"
-export WEBKIT_EXEC_PATH="$root/usr/lib/webkit2gtk-4.1"
-export WEBKIT_INJECTED_BUNDLE_PATH="$root/usr/lib/webkit2gtk-4.1/injected-bundle"
 export SSL_CERT_FILE="$root/usr/share/whitenoise-linux/cacert.pem"
-export CURL_CA_BUNDLE="$SSL_CERT_FILE"
 exec "$root/usr/bin/whitenoise" "$@"
 LAUNCH
     chmod +x "$STAGE/whitenoise"
   else
-    CURL="$(find_curl)"
-    test -n "$CURL"
-    cp "$CURL" "$BIN/"
     for license in "$PREFIX/share/"*/copyright; do
       if ! package_allowed "$license"; then continue; fi
       cp "$license" "$RES/licenses/$(basename "$(dirname "$license")").txt"
