@@ -16,6 +16,7 @@ package main
 import "core:math"
 import "core:strings"
 
+import "motion"
 import "nendo"
 import rl "sdlrl"
 
@@ -56,8 +57,8 @@ anim_key :: proc(id: u32, slot: u32) -> u32 {
 // forward rather than teleporting.
 anim_tick :: proc(dt: f32) {
 	anim_dt = clamp(dt, 0.001, 0.05)
-	anim_step_default = 1 - math.exp(-ANIM_RATE * anim_dt)
-	anim_step_hover = 1 - math.exp(-HOVER_RATE * anim_dt)
+	anim_step_default = anim_drain(ANIM_RATE)
+	anim_step_hover = anim_drain(HOVER_RATE)
 	anim_frame += 1
 	anim_moving = 0
 
@@ -95,7 +96,7 @@ anim_to :: proc(key: u32, target: f32, rate: f32 = ANIM_RATE) -> f32 {
 		entry.v = target
 		entry.vel = 0
 	}
-	entry.v += (target - entry.v) * (1 - math.exp(-rate * anim_dt))
+	entry.v += (target - entry.v) * anim_drain(rate)
 	if abs(target - entry.v) < ANIM_EPS {
 		entry.v = target
 		entry.vel = 0
@@ -138,8 +139,7 @@ anim_pop :: proc(key: u32, target: f32, stiff: f32 = 260, damp: f32 = 18) -> f32
 		entry.v = target
 		entry.vel = 0
 	}
-	entry.vel += (stiff * (target - entry.v) - damp * entry.vel) * anim_dt
-	entry.v += entry.vel * anim_dt
+	entry.v, entry.vel = motion.pop(entry.v, entry.vel, target, stiff, damp, anim_dt)
 	if abs(target - entry.v) < ANIM_EPS && abs(entry.vel) < ANIM_EPS {
 		entry.v = target
 		entry.vel = 0
@@ -167,7 +167,10 @@ anim_color :: proc(key: u32, target: nendo.Color, rate: f32 = ANIM_RATE) -> nend
 	goal := [4]f32{target.r, target.g, target.b, target.a}
 	entry, seen := &anim_cols[key]
 	if !seen {
-		anim_cols[key] = Anim_Color{v = goal, frame = anim_frame}
+		anim_cols[key] = Anim_Color {
+			v     = goal,
+			frame = anim_frame,
+		}
 		return target
 	}
 	entry.frame = anim_frame
@@ -180,10 +183,10 @@ anim_color :: proc(key: u32, target: nendo.Color, rate: f32 = ANIM_RATE) -> nend
 	} else if rate == ANIM_RATE {
 		step = anim_step_default
 	} else {
-		step = 1 - math.exp(-rate * anim_dt)
+		step = anim_drain(rate)
 	}
 	if step == 0 {
-		step = 1 - math.exp(-rate * anim_dt)
+		step = anim_drain(rate)
 	}
 	settled := true
 	for i in 0 ..< 4 {
@@ -202,7 +205,7 @@ anim_color :: proc(key: u32, target: nendo.Color, rate: f32 = ANIM_RATE) -> nend
 
 // Fraction of a residual to spend this frame for a per-second rate.
 anim_drain :: proc(rate: f32) -> f32 {
-	return 1 - math.exp(-rate * anim_dt)
+	return motion.step(rate, anim_dt)
 }
 
 mix_color :: proc(a, b: nendo.Color, t: f32) -> nendo.Color {
@@ -219,29 +222,14 @@ fade :: proc(color: nendo.Color, alpha: f32) -> nendo.Color {
 	return {color.r, color.g, color.b, color.a * clamp(alpha, 0, 1)}
 }
 
-// 0 at t=0, 1 at t=1, flat at both ends.
-ease_out :: proc(t: f32) -> f32 {
-	k := 1 - clamp(t, 0, 1)
-	return 1 - k * k * k
-}
+ease_out :: motion.ease_out
+ease_in_out :: motion.ease_in_out
+ease_back :: motion.ease_back
 
 // Whether motion is allowed at all. With the Appearance toggle off,
 // curves snap to their targets and one-shot effects stay static or are omitted.
 motion_on :: proc() -> bool {
 	return !reduce_motion_enabled(g_prefs)
-}
-
-// Slow at both ends: the curve for something crossing the screen.
-ease_in_out :: proc(t: f32) -> f32 {
-	k := clamp(t, 0, 1)
-	return k < 0.5 ? 4 * k * k * k : 1 - 4 * (1 - k) * (1 - k) * (1 - k)
-}
-
-// Overshoots past 1 and comes back: a landing, not an arrival.
-ease_back :: proc(t: f32) -> f32 {
-	OVERSHOOT :: f32(1.7)
-	k := clamp(t, 0, 1) - 1
-	return k * k * ((OVERSHOOT + 1) * k + OVERSHOOT) + 1
 }
 
 // The box nendo gave an element last frame, if it was laid out at all.

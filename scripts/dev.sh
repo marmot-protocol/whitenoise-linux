@@ -4,7 +4,7 @@
 # Unlock once per just dev session. The key stays in an anonymous memory file.
 #
 # Usage: just dev [data-dir]
-# Env: WN_DEV_OPT (default -o:minimal), WN_DEV_CMD (default build/dev-cmd).
+# Env: WN_DEV_OPT (Odin flags), WN_DEV_CMD (default build/dev-cmd).
 # Append commands such as 'state', 'select New group', or 'send hello'
 # to WN_DEV_CMD to drive the running app. Needs inotify-tools.
 set -uo pipefail
@@ -12,19 +12,19 @@ set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 if [ "${1:-}" != --dev-session ]; then
 	mkdir -p "$HERE/build"
-	cc -Wall -Wextra -Werror "$HERE/scripts/dev-session.c" -o "$HERE/build/dev-session.next" || exit $?
-	mv "$HERE/build/dev-session.next" "$HERE/build/dev-session"
+	cc -Wall -Wextra -Werror "$HERE/scripts/dev-session.c" -o "$HERE/build/dev-session.$$.next" || exit $?
+	mv "$HERE/build/dev-session.$$.next" "$HERE/build/dev-session" || exit $?
 	exec "$HERE/build/dev-session" bash "$HERE/scripts/dev.sh" --dev-session "$@"
 fi
 shift
-OPT="${WN_DEV_OPT:--o:minimal}"
+OPT="${WN_DEV_OPT:--o:none -thread-count:6}"
 if [[ $OSTYPE == linux* && ! $OPT =~ (^|[[:space:]])--?linker[:=] && $OPT != *-fuse-ld=* ]] &&
 	"${ODIN_CLANG_PATH:-clang}" -fuse-ld=lld -Wl,--version -o /dev/null {WN_DEV_VAULT_FD}>&- >/dev/null 2>&1; then
 	OPT+=" -linker:lld"
 fi
 export WN_DEV_CMD="${WN_DEV_CMD:-$HERE/build/dev-cmd}"
 command -v inotifywait >/dev/null || { echo "just dev needs inotify-tools"; exit 1; }
-"$HERE/scripts/build.sh" stage {WN_DEV_VAULT_FD}>&- || exit $?
+"$HERE/scripts/build.sh" dev-stage {WN_DEV_VAULT_FD}>&- || exit $?
 ODIN_ROOT_ARG=()
 [ -d "$HERE/build/odin-root" ] && ODIN_ROOT_ARG=(ODIN_ROOT="$HERE/build/odin-root")
 DEV_DIR=$(mktemp -d "$HERE/build/dev.XXXXXX")
@@ -32,6 +32,10 @@ MARMOT="$HERE/vendor/mdk/crates/marmot-c/output/lib/libmarmot_c.a"
 pid=""
 host_fd=""
 last_source=""
+last_layout=""
+last_motion=""
+layout_module=""
+motion_module=""
 last_host=""
 last_native=""
 generation=0
@@ -53,7 +57,7 @@ cleanup() {
 	stop
 	kill "$watch_pid" 2>/dev/null || true
 	wait "$watch_pid" 2>/dev/null || true
-	rm -f "$DEV_DIR"/app-*.so "$DEV_DIR"/module*
+	rm -f "$DEV_DIR"/*.so "$DEV_DIR"/module* "$DEV_DIR"/*.next
 	rmdir "$DEV_DIR"
 }
 trap cleanup EXIT
@@ -66,18 +70,68 @@ build_module() {
 	fi
 	last_native="$native_hash"
 	if [ ! -f "$HERE/build/libmarmot-dev.so" ] || [ "$MARMOT" -nt "$HERE/build/libmarmot-dev.so" ]; then
-		cc -shared -Wl,-soname,libmarmot-dev.so -o "$HERE/build/libmarmot-dev.so.next" \
+		cc -shared -Wl,-soname,libmarmot-dev.so -o "$DEV_DIR/libmarmot-dev.so.next" \
 			-Wl,--whole-archive "$MARMOT" -Wl,--no-whole-archive -lm -lpthread -ldl {WN_DEV_VAULT_FD}>&- || return $?
-		mv "$HERE/build/libmarmot-dev.so.next" "$HERE/build/libmarmot-dev.so" || return $?
+		mv "$DEV_DIR/libmarmot-dev.so.next" "$HERE/build/libmarmot-dev.so" || return $?
 		last_host="" # A changed stable runtime needs a new host process.
 	fi
 	if [ "$host_hash" != "$last_host" ]; then
-		cc -Wall -Wextra -Werror -rdynamic "$HERE/scripts/dev-host.c" -o "$HERE/build/dev-host.next" \
+		cc -Wall -Wextra -Werror -rdynamic "$HERE/scripts/dev-host.c" -o "$DEV_DIR/dev-host.next" \
 			$(pkg-config --cflags --libs sdl3) -ldl {WN_DEV_VAULT_FD}>&- || return $?
 	fi
 	env "${ODIN_ROOT_ARG[@]}" odin build "$HERE/app" $OPT -build-mode:dynamic \
-		-define:WN_DEV=true -define:WN_RELOAD=true -out:"$module" \
+		-define:WN_DEV=true -define:WN_RELOAD=true -out:"$1" \
 		"-extra-linker-flags:-Wl,-rpath,$HERE/build -Wl,--version-script=$HERE/scripts/dev-exports.map" {WN_DEV_VAULT_FD}>&-
+}
+
+# Catch edits reverted during a build, including files added and removed again.
+abi_revision() {
+	find -L "$HERE/app/nendo" "$HERE/app/motion" -printf '%p %i %C@\0' | sort -z | sha256sum
+}
+
+shared_sources() {
+	{
+		find "$HERE/app" "$HERE/marmot" "$HERE/themes" "$HERE/lang" -type f \
+			! -path "$HERE/app/nendo/layout.odin" ! -path "$HERE/app/motion/curves.odin" -print0 |
+			sort -z | xargs -0 sha256sum
+		sha256sum "$HERE/scripts/dev-host.c" "$HERE/scripts/dev-exports.map"
+		printf '%s\n' "$native_hash"
+	} | sha256sum
+}
+
+build_change() {
+	local output package=""
+	if [[ -n ${HOST_PID:-} && $source_hash == "$last_source" && -n $layout_hash && -n $motion_hash ]]; then
+		if [[ $layout_hash == "$last_layout" ]]; then
+			package=motion
+		elif [[ $motion_hash == "$last_motion" ]]; then
+			package=nendo
+		fi
+	fi
+	if [[ -n ${package:-} ]]; then
+		output="$DEV_DIR/$package-$generation.so"
+		# These two packages link only libc and libm, not the app's SDK libraries.
+		env -u NIX_LDFLAGS -u NIX_CFLAGS_COMPILE "${ODIN_ROOT_ARG[@]}" odin build "$HERE/app/$package" \
+			$OPT -build-mode:dynamic -no-entry-point -define:WN_PART=true -out:"$output" \
+			{WN_DEV_VAULT_FD}>&- || return $?
+	else
+		output="$DEV_DIR/app-$generation.so"
+		build_module "$output" || return $?
+	fi
+	if [[ $(shared_sources) != "$source_hash" || $(abi_revision) != "$revision" ]]; then
+		rm -f "$output"
+		retry_build=1
+		return 1
+	fi
+	if [[ $package == nendo ]]; then
+		layout_module=$output
+	elif [[ $package == motion ]]; then
+		motion_module=$output
+	else
+		module=$output
+		layout_module=""
+		motion_module=""
+	fi
 }
 
 launch() {
@@ -106,27 +160,38 @@ launch() {
 while :; do
 	host_hash=$(sha256sum "$HERE/scripts/dev-host.c")
 	native_hash=$({ find "$HERE/app" -maxdepth 1 -type f \( -name '*.c' -o -name '*.cpp' -o -name '*.h' \) -print0 | sort -z | xargs -0 sha256sum; sha256sum "$HERE/DEPS_PIN" "$HERE/patches/"*.patch "$HERE/scripts/build.sh" "$HERE/scripts/apply-mdk-patches.sh"; } | sha256sum)
-	source_hash=$({ find "$HERE/app" "$HERE/marmot" "$HERE/themes" "$HERE/lang" -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum "$HERE/scripts/dev-host.c" "$HERE/scripts/dev-exports.map"; printf '%s\n' "$native_hash"; } | sha256sum)
-	if [ "$source_hash" = "$last_source" ] && [ -n "${HOST_PID:-}" ]; then
+	revision=$(abi_revision) || continue
+	source_hash=$(shared_sources) || continue
+	layout_hash=$(sha256sum "$HERE/app/nendo/layout.odin" 2>/dev/null)
+	motion_hash=$(sha256sum "$HERE/app/motion/curves.odin" 2>/dev/null)
+	if [[ $source_hash == "$last_source" && $layout_hash == "$last_layout" && $motion_hash == "$last_motion" && -n ${HOST_PID:-} ]]; then
 		echo "==> unchanged source, keeping the running app"
 	else
 		generation=$((generation + 1))
-		module="$DEV_DIR/app-$generation.so"
-		if build_module; then
+		retry_build=0
+		if build_change; then
 			if [ "$host_hash" != "$last_host" ]; then
 				stop
-				mv "$HERE/build/dev-host.next" "$HERE/build/dev-host" || exit $?
+				mv "$DEV_DIR/dev-host.next" "$HERE/build/dev-host" || exit $?
 				last_host="$host_hash"
 			fi
-			printf '%s\n' "$module" > "$DEV_DIR/module.next"
+			printf '%s\n' "$module" "$layout_module" "$motion_module" > "$DEV_DIR/module.next" || exit $?
 			mv "$DEV_DIR/module.next" "$DEV_DIR/module" || exit $?
 			last_source="$source_hash"
+			last_layout="$layout_hash"
+			last_motion="$motion_hash"
 			if [ -z "${HOST_PID:-}" ]; then
 				launch "$@"
+			else
+				# The host can exit between publication and the wakeup.
+				{ (printf r); } >&"$host_fd" || true
 			fi
-			env "${ODIN_ROOT_ARG[@]}" "$HERE/scripts/vet-imports.sh" {WN_DEV_VAULT_FD}>&- || true
+			if [[ -z $layout_module && -z $motion_module ]]; then
+				env "${ODIN_ROOT_ARG[@]}" "$HERE/scripts/vet-imports.sh" {WN_DEV_VAULT_FD}>&- || true
+			fi
 		else
 			status=$?
+			if ((retry_build)); then continue; fi
 			if [ -z "$last_source" ]; then exit "$status"; fi
 			echo "==> build failed, waiting for source changes"
 		fi
@@ -151,5 +216,5 @@ while :; do
 			fi
 		fi
 	done
-	while read -r -t 0.1 -u "$watch_fd" changed; do :; done
+	while read -r -t 0.015 -u "$watch_fd" changed; do :; done
 done

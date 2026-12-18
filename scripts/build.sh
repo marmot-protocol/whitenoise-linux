@@ -34,6 +34,7 @@ native_odin_build() {
   local -a options=() args=() libraries=()
   case "$mode" in
   speed) options=(-o:speed) ;;
+  local) options=(-o:none -thread-count:6) ;;
   default) ;;
   *)
     echo "Unknown Odin optimization mode: $mode" >&2
@@ -177,6 +178,13 @@ native_env() {
   NATIVE_COMPILE_ENV="$(build_cache_key "$(uname -sm); $(cc --version); $(c++ --version); $(odin version); ${flags[*]}; ${link_inputs[*]}; ${CC:-}; ${CXX:-}; ${AR:-}; ${CFLAGS:-}; ${CXXFLAGS:-}; ${CPPFLAGS:-}; ${LDFLAGS:-}; ${LIBRARY_PATH:-}; ${CPATH:-}; ${C_INCLUDE_PATH:-}; ${CPLUS_INCLUDE_PATH:-}; ${SDKROOT:-}; ${MACOSX_DEPLOYMENT_TARGET:-}" "${inputs[@]}")"
   NATIVE_ENV="$(build_cache_key "$NATIVE_COMPILE_ENV" "${link_inputs[@]}")"
 }
+# A watcher and a local build share the same helper and stamp paths.
+# Fetch and cross builds call this script again with "sources".
+if [[ $OSTYPE == linux* && ${1:-} != fetch && ( -z ${WN_TARGET:-} || ${1:-} == sources ) ]] && command -v flock >/dev/null; then
+  mkdir -p "$HERE/build"
+  exec {stage_fd}>"$HERE/build/native.lock"
+  flock "$stage_fd"
+fi
 # Regenerate before cross dispatch and sources/stage exits as well.
 bash "$HERE/scripts/observability.sh"
 # OpenBSD's coreutils package installs GNU sha256sum as gsha256sum; its own
@@ -220,6 +228,20 @@ if [ -n "${WN_TARGET:-}" ] && [ "${1:-}" != sources ]; then
   exec bash "$HERE/scripts/cross-build.sh" "$WN_TARGET"
 fi
 bash "$HERE/scripts/version.sh" >/dev/null
+CROP="$HERE/vendor/crop-circles"
+LOCAL_STAMP="$HERE/build/local-stage.stamp"
+LOCAL_INPUTS=""
+if [[ ( ${1:-} == local || ${1:-} == dev-stage || ${1:-} == stage ) && -z ${CI:-} && $OSTYPE == linux* ]]; then
+  source "$HERE/scripts/local-stage.sh"
+  LOCAL_INPUTS="$(local_stage_inputs)"
+  if [[ $1 != stage ]] && local_stage_fresh "$1"; then
+    if [[ $1 == dev-stage ]]; then exit 0; fi
+    source "$HERE/scripts/build-app.sh"
+    exit 0
+  fi
+fi
+# A failed or partial restage must not leave the shortcut usable.
+rm -f "$LOCAL_STAMP"
 # Runtime sources are ordinary pinned build inputs, not the opt-in model.
 if [ "$(uname -s)" = Linux ]; then
   bash "$HERE/scripts/build-translation.sh" sources
@@ -399,7 +421,6 @@ if [ "$(uname -s)" = OpenBSD ] && [ "${1:-}" != sources ]; then
 fi
 
 # Local LifeHash avatars. The relay's Git server does not support shallow clones.
-CROP="$HERE/vendor/crop-circles"
 CROP_PIN="$(pin crop-circles)"
 if [ ! -d "$CROP" ]; then
   git clone https://relay.cyberguy.fyi/npub1ven4zk8xxw873876gx8y9g9l9fazkye9qnwnglcptgvfwxmygscqsxddfh/crop-circles.git "$CROP"
@@ -810,7 +831,8 @@ NES_ODIN_KEY="$(native_key "nes Odin speed $ODIN_LINK_ENV" "$HERE/nes-decoder" "
 native_odin_build wn-nes "$HERE/nes-decoder" "$ACTIVE_ODIN" speed "$NES_OBJECT_KEY" "$NES_ODIN_KEY"
 
 # The dev host builds a reloadable library after staging these same inputs.
-if [ "${1:-}" = stage ]; then
+if [[ ${1:-} == stage || ${1:-} == dev-stage ]]; then
+  if [[ -n $LOCAL_INPUTS ]]; then local_stage_store stage; fi
   exit 0
 fi
 
@@ -823,47 +845,11 @@ SMOKE_ODIN_KEY="$(build_cache_key "smoke odin $SMOKE_ODIN" "$SMOKE_ODIN/base" "$
 SMOKE_OBJECT_KEY="$(native_compile_key "smoke Odin default $SMOKE_ODIN_KEY" "$HERE/tests/smoke" "$HERE/marmot")"
 SMOKE_KEY="$(native_key "smoke Odin default $ODIN_SYS_KEY $SMOKE_ODIN_KEY $MARMOT_LIB_KEY ${ODIN_ROOT:-}" "$HERE/tests/smoke" "$HERE/marmot")"
 native_odin_build smoke "$HERE/tests/smoke" "$SMOKE_ODIN" default "$SMOKE_OBJECT_KEY" "$SMOKE_KEY"
-# -o:speed: the STL orbit path needs it (200k tris: 20ms/step at
-# -o:minimal vs 3.4ms; 60fps budget is 16.6ms).
-APP_LIBS=("$HERE/build/libwnipc.a" "$HERE/build/libwndecoder.a" "$HERE/build/libwntimestamp.a" "$HERE/build/libwnws.a")
-case "$(uname -s)" in
-Linux)
-  lld="$(clang -print-prog-name=ld.lld)"
-  if [ ! -x "$lld" ]; then
-    echo 'Install LLD to build the native Linux app.' >&2
-    exit 1
-  fi
-  # Keep Marmot's OpenSSL private. Pin the same LLD executable the cache hashes.
-  link_flags="-Wl,--exclude-libs=libmarmot_c.a --ld-path=\"$lld\""
-  # Put Flatpak's /app/lib SDL ahead of the SDK's older system SDL.
-  IFS=: read -ra lib_dirs <<<"${LIBRARY_PATH:-}"
-  for dir in "${lib_dirs[@]}"; do
-    if [ -n "$dir" ]; then
-      link_flags+=" -L\"$dir\""
-    fi
-  done
-  APP_ODIN_ARGS=(-use-separate-modules -linker:lld "-extra-linker-flags:$link_flags")
-  APP_LIBS+=("$HERE/build/libwnappimage.a" "$HERE/build/libwntray.a" "$(command -v clang)" "$lld")
-  ;;
-Darwin) APP_LIBS+=("$HERE/build/libwnsparkle.a") ;;
-OpenBSD) APP_LIBS+=("$HERE/build/libwnsandbox.a" "$HERE/build/sdl/lib/libSDL3.a") ;;
-esac
-if [ "${WN_STAGING:-0}" = 1 ]; then APP_ODIN_ARGS+=(-define:WN_STAGING=true); fi
-APP_INPUTS=("$HERE/app" "$HERE/marmot" "$HERE/lang" "$HERE/themes" "$CROP" "$HERE/vendor/common-passwords.txt" "$HERE/build/observability-tokens.toml")
-APP_OBJECT_KEY="$(native_compile_key "app Odin speed $ODIN_ENV" "${APP_INPUTS[@]}")"
-APP_KEY="$(native_key "app Odin speed $ODIN_LINK_ENV $MARMOT_LIB_KEY ${APP_ODIN_ARGS[*]}" "${APP_INPUTS[@]}" "${APP_LIBS[@]}")"
-native_odin_build app "$HERE/app" "$ACTIVE_ODIN" speed "$APP_OBJECT_KEY" "$APP_KEY" "${APP_ODIN_ARGS[@]}"
-# Unused imports: fatal in CI, a warning locally so a work-in-progress
-# import does not block a build.
-if ! env "${ODIN_ROOT_ARG[@]}" "$HERE/scripts/vet-imports.sh"; then
-  if [ -n "${CI:-}" ]; then
-    echo "==> unused imports in app/. Remove them." >&2
-    exit 1
-  fi
-  echo "==> warning: unused imports in app/ (fatal in CI)." >&2
+if [[ -n $LOCAL_INPUTS ]]; then
+  local_stage_store local
 fi
-
-echo "==> Done: $HERE/build/{smoke,app}"
+source "$HERE/scripts/build-app.sh"
+if [[ -n ${stage_fd:-} ]]; then exec {stage_fd}>&-; fi
 
 # `just test` also runs the app package's test procs, which is what CI
 # does after the build.

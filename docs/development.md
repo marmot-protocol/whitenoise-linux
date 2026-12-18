@@ -69,9 +69,13 @@ Paste the `bunker://` URI from terminal 2 into the app. A bunker's
 
 ## What `just dev` keeps across a reload
 
-`just dev` keeps the SDL window and vault unlock across code reloads. It rebuilds the UI and runtime from saved settings and drafts, so transient dialogs and playback reset.
+`just dev` keeps the SDL window and vault unlock across code reloads. If you edit only `app/nendo/layout.odin` or only `app/motion/curves.odin`, it replaces that module between frames. The running app keeps its UI state and playback. Changes to shared declarations, both modules together, or other app code rebuild the full app library. A full reload restores saved settings and drafts but resets transient dialogs and playback.
 
-On Linux, `just dev` uses LLD when available. Set `WN_DEV_OPT='-o:minimal -linker:default'` to use the system linker instead. The unused-import check reports warnings after the new module is ready to load; it does not hold up the reload.
+`just dev` and local `just build` compile the app with `-o:none -thread-count:6`. To measure runtime performance, run `scripts/build.sh` instead of `just build`. It writes an optimized binary to `build/app`.
+
+On Linux, `just build` and `just dev` reuse dependencies from the last local build. Changes to project dependency inputs or missing helpers trigger staging. After changing the system toolchain, SDK, or files under `vendor/` directly, run `just stage` and restart `just dev`.
+
+On Linux, `just dev` uses LLD when available. Set `WN_DEV_OPT='-o:none -thread-count:6 -linker:default'` to use the system linker instead. The unused-import check reports warnings after the new module is ready to load; it does not hold up the reload.
 
 The watcher skips existing build and vendor trees at startup. If a packaging command creates a new tree such as `.flatpak-builder` during the session, its events are ignored, but it can still consume watches. Restart `just dev` to prune it.
 
@@ -171,7 +175,7 @@ Keep `build/cargo/native` and `build/cross/<target>/cargo` between builds. Cargo
 - **C/C++ helpers and Odin outputs.** Native and cross builds cache these by input contents, compiler, target, and flags. Output manifests detect missing or corrupted files and reject dangling links.
 - **SDK symlinks.** Dangling SDK symlinks contribute their link metadata to input keys; resolving or retargeting them invalidates the cache.
 - **SDK headers.** The build streams header paths through the fingerprint check. It still hashes file contents, so an edit invalidates its key even if the modification time stays the same.
-- **Native Linux app.** Odin compiles separate LLVM modules at `-o:speed` and links them with LLD. The cache stores the executable. A change to the Marmot archive rebuilds the app, even if no Odin source changed.
+- **Native Linux app.** Odin compiles separate LLVM modules and links them with LLD. CI and packaging use `-o:speed`. Switching optimization modes or changing the Marmot archive invalidates the cached executable.
 - **Odin objects.** Native Linux helpers, OpenBSD builds, and cross builds cache Odin objects separately from linking.
 - **Packages.** Linux and Windows package caches cover bundled runtime libraries and archives; release downloads, signing, and update feeds still run when requested.
 

@@ -4,9 +4,9 @@ set positional-arguments
 default:
     @just --list
 
-# Build the app and smoke executable.
+# Build the local app and smoke executable.
 build:
-    @scripts/build.sh
+    @scripts/build.sh local
 
 # Build and run the tests used by CI.
 test:

@@ -1,12 +1,9 @@
 #!/usr/bin/env bash
 # Content keys and output manifests shared by native and cross build stages.
 # GNU coreutils are installed on every build host, including macos-setup.sh.
-# Uses a single-process parallel Python walker/hasher when python3 is present
-# (avoiding per-file Bash read loops and single-threaded sha256 over thousands
-# of SDK headers), falling back to the pure-shell implementation otherwise.
+# Use one Python process per key when available, otherwise GNU coreutils.
 _build_cache_py() {
-  python3 - "$@" <<'PY'
-import concurrent.futures
+  python3 -S - "$@" <<'PY'
 import hashlib
 import os
 import stat as stmod
@@ -25,13 +22,10 @@ identity = sys.argv[2]
 inputs = sys.argv[3:]
 strict = mode == "manifest"
 
-def walk_deref(root, seen_paths, ancestors):
+def walk_deref(root, seen_paths, ancestors, parent=None):
     # Follow symlinks like `find -L`, detecting directory cycles and excluding
     # .git/.hg/.svn/.env/*.env without ever opening excluded files.
-    if is_excluded_path(root):
-        if strict:
-            sys.stderr.write(f"Excluded node in cache outputs: {root}\n")
-            sys.exit(1)
+    if root in seen_paths:
         return
     try:
         lst = os.lstat(root)
@@ -43,26 +37,28 @@ def walk_deref(root, seen_paths, ancestors):
         sys.exit(1)
 
     try:
-        st = os.stat(root)
-        exists = True
+        link = stmod.S_ISLNK(lst.st_mode)
+        st = os.stat(root) if link else lst
     except FileNotFoundError:
         if strict:
             sys.stderr.write(f"Missing cache output: {root}\n")
             sys.exit(1)
         st = None
-        exists = False
     except OSError as e:
         sys.stderr.write(f"Cannot inspect cache input {root}: {e}\n")
         sys.exit(1)
 
-    real = os.path.realpath(root)
-    if is_excluded_path(real):
-        if strict:
-            sys.stderr.write(f"Excluded node in cache outputs: {root}\n")
-            sys.exit(1)
-        return
+    if parent is None or link:
+        real = os.path.realpath(root)
+        if is_excluded_path(real):
+            if strict:
+                sys.stderr.write(f"Excluded node in cache outputs: {root}\n")
+                sys.exit(1)
+            return
+    else:
+        real = os.path.join(parent, os.path.basename(root))
 
-    if exists and stmod.S_ISDIR(st.st_mode):
+    if st is not None and stmod.S_ISDIR(st.st_mode):
         dev_ino = (st.st_dev, st.st_ino)
         if dev_ino in ancestors:
             sys.stderr.write(f"Directory symlink cycle: {root}\n")
@@ -83,7 +79,7 @@ def walk_deref(root, seen_paths, ancestors):
                     sys.stderr.write(f"Excluded node in cache outputs: {child}\n")
                     sys.exit(1)
                 continue
-            walk_deref(child, seen_paths, ancestors)
+            walk_deref(child, seen_paths, ancestors, real)
         ancestors.remove(dev_ino)
     else:
         seen_paths[root] = (lst, st, real)
@@ -108,30 +104,6 @@ for p in inputs:
     walk_deref(p, seen, set())
 
 items = sorted(seen.keys())
-files_to_hash = []
-for p in items:
-    lst, st, real = seen[p]
-    if st is not None:
-        if stmod.S_ISREG(st.st_mode):
-            files_to_hash.append(p)
-        elif not stmod.S_ISDIR(st.st_mode):
-            sys.stderr.write(f"Unsupported cache input: {p}\n")
-            sys.exit(1)
-    else:
-        if not stmod.S_ISLNK(lst.st_mode):
-            sys.stderr.write(f"Unsupported cache input: {p}\n")
-            sys.exit(1)
-
-digests = {}
-if len(files_to_hash) >= 4:
-    workers = min(os.cpu_count() or 4, 16)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
-        for p, d in zip(files_to_hash, ex.map(hash_file, files_to_hash)):
-            digests[p] = d
-else:
-    for p in files_to_hash:
-        digests[p] = hash_file(p)
-
 out = hashlib.sha256()
 out.update(b"wn-cache-v4\0")
 out.update(identity.encode("utf-8", "surrogateescape"))
@@ -152,8 +124,10 @@ for p in items:
     if st is not None:
         out.update(f"{st.st_mode:x}".encode("ascii"))
         out.update(b"\0")
-        if p in digests:
-            out.update(digests[p])
+        if stmod.S_ISREG(st.st_mode):
+            out.update(hash_file(p))
+        elif not stmod.S_ISDIR(st.st_mode):
+            sys.exit(f"Unsupported cache input: {p}")
     out.update(b"\0")
 print(out.hexdigest())
 PY

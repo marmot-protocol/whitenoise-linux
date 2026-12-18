@@ -755,7 +755,7 @@ end :: proc(delta_time: f32) -> []Render_Command {
 					break
 				}
 			}
-			calculate_final_layout(.Target, !had_active)
+			run_layout(.Target, !had_active)
 
 			needs_animated := had_active
 			for i: i32 = 0; i < ctx.transition_datas.length; i += 1 {
@@ -947,11 +947,11 @@ end :: proc(delta_time: f32) -> []Render_Command {
 			}
 
 			if needs_animated {
-				calculate_final_layout(.Animated)
+				run_layout(.Animated)
 			}
 			clone_elements_with_exit_transition()
 		} else {
-			calculate_final_layout(.Static)
+			run_layout(.Static)
 		}
 	}
 

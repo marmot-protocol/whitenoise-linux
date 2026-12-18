@@ -4,12 +4,6 @@ package nendo
 // command generation.
 
 @(private)
-float_equal :: proc(left, right: f32) -> bool {
-	subtracted := left - right
-	return subtracted < EPSILON && subtracted > -EPSILON
-}
-
-@(private)
 get_element_sizing :: proc(element: ^Layout_Element, x_axis: bool) -> Size {
 	if element.is_text_element {
 		return Size{}
@@ -26,12 +20,6 @@ grid_content_height :: proc(element: ^Layout_Element) -> f32 {
 		f32(rows) * element.config.grid.row_height +
 		f32(cmax(rows - 1, 0)) * f32(element.config.gap) \
 	)
-}
-
-@(private)
-resolve_percent :: proc(size: Size, available: f32) -> f32 {
-	length := cmax(f32(0), available) * size.percent
-	return size.max > 0 ? cmin(length, size.max) : length
 }
 
 @(private)
@@ -124,13 +112,6 @@ attach_y :: proc(point: Attach_Point, height: f32) -> f32 {
 		return height
 	}
 	return 0
-}
-
-@(private)
-Layout_Pass :: enum {
-	Static,
-	Target,
-	Animated,
 }
 
 // Writes out the location of text elements to layout elements buffer 1
@@ -525,22 +506,6 @@ size_containers_along_axis :: proc(
 					child_size^ = cmax(min_size, cmin(child_size^, max_size))
 				}
 			}
-		}
-	}
-}
-
-@(private)
-add_render_command :: proc(render_command: Render_Command) {
-	ctx := active_context
-	if ctx.render_commands.length < ctx.render_commands.capacity - 1 {
-		array_add(&ctx.render_commands, render_command)
-	} else {
-		if !ctx.warnings.max_render_commands_exceeded {
-			ctx.warnings.max_render_commands_exceeded = true
-			report_error(
-				.Elements_Capacity_Exceeded,
-				"nendo ran out of capacity while attempting to create render commands. This is usually caused by a large amount of wrapping text elements while close to the max element capacity. Try using nendo.set_max_element_count() with a higher value.",
-			)
 		}
 	}
 }

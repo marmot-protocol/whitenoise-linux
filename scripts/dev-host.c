@@ -25,6 +25,7 @@ static atomic_int dialog_results;
 enum HostPhase { STOPPING = 1, CLEANUP = 2, FORCING_EXIT = 4 };
 static atomic_uint phase;
 static Uint64 next_poll;
+static atomic_bool published;
 enum ReloadGate { RELOAD_BUSY, RELOAD_READY };
 enum ReloadAction { KEEP_RUNNING, RELOAD_APP, STOP_APP };
 enum DialogKind { DIALOG_OPEN_ONE, DIALOG_OPEN_MANY, DIALOG_SAVE };
@@ -61,6 +62,11 @@ static int watch_watcher(void *data) {
     ssize_t n;
     do {
         n = read(STDIN_FILENO, &byte, 1);
+        if (n > 0) {
+            atomic_store(&published, true);
+            SDL_Event wake = {.type = SDL_EVENT_USER};
+            SDL_PushEvent(&wake);
+        }
     } while (n > 0 || (n < 0 && errno == EINTR));
     stop(0);
     SDL_Delay(*(const int *)data);
@@ -190,6 +196,58 @@ void wn_dev_dialog(enum DialogKind kind, SDL_DialogFileCallback callback, const 
     }
 }
 
+// Each part borrows app state for one call on the UI thread. Only this
+// host keeps a pointer into a part across frames.
+struct Part {
+    void *handle, *api;
+    char attempted[PATH_MAX];
+    char active[PATH_MAX];
+};
+static struct Part layout, motion;
+
+void *wn_dev_layout(void) {
+    return layout.api;
+}
+void *wn_dev_motion(void) {
+    return motion.api;
+}
+
+static void close_part(struct Part *part) {
+    if (part->handle) {
+        dlclose(part->handle);
+        unlink(part->active);
+    }
+    part->handle = part->api = NULL;
+}
+
+static void load_part(FILE *file, struct Part *part, const char *symbol) {
+    char path[PATH_MAX];
+    if (!fgets(path, sizeof(path), file))
+        return;
+    path[strcspn(path, "\r\n")] = 0;
+    if (!path[0] || !strcmp(path, part->attempted))
+        return;
+    snprintf(part->attempted, sizeof(part->attempted), "%s", path);
+    void *candidate = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (!candidate) {
+        fprintf(stderr, "dev: load failed: %s\n", dlerror());
+        return;
+    }
+    void *(*get_api)(void) = dlsym(candidate, symbol);
+    void *api = get_api ? get_api() : NULL;
+    if (!api) {
+        fprintf(stderr, "dev: missing %s\n", symbol);
+        dlclose(candidate);
+        return;
+    }
+    // A replacement host needs the current manifest after X display loss.
+    close_part(part);
+    snprintf(part->active, sizeof(part->active), "%s", path);
+    part->handle = candidate;
+    part->api = api;
+    fprintf(stderr, "dev: reloaded %s, window=%u\n", symbol, SDL_GetWindowID(window));
+}
+
 // Called on the UI thread, between frames. Link a candidate first, so a
 // broken library cannot take down the working session.
 enum ReloadAction wn_dev_reload(enum ReloadGate gate) {
@@ -203,7 +261,7 @@ enum ReloadAction wn_dev_reload(enum ReloadGate gate) {
         return RELOAD_APP;
     }
     Uint64 now = SDL_GetTicks();
-    if (now < next_poll) {
+    if (!atomic_exchange(&published, false) && now < next_poll) {
         return KEEP_RUNNING;
     }
     next_poll = now + 200;
@@ -212,16 +270,23 @@ enum ReloadAction wn_dev_reload(enum ReloadGate gate) {
         return KEEP_RUNNING;
     }
     char path[sizeof(loaded)];
-    char *line = fgets(path, sizeof(path), file);
-    fclose(file);
-    if (!line) {
+    if (!fgets(path, sizeof(path), file)) {
+        fclose(file);
         return KEEP_RUNNING;
     }
     path[strcspn(path, "\r\n")] = 0;
-    if (!path[0] || strcmp(path, loaded) == 0) {
+    // The first line identifies the exact app ABI for both following lines.
+    if (path[0] && strcmp(path, loaded) == 0) {
+        load_part(file, &layout, "wn_layout_api");
+        load_part(file, &motion, "wn_motion_api");
+        fclose(file);
         return KEEP_RUNNING;
     }
-    snprintf(loaded, sizeof(loaded), "%s", path);
+    fclose(file);
+    static char attempted[PATH_MAX];
+    if (!path[0] || !strcmp(path, attempted))
+        return KEEP_RUNNING;
+    snprintf(attempted, sizeof(attempted), "%s", path);
     void *candidate = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!candidate) {
         fprintf(stderr, "dev: load failed: %s\n", dlerror());
@@ -236,6 +301,7 @@ enum ReloadAction wn_dev_reload(enum ReloadGate gate) {
         return KEEP_RUNNING;
     }
     init();
+    snprintf(loaded, sizeof(loaded), "%s", path);
     next_module = candidate;
     next_run = entry;
     return RELOAD_APP;
@@ -292,6 +358,8 @@ int main(int argc, char **argv) {
         wn_dev_begin_cleanup();
         ((AppInit)dlsym(module, "_odin_exit_point"))();
         dlclose(module);
+        close_part(&layout);
+        close_part(&motion);
         // Libraries live in just dev's session directory, one per build.
         unlink(path);
         if (!reload || !next_module || !wn_dev_resume()) {
