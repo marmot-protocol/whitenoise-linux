@@ -1,5 +1,6 @@
 package main
 
+import "core:encoding/base64"
 import "core:fmt"
 import "core:strings"
 import "core:sync"
@@ -23,6 +24,7 @@ Account_Operation :: enum {
 	Relays,
 	Key_Package,
 	Read_Key_Packages,
+	Remove_Classical_Packages,
 	Follow,
 	Unfollow,
 	Read_Contacts,
@@ -67,6 +69,8 @@ Account_Job :: struct {
 	wipe_report:                                  string,
 	wipe_report_error:                            bool,
 	fresh, open_chat, departed:                   bool,
+	kp_incomplete:                                bool,
+	kp_requested, kp_quantum:                     int,
 	form:                                         Maybe(Nc_Page),
 	accepted:                                     u64,
 	accept_status:                                marmot.Status,
@@ -305,6 +309,9 @@ account_worker :: proc(t: ^thread.Thread) {
 			nil,
 			0,
 		)
+	case .Remove_Classical_Packages:
+		remove_classical_packages(job, account)
+		return
 	case .Key_Package:
 		// The ABI scalar is the package's byte size, despite its relay-count docs.
 		status =
@@ -459,6 +466,84 @@ account_worker :: proc(t: ^thread.Thread) {
 			reason == "" ? strings.clone(tr("Couldn't complete your account action. Please try again.")) : fmt.aprintf(tr("Couldn't complete your account action. Please try again. (%s)"), reason)
 	}
 }
+
+@(private = "file")
+kp_event_suite :: proc(event: marmot.Account_Key_Package_Relay_Event, buf: []u8) -> u16 {
+	id := string(event.event_id_hex)
+	req := strings.clone_to_cstring(nev_request(id), context.temp_allocator)
+	for relay in event.source_relays[:event.source_relays_len] {
+		n := wn_ws_fetch(relay, req, raw_data(buf), uint(len(buf)), NEV_TIMEOUT_MS)
+		if n <= 0 {continue}
+		card := nev_parse(buf[:n], .Message, id)
+		defer nev_card_free(&card)
+		if card.kind != 30443 || card.pubkey != string(event.account_id_hex) {continue}
+		raw := strings.clone_to_cstring(card.raw)
+		defer delete(raw)
+		verified: u8
+		if marmot.verify_public_nostr_event_json(raw, &verified) != .OK || verified != 1 {continue}
+		return kp_wire_suite(card.content)
+	}
+	return 0
+}
+
+@(private)
+kp_wire_suite :: proc(content: string) -> u16 {
+	if len(content) < 12 {return 0}
+	header: [9]u8
+	bytes, err := base64.decode_into_buf(header[:], content[:12], options = {.Strict})
+	if err != nil || len(bytes) < 8 {return 0}
+	if string(header[:6]) != "\x00\x01\x00\x05\x00\x01" {return 0}
+	return u16(header[6]) << 8 | u16(header[7])
+}
+
+@(private = "file")
+remove_classical_packages :: proc(job: ^Account_Job, account: cstring) {
+	history: ^marmot.Account_Key_Package_Relay_Event_List
+	if marmot.account_key_package_relay_events(
+		   job.client,
+		   account,
+		   raw_data(DEFAULT_RELAYS),
+		   uint(len(DEFAULT_RELAYS)),
+		   &history,
+	   ) !=
+	   .OK {
+		job.error = strings.clone(tr("Couldn't load your key packages. Please try again."))
+		return
+	}
+	defer marmot.account_key_package_relay_event_list_free(history)
+
+	buf := make([]u8, NEV_MAX, context.temp_allocator)
+	for event in history.items[:history.len] {
+		suite := kp_event_suite(event, buf)
+		if suite == 0x0020 {
+			job.kp_quantum += 1
+			continue
+		}
+		if suite != 0x0001 {
+			job.kp_incomplete = true
+			continue
+		}
+		accepted: u64
+		status := marmot.delete_account_key_package(
+			job.client,
+			account,
+			event.event_id_hex,
+			event.source_relays,
+			event.source_relays_len,
+			&accepted,
+		)
+		if status != .OK || accepted < u64(event.source_relays_len) {
+			job.kp_incomplete = true
+		}
+		if status == .OK && accepted > 0 {job.kp_requested += 1}
+	}
+	if !kp_rows(job.client, job.account, &job.key_rows) {
+		job.error = strings.clone(
+			tr("Couldn't refresh your key packages after cleanup. Please try again."),
+		)
+	}
+}
+
 @(private)
 account_exit :: proc(kind: Account_Operation) -> bool {
 	return kind == .Sign_Out || kind == .Remove || account_wiping(kind)
@@ -1025,14 +1110,42 @@ account_job_drain :: proc(ui: ^Ui_State, live: ^Live = nil) {
 					set_status(ui, tr("Profile text changes published."), .Info)
 				case .Outbox, .Inbox:
 					reload_profile(ui, job.client)
-				case .Key_Package, .Read_Key_Packages:
+				case .Key_Package, .Read_Key_Packages, .Remove_Classical_Packages:
 					kp_rows_free(&ui.kp_list); delete(ui.kp_list); ui.kp_list = job.key_rows
 					job.key_rows = {}
 					ui.kp_fetched = true
 					delete(ui.kp_own_json)
 					ui.kp_own_json = ""
-					if job.kind ==
-					   .Key_Package {set_status(ui, fmt.aprintf(tr("Key package published and found on %d relays."), job.accepted), .Info)}
+					if job.kp_incomplete {
+						set_status(
+							ui,
+							tr(
+								"Couldn't verify every key package or confirm every deletion request. Please try again.",
+							),
+							.Error,
+						)
+					} else if job.kind == .Remove_Classical_Packages {
+						set_status(
+							ui,
+							fmt.aprintf(
+								tr(
+									"Classical packages requested for deletion: %d. Quantum-safe packages kept: %d.",
+								),
+								job.kp_requested,
+								job.kp_quantum,
+							),
+							.Info,
+						)
+					} else if job.kind == .Key_Package {
+						set_status(
+							ui,
+							fmt.aprintf(
+								tr("Key package published and found on %d relays."),
+								job.accepted,
+							),
+							.Info,
+						)
+					}
 				case .Relays:
 					set_status(ui, tr("Relay lists republished."), .Info)
 				case .Follow, .Unfollow:
@@ -1185,6 +1298,8 @@ account_pending_label :: proc(kind: Account_Operation) -> string {
 		return tr("Publishing your key package")
 	case .Read_Key_Packages:
 		return tr("Loading your key packages")
+	case .Remove_Classical_Packages:
+		return tr("Checking key packages and requesting removal of classical ones")
 	case .Follow, .Unfollow:
 		return tr("Updating your contacts")
 	case .Read_Contacts:

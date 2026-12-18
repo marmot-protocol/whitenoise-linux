@@ -1617,6 +1617,19 @@ Account_Key_Package_List :: struct {
 	len:   uint,
 }
 
+Account_Key_Package_Relay_Event :: struct {
+	account_id_hex, key_package_id, key_package_ref_hex, event_id_hex: cstring,
+	created_at, key_package_bytes:                                     u64,
+	source_relays:                                                     [^]cstring,
+	source_relays_len:                                                 uint,
+	is_current:                                                        bool,
+}
+
+Account_Key_Package_Relay_Event_List :: struct {
+	items: [^]Account_Key_Package_Relay_Event,
+	len:   uint,
+}
+
 Group_Member_Record :: struct {
 	member_id_hex: cstring,
 	account:       cstring, // nullable: local account label
@@ -2294,6 +2307,10 @@ foreign lib {
 	// count; republish reuses the cached package, publish_new mints one.
 	account_key_packages :: proc(client: ^Client, account_ref: cstring, bootstrap_relays: [^]cstring, bootstrap_relays_len: uint, out: ^^Account_Key_Package_List) -> Status ---
 	account_key_package_list_free :: proc(list: ^Account_Key_Package_List) ---
+	account_key_package_relay_events :: proc(client: ^Client, account_ref: cstring, bootstrap_relays: [^]cstring, bootstrap_relays_len: uint, out: ^^Account_Key_Package_Relay_Event_List) -> Status ---
+	account_key_package_relay_event_list_free :: proc(list: ^Account_Key_Package_Relay_Event_List) ---
+	verify_public_nostr_event_json :: proc(event_json: cstring, out: ^u8) -> Status ---
+	delete_account_key_package :: proc(client: ^Client, account_ref, event_id_hex: cstring, relays: [^]cstring, relays_len: uint, out: ^u64) -> Status ---
 	publish_new_key_package :: proc(client: ^Client, account_ref: cstring, out: ^u64) -> Status ---
 	republish_key_package :: proc(client: ^Client, account_ref: cstring, out: ^u64) -> Status ---
 

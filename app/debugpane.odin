@@ -256,9 +256,11 @@ kp_json :: proc(rows: []Kp_Row) -> string {
 settings_kp :: proc(ui: ^Ui_State) {
 	if nendo.box(nendo.id("KpOwnGroup"))(settings_box()) {
 		settings_group(tr("YOUR KEY PACKAGES"))
+		state: Settings_Control_State = settings_account_busy(ui) ? .Disabled : .Enabled
 		if nendo.box(nendo.id("KpMineRow"))({gap = 6}) {
-			settings_button("KpMineRefresh", tr("Decode own"))
+			settings_button("KpMineRefresh", tr("Decode own"), state = state)
 		}
+		kp_cleanup_control(ui, state)
 		kp_cards(
 			ui,
 			"KpMine",
@@ -418,7 +420,8 @@ handle_debug :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 }
 
 handle_kp :: proc(ui: ^Ui_State, client: ^marmot.Client) {
-	if clicked("KpMineRefresh") {
+	if kp_cleanup_clicked(ui, client) {return}
+	if clicked("KpMineRefresh") && !settings_account_busy(ui) {
 		fetch_key_packages(ui, client)
 		delete(ui.kp_own_json)
 		ui.kp_own_json = ""

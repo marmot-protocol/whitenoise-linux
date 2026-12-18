@@ -146,8 +146,6 @@ kp_status_line :: proc(ui: ^Ui_State) -> string {
 	)
 }
 
-// Publish (republish the cached package) or rotate (mint a fresh one).
-// Both write the accepting-relay count.
 Kp_Publish :: enum {
 	Republish,
 	Fresh,
@@ -156,6 +154,29 @@ Kp_Publish :: enum {
 publish_key_package :: proc(ui: ^Ui_State, client: ^marmot.Client, kind: Kp_Publish) {
 	job := account_job_new(ui, client, .Key_Package); if job == nil {return}
 	job.fresh = kind == .Fresh; account_job_start(job)
+}
+
+@(private)
+kp_cleanup_control :: proc(ui: ^Ui_State, state: Settings_Control_State) {
+	confirm := ui.keys_confirm == "KpCleanup"
+	settings_button("KpCleanup", confirm ? tr("Confirm") : tr("Remove classical"), DANGER, state)
+	if confirm {
+		nendo.text(
+			tr(
+				"Ask relays to delete non-quantum key packages for all your devices. This keeps quantum-safe packages. People using older apps may not be able to invite you.",
+			),
+			{font = FONT_BODY, size = 12, color = DANGER},
+		)
+	}
+}
+
+@(private)
+kp_cleanup_clicked :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
+	if !clicked("KpCleanup") {return false}
+	if !settings_account_busy(ui) && armed(ui, "KpCleanup") {
+		account_job_start(account_job_new(ui, client, .Remove_Classical_Packages))
+	}
+	return true
 }
 
 // ── Danger zone secrets ─────────────────────────────────────────────
@@ -423,6 +444,7 @@ settings_account :: proc(ui: ^Ui_State) {
 				settings_button("KpRefresh", tr("Refresh"), state = account_action_state)
 			}
 		}
+		kp_cleanup_control(ui, account_action_state)
 		for row, i in ui.kp_list {
 			settings_divider()
 			if nendo.box(nendo.id("KpRow", u32(i)))(
@@ -604,6 +626,7 @@ keys_public_action :: proc(ui: ^Ui_State, id: string) {
 }
 
 handle_keys :: proc(ui: ^Ui_State, client: ^marmot.Client) {
+	if kp_cleanup_clicked(ui, client) {return}
 	for row in ui.kp_list {
 		if row.relay &&
 		   row.id != "" &&

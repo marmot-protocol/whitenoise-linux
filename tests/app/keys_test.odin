@@ -56,6 +56,7 @@ keys_package_layout :: proc(t: ^testing.T) {
 		g_ui, g_prefs = nil, nil
 		kp_rows_free(&ui.kp_list)
 		delete(ui.kp_list); delete(ui.accounts)
+		delete(ui.kp_own_json)
 		set_locale("en")
 	}
 	relays := make([]string, 2)
@@ -98,6 +99,19 @@ keys_package_layout :: proc(t: ^testing.T) {
 		}
 		if size[0] == 340 {settings_relay_copy(t, &ui)}
 	}
+	for section in ([]Settings_Section{.Account, .KP}) {
+		ui.prefs.dev_mode = section == .KP
+		settings_open(&ui, nil, section, "KpCleanup")
+		settings_test_frame(&ui)
+		settings_test_point(nendo.id("KpCleanup"))
+		settings_test_release(&ui)
+		testing.expect_value(t, ui.keys_confirm, "KpCleanup")
+		settings_test_frame(&ui)
+		settings_test_point(nendo.id("KpCleanup"))
+		settings_test_release(&ui)
+		testing.expect_value(t, ui.keys_confirm, "")
+	}
+	ui.prefs.dev_mode = false
 	keys_package_copy(t, &ui)
 	keys_public_layout(t, &ui)
 }
@@ -352,6 +366,16 @@ keys_expect_clipboard :: proc(t: ^testing.T, expected: string) {
 	clipboard := sdl.GetClipboardText()
 	defer sdl.free(clipboard)
 	testing.expect_value(t, string(cstring(clipboard)), expected)
+}
+
+@(test)
+keys_package_wire_suite :: proc(t: ^testing.T) {
+	testing.expect_value(t, kp_wire_suite("AAEABQABAAEA"), 0x0001)
+	testing.expect_value(t, kp_wire_suite("AAEABQABACAA"), 0x0020)
+	testing.expect_value(t, kp_wire_suite("AAEABQABADAA"), 0x0030)
+	testing.expect_value(t, kp_wire_suite("AAEAAQABAAEA"), 0)
+	testing.expect_value(t, kp_wire_suite("AAEABQAB"), 0)
+	testing.expect_value(t, kp_wire_suite("AAEABQAB%%%A"), 0)
 }
 
 @(test)
