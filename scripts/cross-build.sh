@@ -263,7 +263,7 @@ RPATH=()
 # packaged ELF with one relative to its own place in the package.
 case "$SYSTEM" in
 Linux) SYSTEM_LIBS=(-pthread -ldl -lm) ;;
-Windows) SYSTEM_LIBS=(-lws2_32 -luserenv -lbcrypt -lntdll -ladvapi32 -lcrypt32 -liphlpapi -lsecur32 -lshell32 -lole32 -luuid -luser32 -lgdi32) ;;
+Windows) SYSTEM_LIBS=(-lws2_32 -luserenv -lbcrypt -lntdll -ladvapi32 -lcrypt32 -liphlpapi -lsecur32 -lshell32 -lole32 -luuid -luser32 -lgdi32 -lsynchronization) ;;
 Darwin)
   SYSTEM_LIBS=(-framework Security -framework CoreFoundation -framework SystemConfiguration -framework Cocoa -lobjc -liconv -lresolv)
   RPATH=(-Wl,-rpath,@executable_path/../Frameworks)

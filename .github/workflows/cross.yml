@@ -229,7 +229,7 @@ jobs:
           case "$WN_RELEASE_VERSION" in
             *[!a-zA-Z0-9._+-]*) echo 'Invalid archive version' >&2; exit 2 ;;
           esac
-          bash scripts/ci-boat.sh start openbsd
+          bash scripts/ci-boat.sh start openbsd xlarge
       - name: Restore OpenBSD Cargo cache
         if: env.WN_PACKAGE_VERSION != ''
         id: openbsd-cache
