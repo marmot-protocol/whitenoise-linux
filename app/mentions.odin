@@ -55,6 +55,7 @@ mention_at :: proc(text: string, i: int) -> (end: int, hx: string, ok: bool) {
 // deterministic alias. profile_label memoizes names and aliases.
 mention_label :: proc(hx: string) -> string {
 	if g_ui != nil {
+		if !g_ui.prefs.link_previews {return sender_label(hx)}
 		if nick, has := g_ui.nicknames[hx]; has && len(nick) > 0 {
 			return nick
 		}
@@ -117,6 +118,11 @@ handle_mention_click :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 	hx := mention_hover
 	mention_hover = ""
+	open_mention_profile(ui, client, hx)
+}
+
+@(private)
+open_mention_profile :: proc(ui: ^Ui_State, client: ^marmot.Client, hx: string) {
 	if hx == ui.account_ref {
 		ui.page = .Profile
 		load_profile(client, ui)
@@ -323,7 +329,7 @@ handle_mention :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
 		return true
 	}
 	// The no-match note has nothing to pick: arrows do nothing and Enter
-	// falls through to send, as it did before the note existed.
+	// falls through to the composer.
 	if n == 0 {
 		return false
 	}
@@ -333,7 +339,7 @@ handle_mention :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
 	if key_hit(.DOWN) {
 		ui.mention_sel = (ui.mention_sel + 1) % n
 	}
-	if rl.IsKeyPressed(.ENTER) {
+	if rl.IsEnterPressed() {
 		mention_commit(ui, ui.mention_sel)
 		return true
 	}

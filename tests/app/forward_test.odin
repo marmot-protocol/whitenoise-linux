@@ -13,7 +13,7 @@ import rl "sdlrl"
 
 @(test)
 forward_picker_subject :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "forward_picker_subject" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1024, 700, "Forward picker")
 	defer rl.CloseWindow()
@@ -36,7 +36,11 @@ forward_picker_subject :: proc(t: ^testing.T) {
 		Chat_Row_Ui{group_id = "source"},
 		Chat_Row_Ui{title = "Destination", group_id = "destination"},
 	)
-	append(&ui.messages, Msg_Ui{id = "neighbor", body = "Wrong message"}, Msg_Ui{id = "wanted"})
+	append(
+		&ui.messages,
+		Msg_Ui{group = "source", id = "neighbor", body = "Wrong message"},
+		Msg_Ui{group = "source", id = "wanted"},
+	)
 	defer {delete(ui.chats); delete(ui.messages[1].attachments); delete(ui.messages)}
 	defer {delete(ui.fwd_hit_rows); delete(ui.fwd_hit_keys)}
 	old_ui, old_prefs := g_ui, g_prefs
@@ -83,7 +87,7 @@ forward_picker_subject :: proc(t: ^testing.T) {
 
 @(test)
 forward_picker_virtual_rows :: proc(t: ^testing.T) {
-	if !test_isolated("forward_picker_virtual_rows") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(390, 560, "Forward destination picker")
 	defer rl.CloseWindow()
@@ -127,7 +131,7 @@ forward_picker_virtual_rows :: proc(t: ^testing.T) {
 		group_id = TARGET_GROUP,
 	}
 	ui.chats[OTHER].title = "Süd Öst"
-	append(&ui.messages, Msg_Ui{id = "wanted", body = "Forward this"})
+	append(&ui.messages, Msg_Ui{group = "source", id = "wanted", body = "Forward this"})
 	frame := proc(ui: ^Ui_State, wheel: f32 = 0) -> []nendo.Render_Command {
 		anim_tick(1.0 / 60)
 		open_now(nendo.id("FwdModal"), true)
@@ -265,7 +269,11 @@ forward_snapshot_survives_source_changes :: proc(t: ^testing.T) {
 		fwd_source  = "source",
 	}
 	append(&ui.chats, Chat_Row_Ui{group_id = "source"}, Chat_Row_Ui{group_id = "other"})
-	append(&ui.messages, Msg_Ui{id = "newer"}, Msg_Ui{id = "wanted"})
+	append(
+		&ui.messages,
+		Msg_Ui{group = "source", id = "newer"},
+		Msg_Ui{group = "source", id = "wanted"},
+	)
 	defer {delete(ui.chats); delete(ui.messages)}
 	testing.expect_value(t, forward_source(&ui), 1)
 	locator := marmot.Media_Locator {
@@ -279,12 +287,14 @@ forward_snapshot_survives_source_changes :: proc(t: ^testing.T) {
 		locators         = &locator,
 		locators_len     = 1,
 		file_name        = strings.clone_to_cstring("original.png"),
+		display_name     = "original.png",
 		source_epoch     = 7,
 		plaintext_sha256 = strings.clone_to_cstring("original-sha"),
 		dim              = strings.clone_to_cstring("1024x768"),
 	}
 	record := marmot.Timeline_Message_Record {
 		message_id_hex = "wanted",
+		group_id_hex   = "source",
 		media          = &media,
 		media_len      = 1,
 	}
@@ -305,6 +315,8 @@ forward_snapshot_survives_source_changes :: proc(t: ^testing.T) {
 	testing.expect_value(t, forward_source(&ui), -1)
 	testing.expect_value(t, string(job.account), "original-account")
 	testing.expect_value(t, string(job.source), "source")
+	testing.expect_value(t, string(job.msg_id), "wanted")
+	if !testing.expect_value(t, len(job.refs), 1) {return}
 	testing.expect_value(t, string(job.refs[0].file_name), "original.png")
 	testing.expect_value(t, string(job.refs[0].locators[0].value), "https://example.com/original")
 	testing.expect_value(t, string(job.refs[0].plaintext_sha256), "original-sha")
@@ -401,14 +413,15 @@ forward_success_preserves_destination_and_tags :: proc(t: ^testing.T) {
 	for destination in destinations {
 		job := new(Forward_Job)
 		job.done, job.ok = true, true
-		append(
-			&job.atts,
-			Pending_Att {
-				name = strings.clone("note.txt"),
-				media_type = "text/plain",
-				data = transmute([]u8)strings.clone("payload"),
-			},
-		)
+		payload := transmute([]u8)string("payload")
+		result := marmot.Media_Download_Result {
+			plaintext = raw_data(payload),
+			plaintext_len = uint(len(payload)),
+			file_name = "note.png",
+			media_type = "image/png",
+			verification = {kind = .PLAIN_TEXT, file_name = "note.txt"},
+		}
+		append(&job.atts, forward_attachment(&result, "", "", ""))
 		append(&job.images, rl.Image{})
 		send_ticket += 1
 		append(
@@ -435,6 +448,8 @@ forward_success_preserves_destination_and_tags :: proc(t: ^testing.T) {
 			if len(p.atts) > 0 {
 				albums += 1
 				testing.expect_value(t, string(p.atts[0].data), "payload")
+				testing.expect_value(t, p.atts[0].name, "note.txt")
+				testing.expect_value(t, p.atts[0].media_type, "text/plain")
 				testing.expect_value(t, p.effect, 1)
 				testing.expect_value(t, p.sticker.sha, "sticker-sha")
 				testing.expect_value(t, p.body, "")
@@ -446,6 +461,28 @@ forward_success_preserves_destination_and_tags :: proc(t: ^testing.T) {
 		}
 		testing.expect_value(t, texts, 1)
 		testing.expect_value(t, albums, 1)
+	}
+}
+
+@(test)
+forward_zip_attachment :: proc(t: ^testing.T) {
+	for sample in ([?]struct {
+			entry, original, want: string,
+		}{{"index.html", "board.XDC", "board.zip"}, {"note.txt", "board.xdc", "board.zip"}, {"index.html", "board.zip", "board.zip"}}) {
+		zip := archive_test_zip(sample.entry, "hello")
+		defer delete(zip)
+		result := marmot.Media_Download_Result {
+			plaintext = raw_data(zip),
+			plaintext_len = uint(len(zip)),
+			file_name = strings.clone_to_cstring(sample.original, context.temp_allocator),
+			media_type = "application/octet-stream",
+			verification = {kind = .ZIP, open_class = .ARCHIVE, file_name = "board.zip"},
+		}
+		att := forward_attachment(&result, "", "", "")
+		defer {delete(att.name); delete(att.data); delete(att.dim); delete(att.emoji)
+			delete(att.emoji_set)}
+		testing.expect_value(t, att.name, sample.want)
+		testing.expect_value(t, att.media_type, "application/zip")
 	}
 }
 

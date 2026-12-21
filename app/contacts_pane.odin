@@ -115,7 +115,23 @@ contacts_pane :: proc(ui: ^Ui_State) {
 	contact, found := shown_contact(ui)
 	if !found {
 		note := contact_note(len(ui.contacts), !single_pane() && rail_narrow(ui))
-		if note == .Pick {
+		if note == .No_Contacts && contacts_job != nil {
+			if nendo.box(nendo.id("ContactsLoading"))(
+			{
+				width = nendo.grow(),
+				height = nendo.grow(),
+				direction = .Column,
+				align = {x = .Center, y = .Center},
+				gap = 10,
+			},
+			) {
+				nendo.text(
+					tr("Loading your contacts"),
+					{font = FONT_TITLE, size = 24, color = TEXT_DIM},
+				)
+				busy_bar("ContactsPaneBusy")
+			}
+		} else if note == .Pick {
 			centered_note("PickContact", tr("Contact"), tr("Select a contact from the list."))
 		} else {
 			contact_action_note(note == .No_Contacts)
@@ -244,6 +260,8 @@ contacts_pane :: proc(ui: ^Ui_State) {
 			}
 		}
 		// Give the editor its own row so it cannot squeeze the name or action.
+		nick_editing := ui.contact_nick_peer == contact.id_hex
+		nick_focused := nick_editing && ui.focus == .ContactNick
 		if nendo.box(nendo.id("NickBox"))(
 		{
 			width = nendo.grow(),
@@ -252,18 +270,43 @@ contacts_pane :: proc(ui: ^Ui_State) {
 			align = {y = .Center},
 			color = ROW_BG,
 			radius = rr(8),
-			border = {color = ui.focus == .Nick ? ACCENT : FIELD_BORDER, width = bw()},
+			border = {color = nick_focused ? ACCENT : FIELD_BORDER, width = bw()},
 		},
 		) {
-			field_text(
-				ui,
-				"NickBox",
-				&ui.nick_input,
-				tr("Nickname"),
-				ui.focus == .Nick,
-				12,
-				TEXT_LO,
-			)
+			if hovered() {
+				cursor_raise(.Text)
+				tooltip(tr("Press Enter to save the nickname."), .Above)
+			}
+			if nick_editing {
+				field_text(
+					ui,
+					"NickBox",
+					&ui.contact_nick_input,
+					tr("Nickname"),
+					nick_focused,
+					12,
+					TEXT_LO,
+				)
+			} else if nendo.box(nendo.id("NickBox", 1))(
+			{width = nendo.grow(), clip = {x = true}},
+			) {
+				nick := ui.nicknames[contact.id_hex]
+				nendo.text(
+					nick != "" ? nick : tr("Nickname"),
+					{
+						font = FONT_BODY,
+						size = 12,
+						color = nick != "" ? TEXT : TEXT_LO,
+						wrap = .None,
+					},
+				)
+			}
+		}
+		if nick_editing {
+			if nendo.box(nendo.id("NickActions"))({gap = 8, align = {y = .Center}}) {
+				folder_action("NickSave", tr("Save"), true)
+				micro_button("NickCancel", tr("Cancel"))
+			}
 		}
 
 		contact_private_panel(ui, contact)
@@ -340,7 +383,7 @@ contacts_pane :: proc(ui: ^Ui_State) {
 		if nendo.box(nendo.id("RelaysEyebrow"))({padding = {top = 8}}) {
 			eyebrow(tr("RELAYS IN COMMON"))
 		}
-		contact_relays_card(FONT_BODY)
+		contact_relays_card(ui.profile_pending && !ui.profile.loaded, FONT_BODY)
 
 		if nendo.box(nendo.id("GroupsEyebrow"))({padding = {top = 8}}) {
 			eyebrow(tr("GROUPS IN COMMON"))
@@ -416,7 +459,7 @@ contacts_pane :: proc(ui: ^Ui_State) {
 RELAY_ROWS_MAX :: 6
 
 @(private = "file")
-contact_relays_card :: proc(font: u16 = FONT_BODY) {
+contact_relays_card :: proc(own_loading: bool, font: u16) {
 	FONT_BODY := font
 	FONT_TITLE := font == 0 ? u16(1) : font
 	if nendo.box(nendo.id("RelaysCard"))(
@@ -432,6 +475,7 @@ contact_relays_card :: proc(font: u16 = FONT_BODY) {
 	) {
 		if rel_state == .Checking {
 			nendo.text(tr("Checking..."), {font = FONT_BODY, size = 11, color = TEXT_LO})
+			busy_bar("ContactRelayProgress")
 			return
 		}
 		if len(rel_list) == 0 {
@@ -439,6 +483,14 @@ contact_relays_card :: proc(font: u16 = FONT_BODY) {
 				tr("They haven't published a relay list."),
 				{font = FONT_BODY, size = 11, color = TEXT_LO},
 			)
+			return
+		}
+		if own_loading {
+			nendo.text(
+				tr("Loading your relay lists..."),
+				{font = FONT_BODY, size = 11, color = TEXT_LO},
+			)
+			busy_bar("ContactRelayProgress")
 			return
 		}
 

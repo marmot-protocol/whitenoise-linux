@@ -33,7 +33,9 @@ Inline_Seg :: struct {
 	fonts:   string,
 	tex:     ^rl.Texture2D,
 	hex:     string, // mentioned account, "" = not a mention
-	url:     string, // http(s) link, "" = not a link (linkguard.odin)
+	url:     string, // "" = not a link
+	policy:  Link_Policy,
+	preview: bool,
 	bad_ref: bool,
 	evid:    string, // nevent/note event id hex, "" = not one (nevent.odin)
 	hints:   []string, // the nevent's relay hints
@@ -46,8 +48,21 @@ Inline_Seg :: struct {
 Inline_Link :: struct {
 	start, end: int,
 	url:        string,
+	policy:     Link_Policy,
 	stamp:      ^Md_Timestamp, // borrowed source timestamp for this render
 	place:      Link_Place,
+}
+
+@(private)
+link_preview_allowed :: proc(url: string, policy: Link_Policy) -> bool {
+	return url != "" && !policy.in_app && policy.confirm_site == ""
+}
+
+@(private)
+link_nostr_preview :: proc(url: string, policy: Link_Policy) -> (ref: Nostr_Ref) {
+	if !link_preview_allowed(url, policy) {return}
+	if end, decoded := nostr_at(url, 0); end == len(url) {return decoded}
+	return
 }
 
 @(private)
@@ -98,16 +113,26 @@ inline_segs :: proc(
 					},
 				)
 			}
-			append(
-				&segs,
-				Inline_Seg {
-					text = text[i:end],
-					url = link.url,
-					fonts = text_fonts(fonts, i, end),
-					stamp = link.stamp,
-					place = link.place,
-				},
-			)
+			seg := Inline_Seg {
+				text    = text[i:end],
+				url     = link.url,
+				policy  = link.policy,
+				preview = link.start ==
+					offset +
+						i && link.end == offset + end && link_preview_allowed(link.url, link.policy),
+				fonts   = text_fonts(fonts, i, end),
+				stamp   = link.stamp,
+				place   = link.place,
+			}
+			if seg.preview {
+				ref := link_nostr_preview(seg.url, seg.policy)
+				if ref.kind == .Profile {
+					seg.hex, seg.url, seg.preview = ref.key, "", false
+				} else if ref.kind == .Event || ref.kind == .Address {
+					seg.evid, seg.hints = ref.key, ref.relays
+				}
+			}
+			append(&segs, seg)
 			i, plain_start = end, end
 			continue
 		}
@@ -255,7 +280,7 @@ inline_segs :: proc(
 
 @(private)
 link_cards_enabled :: proc() -> bool {
-	return gh_cards_on && (g_ui == nil || !g_ui.prefs.disable_link_previews)
+	return gh_cards_on && (g_ui == nil || g_ui.prefs.link_previews)
 }
 
 @(private = "file")
@@ -270,7 +295,6 @@ body_wrap_mode :: proc() -> Wrap_Mode {
 // GitHub link is one only when it is alone on its line.
 @(private)
 link_card :: proc(url: string, place: Link_Place) -> bool {
-	if web_viewer != "" && youtube_id(url) != "" {return true}
 	_, gh := gh_ref(url)
 	_, geo := geo_ref(url)
 	_, call := call_link(url)
@@ -375,13 +399,16 @@ render_segs :: proc(
 	chips := false,
 ) {
 	for seg, k in segs {
-		card := chips && link_cards_enabled() && seg.text == seg.url
+		card := chips && link_cards_enabled() && seg.preview
 		// Android's "Location: " caption; the location card says it.
 		if chips &&
 		   link_cards_enabled() &&
 		   k + 1 < len(segs) &&
 		   strings.trim_space(seg.text) == GEO_CAPTION {
-			if _, geo := geo_ref(segs[k + 1].url); geo {continue}
+			next := segs[k + 1]
+			if next.preview {
+				if _, geo := geo_ref(next.url); geo {continue}
+			}
 		}
 		if seg.tex != nil {
 			w, ratio := emoji_tile_w(seg.tex, tile_px)
@@ -390,8 +417,6 @@ render_segs :: proc(
 			) {}
 		} else if card && nev_image_url(seg.url) {
 			image_link(id * 128 + u32(k), seg.url, font_size, max(1, att_w() - 24))
-		} else if video := card && web_viewer != "" ? youtube_id(seg.url) : ""; video != "" {
-			youtube_card(id * 128 + u32(k), seg.url, video)
 		} else if ref, is_gh := gh_ref(seg.url); card && is_gh {
 			// A GitHub PR or issue link replaces the URL run: a card
 			// when it is alone on its line, a chip inside a sentence.
@@ -436,6 +461,7 @@ render_segs :: proc(
 			) {
 				if hovered() {
 					link_hover = seg.url
+					link_hover_policy = {seg.url, seg.policy}
 					if seg.stamp != nil {timestamp_tooltip(seg.stamp)} else {tooltip(seg.url)}
 				}
 				if !search_text(seg.text, seg.fonts, font_size, ACCENT) {
@@ -468,17 +494,22 @@ render_segs :: proc(
 				if over {
 					mention_hover = seg.hex
 				}
+				label := mention_label(seg.hex)
+				photo: ^rl.Texture2D
+				if g_ui != nil && g_ui.prefs.link_previews {
+					photo = person_picture(seg.hex, profile_info(g_client, seg.hex).pic_url)
+				}
 				peephole_avatar(
 					"MentionAvatar",
 					id * 128 + u32(k),
 					seg.hex,
-					mention_label(seg.hex),
+					label,
 					f32(font_size),
-					person_picture(seg.hex, profile_info(g_client, seg.hex).pic_url),
+					photo,
 					over ? .Open : .Closed,
 				)
 				nendo.text(
-					fmt.tprintf("@%s", mention_label(seg.hex)),
+					fmt.tprintf("@%s", label),
 					{
 						font = FONT_TITLE,
 						size = font_size,
@@ -695,7 +726,7 @@ body_line :: proc(
 		// unselected; the copy still carries the token.
 		for seg in inline_segs(text, fonts, links, offset) {
 			if link_cards_enabled() &&
-			   (len(seg.evid) > 0 || (seg.text == seg.url && link_card(seg.url, seg.place))) {
+			   (len(seg.evid) > 0 || (seg.preview && link_card(seg.url, seg.place))) {
 				sel = {-1, -1}
 				break
 			}
@@ -939,28 +970,22 @@ md_image_tail :: proc(blocks: []Md_Block_Ui) -> (first: int, cells: []Att_Slot) 
 		if block.kind != .Para && block.kind != .Image ||
 		   block.quote_depth > 0 ||
 		   block.indent > 0 {break}
-		valid := true
-		for link in block.links {
-			if block.text[link.start:link.end] != link.url {valid = false; break}
+		if block.kind == .Image {
+			append(&out, Att_Slot{kind = .Image, key = block.text})
+			first = i
+			continue
 		}
-		if !valid {break}
+		images := nev_image_links(block.text, block.fonts, block.links[:])
+		if len(images) == 0 {break}
 		keep := len(out)
-		text := strings.trim_right_space(block.text)
-		for len(text) > 0 {
-			start :=
-				max(
-					strings.last_index_byte(text, ' '),
-					strings.last_index_byte(text, '\n'),
-					strings.last_index_byte(text, '\r'),
-					strings.last_index_byte(text, '\t'),
-				) +
-				1
-			url := text[start:]
-			if !nev_image_url(url) || text_literal(block.fonts, start) {valid = false; break}
-			append(&out, Att_Slot{kind = .Image, key = url})
-			text = strings.trim_right_space(text[:start])
+		end := len(block.text)
+		for j := len(images) - 1; j >= 0; j -= 1 {
+			image := images[j]
+			if strings.trim_space(block.text[image.end:end]) != "" {break}
+			append(&out, Att_Slot{kind = .Image, key = image.url})
+			end = image.start
 		}
-		if !valid || len(out) == keep {
+		if len(out) - keep != len(images) || strings.trim_space(block.text[:end]) != "" {
 			resize(&out, keep)
 			break
 		}
@@ -1324,7 +1349,7 @@ md_blocks :: proc(
 }
 
 // Resolve destinations before wrapping so each fragment keeps the full URL.
-@(private = "file")
+@(private)
 body_link_runs :: proc(
 	text, fonts: string,
 	links: []Inline_Link,
@@ -1613,7 +1638,7 @@ body_wrap_w :: proc() -> f32 {
 	notes :=
 		g_ui.selected >= 0 &&
 		g_ui.selected < len(g_ui.chats) &&
-		g_ui.chats[g_ui.selected].group_id == g_ui.prefs.notes_group
+		g_ui.chats[g_ui.selected].group_id == g_ui.notes_primary
 	if !notes {chrome += (tap_size() ? tap_min() : 28) + 10}
 	avail := page_w(g_ui)
 	if g_ui.prefs.centered_chat {
@@ -1712,6 +1737,16 @@ body_tile_size :: proc(
 	text_px := f32(font_size) + 4
 	if scale == .Jumbo && standalone_custom_emoji(text, fonts, links, link_offset) != nil {
 		return max(jumbo_emoji_size(), text_px)
+	}
+	// Fast path: if the first non-whitespace byte is plain ASCII (not a keycap base),
+	// the body contains non-emoji text and uses inline emoji sizing.
+	for i := 0; i < len(text); i += 1 {
+		b := text[i]
+		if b == ' ' || b == '\t' || b == '\n' || b == '\r' {continue}
+		if b < 0x80 && b != '#' && b != '*' && (b < '0' || b > '9') {
+			return text_px
+		}
+		break
 	}
 	tiles := 0
 	it := utf8.decode_grapheme_iterator_make(text)
@@ -1835,10 +1870,55 @@ rune_fit :: proc(
 	pen: f32 = 0
 	previous_emoji := false
 	previous: rune
-	base := at
-	it := utf8.decode_grapheme_iterator_make(text[at:end])
-	for cluster, grapheme in rl.grapheme_iterate(&it) {
-		i := base + grapheme.byte_index
+	for i := at; i < end; {
+		b := text[i]
+		// Pure ASCII byte followed by ASCII or end-of-slice cannot combine with
+		// VS16, ZWJ, keycap, or combining marks, so it is a single grapheme.
+		if b < 0x80 && (i + 1 >= end || text[i + 1] < 0x80) {
+			if cjk_cut != nil {
+				if i > at && previous >= 0x2E80 && wrap_cjk_break(previous, rune(b)) {cjk_cut^ = i}
+				previous = rune(b)
+			}
+			label, boundary := wrap_label_at(&labels, i)
+			linked := label.start <= i && i < label.end
+			literal := linked || mode == .Plain || text_literal(fonts, i)
+			next, atom_width := 0, f32(0)
+			if !literal &&
+			   (b == 'h' || b == 'n' || b == 'N' || b == 'm' || b == 'M' || b == '@' || b == ':') {
+				limit := i < label.start ? min(end, label.start) : end
+				if mode == .Compose {
+					if b != ':' && b != 'h' {next, atom_width = compose_atom(text[:end], i)}
+				} else {
+					if b != ':' {next, atom_width = body_atom(text[:limit], i, font_size, mode)}
+					if next == 0 && b == ':' {
+						if sc_end, tex := shortcode_at(text[:limit], i); tex != nil {
+							tile := tile_px > 0 ? tile_px : f32(font_size) + 4
+							w, _ := emoji_tile_w(tex, tile)
+							next, atom_width = sc_end, w
+						}
+					}
+					if next > i && i > at {atom_width += 2}
+				}
+			}
+			if next > i {
+				if i > at && pen + atom_width > width {return i}
+				pen += atom_width
+				i, previous_emoji, previous = next, true, 0
+				continue
+			}
+			font := mode == .Plain && len(fonts) == 0 ? plain_font : text_font(fonts, i)
+			adv := rl.MeasureAsciiAdvance(font, font_size, b)
+			if linked && (i == at || i == label.start) {adv += 2 * f32(label.inset)}
+			if mode != .Compose && i > at && (previous_emoji || boundary) {adv += 2}
+			if i > at && pen + adv > width {return i}
+			pen += adv
+			previous_emoji = false
+			i += 1
+			continue
+		}
+		it := utf8.decode_grapheme_iterator_make(text[i:end])
+		cluster, _, ok := rl.grapheme_iterate(&it)
+		if !ok {break}
 		if cjk_cut != nil {
 			r, _ := utf8.decode_rune_in_string(cluster)
 			if i > at && wrap_cjk_break(previous, r) {cjk_cut^ = i}
@@ -1856,7 +1936,7 @@ rune_fit :: proc(
 			next, atom_width = compose_atom(text[:end], i)
 		case:
 			next, atom_width = body_atom(text[:limit], i, font_size, mode)
-			if next == 0 && text[i] == ':' {
+			if next == 0 && b == ':' {
 				if sc_end, tex := shortcode_at(text[:limit], i); tex != nil {
 					tile := tile_px > 0 ? tile_px : f32(font_size) + 4
 					w, _ := emoji_tile_w(tex, tile)
@@ -1870,9 +1950,7 @@ rune_fit :: proc(
 		if next > i {
 			if i > at && pen + atom_width > width {return i}
 			pen += atom_width
-			base, previous_emoji = next, true
-			it = utf8.decode_grapheme_iterator_make(text[next:end])
-			previous = 0
+			i, previous_emoji, previous = next, true, 0
 			continue
 		}
 		font := mode == .Plain && len(fonts) == 0 ? plain_font : text_font(fonts, i)
@@ -1887,6 +1965,7 @@ rune_fit :: proc(
 		}
 		pen += adv
 		previous_emoji = emoji
+		i += len(cluster)
 	}
 	return end
 }

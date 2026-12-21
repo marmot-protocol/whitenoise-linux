@@ -109,10 +109,10 @@ call_app_links :: proc(t: ^testing.T) {
 	}
 }
 
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=call_layout
+// SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:call_layout
 @(test)
 call_layout :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "call_layout" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(820, 640, "Call cards")
 	defer rl.CloseWindow()

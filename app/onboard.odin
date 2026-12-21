@@ -27,7 +27,10 @@ onboard_steps :: proc(active: Onboard_Stage) {
 		.Account = "2",
 		.Chat    = "3",
 	}
-	if nendo.box(nendo.id("OnboardSteps"))({width = nendo.grow(), direction = .Column}) {
+	across := active == .Account && !single_pane()
+	if nendo.box(nendo.id("OnboardSteps"))(
+	{width = nendo.grow(), direction = across ? .Row : .Column, gap = across ? 8 : 0},
+	) {
 		for stage in Onboard_Stage {
 			current := stage == active
 			complete := stage < active
@@ -38,7 +41,12 @@ onboard_steps :: proc(active: Onboard_Stage) {
 			ink := mix_color(TEXT_LO, ACCENT, finished)
 			ink = mix_color(ink, ON_ACCENT, selected)
 			if nendo.box(nendo.id("OnboardStage", u32(stage)))(
-			{width = nendo.grow(), gap = 12, align = {y = .Center}},
+			{
+				width = nendo.grow(),
+				direction = across ? .Column : .Row,
+				gap = across ? 4 : 12,
+				align = {x = across ? .Center : .Left, y = across ? .Top : .Center},
+			},
 			) {
 				if nendo.box(mark)(
 				{
@@ -81,6 +89,7 @@ onboard_steps :: proc(active: Onboard_Stage) {
 					{
 						font = FONT_TITLE,
 						size = 16,
+						align = across ? .Center : .Left,
 						color = fade(
 							current ? TEXT : complete ? TEXT_DIM : TEXT_LO,
 							0.8 + 0.2 * arrived,
@@ -88,7 +97,7 @@ onboard_steps :: proc(active: Onboard_Stage) {
 					},
 				)
 			}
-			if stage != .Chat {
+			if !across && stage != .Chat {
 				if nendo.box(nendo.id("OnboardStageLink", u32(stage)))({padding = {left = 13}}) {
 					if nendo.box(nendo.id("OnboardStageLine", u32(stage)))(
 					{width = nendo.fixed(2), height = nendo.fixed(10), color = DIVIDER},
@@ -107,14 +116,10 @@ onboard_steps :: proc(active: Onboard_Stage) {
 	}
 }
 
-// Notes is created automatically, and search destinations are not joined chats.
 @(private)
 onboard_pending :: proc(ui: ^Ui_State) -> bool {
 	for chat in ui.chats {
-		if chat.search_only || chat.title == NOTES_TITLE {
-			continue
-		}
-		if len(ui.prefs.notes_group) > 0 && chat.group_id == ui.prefs.notes_group {
+		if chat.search_only || chat.group_id == ui.notes_primary {
 			continue
 		}
 		return false

@@ -1,7 +1,9 @@
 package main
 
+import "core:encoding/base64"
 import "core:fmt"
 import "core:strings"
+import "core:sync"
 import "core:thread"
 import rl "sdlrl"
 
@@ -22,11 +24,13 @@ Account_Operation :: enum {
 	Relays,
 	Key_Package,
 	Read_Key_Packages,
+	Remove_Classical_Packages,
 	Follow,
 	Unfollow,
 	Read_Contacts,
 	Read_Archived,
 	Create_Chat,
+	Open_Notes,
 	Open_DM,
 	Open_Chat,
 	Accept,
@@ -64,13 +68,18 @@ Account_Job :: struct {
 	accounts_read:                                bool,
 	wipe_report:                                  string,
 	wipe_report_error:                            bool,
-	fresh, notes, open_chat, departed:            bool,
+	fresh, open_chat, departed:                   bool,
+	kp_incomplete:                                bool,
+	kp_requested, kp_quantum:                     int,
 	form:                                         Maybe(Nc_Page),
 	accepted:                                     u64,
+	accept_status:                                marmot.Status,
+	undo_serial:                                  u32,
 	skipped:                                      int, // requested members the create left out
 	key_rows:                                     [dynamic]Kp_Row,
 	contacts:                                     [dynamic]Contact_Ui,
 	chat_list:                                    Chat_List_Work,
+	opening_chats:                                bool,
 	worker:                                       ^thread.Thread,
 	signer:                                       ^Nip46_Account,
 }
@@ -149,6 +158,13 @@ account_job_new :: proc(
 	if kind == .Open_DM || kind == .Open_Chat || kind == .Create_Chat {
 		for hex in ui.blocked {job.chat_list.blocked[strings.clone(hex)] = true}
 	}
+	// The worker reads the account's chat list after signing in, so the
+	// switch lands with its rail in one frame.
+	if kind == .Switch || kind == .Sign_In {
+		job.chat_list.client = client
+		job.chat_list.account = strings.clone_to_cstring(owner)
+		chat_list_snapshot(&job.chat_list, ui)
+	}
 	if account_wiping(kind) {
 		label: string
 		if profile := ui.devices.profiles[owner]; profile != nil {label = profile.unlink_label}
@@ -168,6 +184,7 @@ account_job_start :: proc(job: ^Account_Job) {
 		   string(timeline_job.group) == job.group {
 			timeline_retire()
 		}
+		timeline_cache_drop(job.account, job.group)
 		return
 	}
 	account_worker_start(job)
@@ -235,6 +252,13 @@ account_worker :: proc(t: ^thread.Thread) {
 		out: ^marmot.Account_Summary
 		status = marmot.sign_in_account(job.client, account, &out)
 		if out != nil {marmot.account_summary_free(out)}
+		if status == .OK {
+			if job.kind == .Sign_In {
+				sync.atomic_store(&job.opening_chats, true)
+				frame_wake()
+			}
+			chat_list_read(&job.chat_list)
+		}
 	case .Sign_Out, .Remove, .Wipe, .Wipe_Unlinked:
 		account_exit_worker(job, account)
 	case .Profile:
@@ -285,6 +309,9 @@ account_worker :: proc(t: ^thread.Thread) {
 			nil,
 			0,
 		)
+	case .Remove_Classical_Packages:
+		remove_classical_packages(job, account)
+		return
 	case .Key_Package:
 		// The ABI scalar is the package's byte size, despite its relay-count docs.
 		status =
@@ -308,13 +335,9 @@ account_worker :: proc(t: ^thread.Thread) {
 		if out != nil {marmot.string_list_free(out)}
 	case .Read_Contacts:
 		// The chat picker includes both followed people and conversation peers.
-		snapshot := Ui_State {
-			account_ref = job.account,
-		}
-		if !load_contacts(job.client, &snapshot, .Picker) {
+		if !contacts_read(job.client, job.account, nil, &job.contacts) {
 			job.error = strings.clone(tr("Couldn't load your contacts. Please try again."))
 		}
-		job.contacts = snapshot.contacts
 		if marmot.presented_chat_list(job.client, account, true, &job.chat_list.rows) == .OK {
 			chat_members_fetch(job.client, account, job.chat_list.rows, &job.chat_list.members)
 		}
@@ -328,6 +351,8 @@ account_worker :: proc(t: ^thread.Thread) {
 		if out != nil {job.result = strings.clone(string(out)); marmot.string_free(out)}
 	case .Open_Chat:
 	// The canonical id is already in job.result. Only read it below.
+	case .Open_Notes:
+		notes_create_or_open(job)
 	case .Create_Chat:
 		members := make([dynamic]cstring, context.temp_allocator)
 		seen := make(map[string]bool, context.temp_allocator)
@@ -376,6 +401,8 @@ account_worker :: proc(t: ^thread.Thread) {
 		out: ^marmot.App_Group_Record
 		status = marmot.accept_group_invite(job.client, account, group, &out)
 		if out != nil {marmot.app_group_record_free(out)}
+		job.accept_status = status
+		if status == .PEER_PQ_KEY_UNCONFIRMED {return}
 	case .Decline:
 		out: ^marmot.Group_Invite_Decline_Result
 		status = marmot.decline_group_invite(job.client, account, group, &out)
@@ -421,9 +448,7 @@ account_worker :: proc(t: ^thread.Thread) {
 	}
 	if summary != nil {marmot.send_summary_free(summary)}
 	if status == .OK &&
-	   (job.kind == .Open_DM ||
-			   job.kind == .Open_Chat ||
-			   (job.kind == .Create_Chat && !job.notes)) &&
+	   (job.kind == .Open_DM || job.kind == .Open_Chat || job.kind == .Create_Chat) &&
 	   job.result != "" {
 		id := strings.clone_to_cstring(job.result, context.temp_allocator)
 		if marmot.presented_chat_list_row(job.client, account, id, &job.opened_row) != .OK ||
@@ -441,6 +466,84 @@ account_worker :: proc(t: ^thread.Thread) {
 			reason == "" ? strings.clone(tr("Couldn't complete your account action. Please try again.")) : fmt.aprintf(tr("Couldn't complete your account action. Please try again. (%s)"), reason)
 	}
 }
+
+@(private = "file")
+kp_event_suite :: proc(event: marmot.Account_Key_Package_Relay_Event, buf: []u8) -> u16 {
+	id := string(event.event_id_hex)
+	req := strings.clone_to_cstring(nev_request(id), context.temp_allocator)
+	for relay in event.source_relays[:event.source_relays_len] {
+		n := wn_ws_fetch(relay, req, raw_data(buf), uint(len(buf)), NEV_TIMEOUT_MS)
+		if n <= 0 {continue}
+		card := nev_parse(buf[:n], .Message, id)
+		defer nev_card_free(&card)
+		if card.kind != 30443 || card.pubkey != string(event.account_id_hex) {continue}
+		raw := strings.clone_to_cstring(card.raw)
+		defer delete(raw)
+		verified: u8
+		if marmot.verify_public_nostr_event_json(raw, &verified) != .OK || verified != 1 {continue}
+		return kp_wire_suite(card.content)
+	}
+	return 0
+}
+
+@(private)
+kp_wire_suite :: proc(content: string) -> u16 {
+	if len(content) < 12 {return 0}
+	header: [9]u8
+	bytes, err := base64.decode_into_buf(header[:], content[:12], options = {.Strict})
+	if err != nil || len(bytes) < 8 {return 0}
+	if string(header[:6]) != "\x00\x01\x00\x05\x00\x01" {return 0}
+	return u16(header[6]) << 8 | u16(header[7])
+}
+
+@(private = "file")
+remove_classical_packages :: proc(job: ^Account_Job, account: cstring) {
+	history: ^marmot.Account_Key_Package_Relay_Event_List
+	if marmot.account_key_package_relay_events(
+		   job.client,
+		   account,
+		   raw_data(DEFAULT_RELAYS),
+		   uint(len(DEFAULT_RELAYS)),
+		   &history,
+	   ) !=
+	   .OK {
+		job.error = strings.clone(tr("Couldn't load your key packages. Please try again."))
+		return
+	}
+	defer marmot.account_key_package_relay_event_list_free(history)
+
+	buf := make([]u8, NEV_MAX, context.temp_allocator)
+	for event in history.items[:history.len] {
+		suite := kp_event_suite(event, buf)
+		if suite == 0x0020 {
+			job.kp_quantum += 1
+			continue
+		}
+		if suite != 0x0001 {
+			job.kp_incomplete = true
+			continue
+		}
+		accepted: u64
+		status := marmot.delete_account_key_package(
+			job.client,
+			account,
+			event.event_id_hex,
+			event.source_relays,
+			event.source_relays_len,
+			&accepted,
+		)
+		if status != .OK || accepted < u64(event.source_relays_len) {
+			job.kp_incomplete = true
+		}
+		if status == .OK && accepted > 0 {job.kp_requested += 1}
+	}
+	if !kp_rows(job.client, job.account, &job.key_rows) {
+		job.error = strings.clone(
+			tr("Couldn't refresh your key packages after cleanup. Please try again."),
+		)
+	}
+}
+
 @(private)
 account_exit :: proc(kind: Account_Operation) -> bool {
 	return kind == .Sign_Out || kind == .Remove || account_wiping(kind)
@@ -572,7 +675,8 @@ account_exit_worker :: proc(job: ^Account_Job, account: cstring) {
 				tr("Your private contact notes and photos could not be removed from this device."),
 			)
 		}
-		if vault_remove(fmt.tprintf("nip46:%s", job.account)) != .None {
+		nip46_removed := vault_remove(fmt.tprintf("nip46:%s", job.account)) == .None
+		if !local_signer_remove(job.account) || !nip46_removed {
 			append_issue(
 				&issues,
 				tr("The signer record could not be removed from the encrypted vault."),
@@ -665,6 +769,15 @@ account_wipe_prefs :: proc(ui: ^Ui_State, account, prefix: string) {
 	}
 	devices_wipe_prefs(ui, account)
 	drafts_wipe(ui, prefix)
+	modes := make([dynamic]string, context.temp_allocator)
+	for key in ui.prefs.notify_modes {
+		if strings.has_prefix(key, prefix) {append(&modes, key)}
+	}
+	for key in modes {
+		owned, _ := delete_key(&ui.prefs.notify_modes, key)
+		delete(owned)
+	}
+	if len(modes) != 0 {ui.settings_dirty = true}
 	keys := make([dynamic]string, context.temp_allocator)
 	for key in ui.reading_places {
 		if strings.has_prefix(key, prefix) {append(&keys, key)}
@@ -705,6 +818,7 @@ account_exit_apply :: proc(ui: ^Ui_State, job: ^Account_Job) {
 			}
 			nip46_account_free(item)
 		}
+		local_signer_forget(job.account)
 		account_departed(ui, job.client, job.account)
 	}
 	if !account_wiping(job.kind) {
@@ -735,6 +849,9 @@ account_exit_apply :: proc(ui: ^Ui_State, job: ^Account_Job) {
 conversation_deleted_persist :: proc(ui: ^Ui_State, job: ^Account_Job) {
 	key := draft_key(job.account, job.group)
 	ui.settings_dirty |= draft_delete(ui, key)
+	mode_key, _ := delete_key(&ui.prefs.notify_modes, key)
+	ui.settings_dirty |= mode_key != ""
+	delete(mode_key)
 	queue_changed := false
 	for &p in ui.pending {
 		if p.account_ref != job.account || p.group_id != job.group {continue}
@@ -744,6 +861,8 @@ conversation_deleted_persist :: proc(ui: ^Ui_State, job: ^Account_Job) {
 	if queue_changed {save_offline(ui)}
 	if ui.account_ref != job.account {return}
 	if ui.prefs.last_chat == job.group {delete(ui.prefs.last_chat); ui.prefs.last_chat = ""}
+	notes_key, _ := delete_key(&ui.prefs.notes_known, key)
+	delete(notes_key)
 	if ui.prefs.notes_group == job.group {delete(ui.prefs.notes_group); ui.prefs.notes_group = ""}
 	owned, _ := delete_key(&ui.prefs.pinned, job.group)
 	delete(owned)
@@ -846,6 +965,27 @@ apply_archive_job :: proc(ui: ^Ui_State, job: ^Account_Job, live: ^Live) {
 }
 
 @(private)
+account_accept_key_unconfirmed :: proc(ui: ^Ui_State, job: ^Account_Job) -> bool {
+	if job.kind != .Accept || job.accept_status != .PEER_PQ_KEY_UNCONFIRMED {return false}
+	if ui.account_ref != job.account {return true}
+	if profile := device_current(ui); profile != nil {profile.dirty += {.Peer_Keys}}
+	if ui.page == .Chats &&
+	   ui.selected >= 0 &&
+	   ui.chats[ui.selected].group_id == job.group &&
+	   !modal_open(ui) {
+		settings_open(ui, job.client, .Devices, anchor = "DevicePeerKeys")
+	}
+	set_status(
+		ui,
+		tr(
+			"Invitation still pending. Open Settings → Account & devices → Linked devices to review contact keys, then try accepting again.",
+		),
+		.Error,
+	)
+	return true
+}
+
+@(private)
 account_job_drain :: proc(ui: ^Ui_State, live: ^Live = nil) {
 	jobs: for i := len(account_jobs) - 1; i >= 0; i -= 1 {
 		job := account_jobs[i]
@@ -908,7 +1048,13 @@ account_job_drain :: proc(ui: ^Ui_State, live: ^Live = nil) {
 			account_job_free(job, .Joined)
 			continue
 		}
+		if account_accept_key_unconfirmed(ui, job) {
+			ordered_remove(&account_jobs, i)
+			account_job_free(job, .Joined)
+			continue
+		}
 		if job.kind == .Switch && job.error != "" {devices_switch_failed(ui, job.account)}
+		if job.undo_serial != 0 {undo_complete(ui, job.undo_serial, job.error != "")}
 		form_active :=
 			job.form != nil &&
 			job.open_chat &&
@@ -917,7 +1063,7 @@ account_job_drain :: proc(ui: ^Ui_State, live: ^Live = nil) {
 			ui.new_chat_open &&
 			ui.nc_page == job.form &&
 			ui.account_ref == job.account
-		if job.error != "" {
+		if job.error != "" && job.undo_serial == 0 {
 			// The sign-in card shows its own failure; the banner sits behind it.
 			if job.kind == .Sign_In && (ui.account_ref == "" || ui.add_account_open) {
 				ui.login_error = strings.clone(job.error)
@@ -952,10 +1098,10 @@ account_job_drain :: proc(ui: ^Ui_State, live: ^Live = nil) {
 		}
 		if job.error == "" {
 			if job.kind == .Switch {
-				finish_account_switch(ui, job.client, job.account)
+				finish_account_switch(ui, job.account, &job.chat_list)
 				if ui.page == .Profile || ui.page == .Settings {load_profile(job.client, ui)}
 			} else if job.kind == .Sign_In {
-				finish_auth(ui, job.client, job.account)
+				finish_auth(ui, job.client, job.account, &job.chat_list)
 			} else if ui.account_ref == job.account {
 				switch job.kind {
 				case .Profile:
@@ -964,19 +1110,47 @@ account_job_drain :: proc(ui: ^Ui_State, live: ^Live = nil) {
 					set_status(ui, tr("Profile text changes published."), .Info)
 				case .Outbox, .Inbox:
 					reload_profile(ui, job.client)
-				case .Key_Package, .Read_Key_Packages:
+				case .Key_Package, .Read_Key_Packages, .Remove_Classical_Packages:
 					kp_rows_free(&ui.kp_list); delete(ui.kp_list); ui.kp_list = job.key_rows
 					job.key_rows = {}
 					ui.kp_fetched = true
 					delete(ui.kp_own_json)
 					ui.kp_own_json = ""
-					if job.kind ==
-					   .Key_Package {set_status(ui, fmt.aprintf(tr("Key package published and found on %d relays."), job.accepted), .Info)}
+					if job.kp_incomplete {
+						set_status(
+							ui,
+							tr(
+								"Couldn't verify every key package or confirm every deletion request. Please try again.",
+							),
+							.Error,
+						)
+					} else if job.kind == .Remove_Classical_Packages {
+						set_status(
+							ui,
+							fmt.aprintf(
+								tr(
+									"Classical packages requested for deletion: %d. Quantum-safe packages kept: %d.",
+								),
+								job.kp_requested,
+								job.kp_quantum,
+							),
+							.Info,
+						)
+					} else if job.kind == .Key_Package {
+						set_status(
+							ui,
+							fmt.aprintf(
+								tr("Key package published and found on %d relays."),
+								job.accepted,
+							),
+							.Info,
+						)
+					}
 				case .Relays:
 					set_status(ui, tr("Relay lists republished."), .Info)
 				case .Follow, .Unfollow:
-					load_contacts(job.client, ui, .Details)
 					if job.kind == .Unfollow {
+						contacts_load(ui, job.client)
 						key, nick := delete_key(&ui.nicknames, job.target)
 						delete(key); delete(nick)
 						save_settings(ui)
@@ -984,12 +1158,10 @@ account_job_drain :: proc(ui: ^Ui_State, live: ^Live = nil) {
 						reset_profile_view(ui)
 						ui.selected_contact = -1
 					} else {
+						// The new row selects itself once the read lands.
+						contacts_load(ui, job.client, job.target)
 						clear(&ui.sidebar_filter)
 						set_status(ui, tr("Contact added."), .Info)
-						if ui.profile_contact.id_hex == job.target {
-							for contact, n in ui.contacts {if contact.id_hex == job.target {ui.selected_contact = n; break}}
-							reset_profile_view(ui)
-						}
 					}
 				case .Read_Contacts:
 					nc_contacts_free(&ui.nc_contacts)
@@ -997,28 +1169,22 @@ account_job_drain :: proc(ui: ^Ui_State, live: ^Live = nil) {
 					job.contacts = {}
 					nc_add_chat_peers(ui, job.client, job.chat_list.members)
 				case .Read_Archived:
+					if !visible_archive_data(ui) {break}
 					if job.chat_list.revision == chat_list_revision {
-						archived_apply(ui, &job.chat_list)
-						if job.chat_list.failed_facts != {} {
-							set_status(
-								ui,
-								strings.clone(
-									tr("Couldn't refresh automatic folders. Please try again."),
-								),
-								.Error,
-							)
-						}
+						chat_list_apply(ui, &job.chat_list)
 					} else if live != nil {
 						live.refresh_dirty = true
 					}
-				case .Create_Chat, .Open_DM, .Open_Chat:
-					if job.notes {
-						delete(ui.prefs.notes_group)
-						ui.prefs.notes_group = strings.clone(job.result)
-						ui.prefs.pinned[strings.clone(job.result)] = true
-						save_settings(ui)
-						load_chat_list(job.client, job.account, ui)
+				case .Open_Notes:
+					ui.notes_open_pending = ui.page == .Chats
+					if job.result != "" || job.chat_list.revision != chat_list_revision {
+						chat_list_request(ui)
+					} else {
+						chat_list_revision += 1
+						if live != nil {live.refresh_dirty = true}
+						chat_list_apply(ui, &job.chat_list)
 					}
+				case .Create_Chat, .Open_DM, .Open_Chat:
 					if job.open_chat && (job.form == nil || form_active) {
 						if ui.new_chat_open {close_new_chat(ui)}
 						ui.page, ui.focus = .Chats, .Compose
@@ -1058,14 +1224,16 @@ account_job_drain :: proc(ui: ^Ui_State, live: ^Live = nil) {
 					}
 					if notice != "" {set_status(ui, strings.clone(notice), .Info)}
 				case .Leave, .Decline:
+					timeline_cache_drop(job.account, job.group)
 					if ui.photo.account == job.account &&
 					   ui.photo.group == job.group {photo_cancel(ui)}
 					if ui.selected >= 0 &&
 					   ui.chats[ui.selected].group_id ==
 						   job.group {ui.selected = -1; ui.show_members = false}
-					refresh_after_action(ui, job.client)
+					if ui.location_open && ui.selected < 0 {geo_picker_close(ui)}
+					chat_list_request(ui)
 				case .Accept:
-					refresh_after_action(ui, job.client)
+					chat_list_request(ui)
 				case .Description:
 					if ui.selected >= 0 &&
 					   ui.chats[ui.selected].group_id ==
@@ -1073,9 +1241,10 @@ account_job_drain :: proc(ui: ^Ui_State, live: ^Live = nil) {
 				case .Avatar:
 					if local, ok := gpic_local[job.group];
 					   ok {delete(local); delete_key(&gpic_local, job.group)}
-					ui.ov_open = false
-					ui.focus = .Invite
-					refresh_after_action(ui, job.client)
+					if ui.ov_open &&
+					   ui.selected >= 0 &&
+					   ui.chats[ui.selected].group_id == job.group {ov_close(ui)}
+					chat_list_request(ui)
 				case .Switch,
 				     .Sign_In,
 				     .Sign_Out,
@@ -1092,11 +1261,21 @@ account_job_drain :: proc(ui: ^Ui_State, live: ^Live = nil) {
 		ordered_remove(&account_jobs, i); account_job_free(job, .Joined)
 	}
 }
-// The signed-out account a running sign-in turns back on, or "".
+// The signed-out account being restored, if any.
 @(private)
-account_signing_in :: proc() -> string {
-	for job in account_jobs {if job.kind == .Sign_In {return job.account}}
-	return ""
+account_signing_in :: proc() -> ^Account_Job {
+	for job in account_jobs {if job.kind == .Sign_In {return job}}
+	return nil
+}
+
+@(private)
+account_resume_stage :: proc(job: ^Account_Job) -> int {
+	return sync.atomic_load(&job.opening_chats) ? 1 : 0
+}
+
+@(private)
+account_resume_label :: proc(stage: int) -> string {
+	return stage == 1 ? tr("Opening your chats") : tr("Signing you in")
 }
 @(private)
 account_pending_label :: proc(kind: Account_Operation) -> string {
@@ -1119,6 +1298,8 @@ account_pending_label :: proc(kind: Account_Operation) -> string {
 		return tr("Publishing your key package")
 	case .Read_Key_Packages:
 		return tr("Loading your key packages")
+	case .Remove_Classical_Packages:
+		return tr("Checking key packages and requesting removal of classical ones")
 	case .Follow, .Unfollow:
 		return tr("Updating your contacts")
 	case .Read_Contacts:
@@ -1127,6 +1308,8 @@ account_pending_label :: proc(kind: Account_Operation) -> string {
 		return tr("Loading your archived chats")
 	case .Create_Chat:
 		return tr("Creating your chat")
+	case .Open_Notes:
+		return tr("Opening your notes")
 	case .Open_DM, .Open_Chat:
 		return tr("Opening your chat")
 	case .Accept:
@@ -1177,11 +1360,12 @@ account_pending_ui :: proc(ui: ^Ui_State) {
 		}
 	}
 	for job, i in account_jobs {
+		if job.undo_serial != 0 && job.account == ui.account_ref {continue}
 		account_pending_row(
 			nendo.id("AccountPending", u32(i)),
 			fmt.tprintf("AccountPendingBusy%d", i),
 			account_label(ui, job.account),
-			account_pending_label(job.kind),
+			job.kind == .Sign_In ? account_resume_label(account_resume_stage(job)) : account_pending_label(job.kind),
 		)
 	}
 	for item, i in nip46_accounts {

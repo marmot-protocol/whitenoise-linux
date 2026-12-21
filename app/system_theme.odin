@@ -178,14 +178,15 @@ load_system_theme :: proc() {
 	if cfg_err != nil {return}
 	when ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android {
 		din_session := os.get_env("DIN_DESKTOP_SESSION", context.temp_allocator) == "1"
-		din_socket := os.get_env("DIN_SOCKET", context.temp_allocator) != ""
-		// Native app launches can carry only DIN_SOCKET. Require Din's
-		// palette or a DinOS installation, since Din can run elsewhere too.
-		if din_session || din_socket {
+		dinos := os.exists("/etc/dinos/features.json")
+		// Din owns gtk.css on DinOS, even for terminal launches that carry no
+		// Din variables. Elsewhere a native launch can carry only DIN_SOCKET;
+		// require Din's palette then, since Din can run on other systems too.
+		if din_session || dinos || os.get_env("DIN_SOCKET", context.temp_allocator) != "" {
 			path := fmt.tprintf("%s/gtk-4.0/gtk.css", cfg)
 			data := read_system_theme(path, context.temp_allocator)
 			pack, ok := parse_din_theme(string(data))
-			if ok || din_session || os.exists("/etc/dinos/features.json") {
+			if ok || din_session || dinos {
 				if !ok {
 					// Preserve System while Din starts exporting its palette.
 					pack = system_fallback_pack(.Dark)

@@ -97,32 +97,32 @@ int main(int argc, char **argv) {
     if (input_size <= HEADER_BYTES || input_size > TEXT_LIMIT + HEADER_BYTES ||
         !(speech_ipc = wn_ipc_open(argv[5], input_size)))
         return GENERATE_ERROR;
-    int voice = -1;
-    for (size_t i = 0; i < G_N_ELEMENTS(voices); ++i) {
-        if (!strcmp(argv[2], voices[i])) {
-            voice = (int)i;
-        }
-    }
-    int language_ok = 0;
-    for (size_t i = 0; i < G_N_ELEMENTS(languages); ++i) {
-        if (!strcmp(argv[4], languages[i])) {
-            language_ok = 1;
-        }
-    }
-    if (!language_ok || voice < 0) {
-        return GENERATE_ERROR;
-    }
+    int download_only = !strcmp(argv[2], "download");
     size_t length = input_size - HEADER_BYTES;
-    char *text = g_malloc(length + 1);
-    if (wn_ipc_read(speech_ipc, text, length, HEADER_BYTES) != (intptr_t)length ||
-        memchr(text, 0, length)) {
-        g_free(text);
-        return GENERATE_ERROR;
-    }
-    text[length] = 0;
-    if (!g_utf8_validate(text, length, NULL)) {
-        g_free(text);
-        return GENERATE_ERROR;
+    char *text = NULL;
+    int voice = -1;
+    if (!download_only) {
+        for (size_t i = 0; i < G_N_ELEMENTS(voices); ++i) {
+            if (!strcmp(argv[2], voices[i])) {
+                voice = (int)i;
+            }
+        }
+        int language_ok = 0;
+        for (size_t i = 0; i < G_N_ELEMENTS(languages); ++i) {
+            if (!strcmp(argv[4], languages[i])) {
+                language_ok = 1;
+            }
+        }
+        if (!language_ok || voice < 0) {
+            return GENERATE_ERROR;
+        }
+        text = g_malloc(length + 1);
+        if (wn_ipc_read(speech_ipc, text, length, HEADER_BYTES) != (intptr_t)length ||
+            memchr(text, 0, length) || !g_utf8_validate(text, length, NULL)) {
+            g_free(text);
+            return GENERATE_ERROR;
+        }
+        text[length] = 0;
     }
     if (curl_global_init(CURL_GLOBAL_DEFAULT)) {
         g_free(text);
@@ -144,6 +144,10 @@ int main(int argc, char **argv) {
         }
     }
     wn_model_unlock(lock);
+    if (download_only) {
+        result = 0;
+        goto done;
+    }
     status('G');
     result = GENERATE_ERROR;
     const SherpaOnnxOfflineTts *ctx = load_model(argv[1]);

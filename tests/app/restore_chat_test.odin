@@ -7,24 +7,29 @@ import "core:strings"
 import "core:testing"
 import "core:text/edit"
 import "core:thread"
+import "core:time"
 import "nendo"
 import rl "sdlrl"
 import sdl "vendor:sdl3"
 
-// Neutral deployment keeps this generated fixture off public infrastructure.
-@(default_calling_convention = "c")
-foreign _ {
-	@(link_name = "marmot_deployment_neutral")
-	restore_test_deployment :: proc(out: ^^marmot.Deployment) -> marmot.Status ---
-	@(link_name = "marmot_create_identity_with_profile")
-	restore_test_identity :: proc(client: ^marmot.Client, relays: [^]cstring, relays_len: uint, bootstrap: [^]cstring, bootstrap_len: uint, inbox: [^]cstring, inbox_len: uint, out: ^rawptr) -> marmot.Status ---
-	@(link_name = "marmot_identity_creation_result_free")
-	restore_test_identity_free :: proc(result: rawptr) ---
+// The rail read drain_live runs on a worker, run in place so a test can
+// assert on the rows it lands.
+chat_list_now :: proc(client: ^marmot.Client, account: string, ui: ^Ui_State) -> bool {
+	chat_list_revision += 1
+	job := Chat_List_Work {
+		client  = client,
+		account = strings.clone_to_cstring(account),
+	}
+	defer chat_list_free(&job)
+	chat_list_snapshot(&job, ui)
+	chat_list_read(&job)
+	chat_list_apply(ui, &job)
+	return job.err == "" && job.rows != nil
 }
 
 @(test)
 restore_chat_dispatch :: proc(t: ^testing.T) {
-	if !test_isolated("restore_chat_dispatch") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	dir, err := os.make_directory_temp("", "wn-restore-chat-*", context.temp_allocator)
 	if !testing.expect_value(t, err, nil) {return}
@@ -35,66 +40,14 @@ restore_chat_dispatch :: proc(t: ^testing.T) {
 	data_home = dir
 	defer {vault_lock(); data_home = previous_home}
 	if !testing.expect_value(t, vault_create("disposable-test-password"), Vault_Err.None) {return}
-	deployment: ^marmot.Deployment
-	if !testing.expect_value(t, restore_test_deployment(&deployment), marmot.Status.OK) {return}
-	defer marmot.deployment_free(deployment)
-	client: ^marmot.Client
-	store := vault_secret_store()
 	long_relay :: "wss://127.0.0.1:9/a-long-relay-path/for-a-group-that-routes-its-encrypted-messages-through-a-specific-endpoint/keep-the-whole-address"
-	relays := []cstring{"wss://127.0.0.1:9", "wss://127.0.0.1:9/", long_relay}
-	options := marmot.Client_Options {
-		store        = &store,
-		relay_policy = 1,
-	}
-	if !testing.expect_value(
-		t,
-		marmot.client_new_with_configuration(
-			strings.clone_to_cstring(dir, context.temp_allocator),
-			raw_data(relays),
-			uint(len(relays)),
-			&options,
-			deployment,
-			&client,
-		),
-		marmot.Status.OK,
-	) {return}
-	defer {marmot.client_free(client)}
-	// Never start networking. Local-ready identity creation persists its key and
-	// relay list; any background bootstrap can reach only the closed loopback port.
-	result: rawptr
-	status := restore_test_identity(
-		client,
-		raw_data(relays),
-		uint(len(relays)),
-		nil,
-		0,
-		nil,
-		0,
-		&result,
-	)
-	if !testing.expect(t, status == .OK, marmot.last_error()) {return}
-	account := strings.clone(string((^marmot.Account_Summary)(result).label))
+	relays := []cstring{TEST_RELAY, "wss://127.0.0.1:9/", long_relay}
+	client, account := test_client_reopen(t, dir, relays)
+	if client == nil {return}
 	defer delete(account)
-	restore_test_identity_free(result)
-	// Reopen without starting the runtime, so setup retries cannot race the
-	// local group fixture or add network-dependent waits to UI assertions.
-	marmot.client_shutdown(client)
-	marmot.client_free(client)
-	client = nil
-	if !testing.expect_value(
-		t,
-		marmot.client_new_with_configuration(
-			strings.clone_to_cstring(dir, context.temp_allocator),
-			raw_data(relays),
-			uint(len(relays)),
-			&options,
-			deployment,
-			&client,
-		),
-		marmot.Status.OK,
-	) {return}
+	defer marmot.client_free(client)
 	created: ^marmot.Group_Creation_Result
-	status = marmot.create_group(
+	status := marmot.create_group(
 		client,
 		strings.clone_to_cstring(account, context.temp_allocator),
 		"Restored conversation",
@@ -223,6 +176,65 @@ restore_chat_dispatch :: proc(t: ^testing.T) {
 		touch_poll(ui, client)
 	}
 
+	{
+		// Hold back the drain on a warm reopen, just as a slow SDK would.
+		// The production layout must paint the previous page without it.
+		chat := Ui_State {
+			account_ref = account,
+			prefs       = ui.prefs,
+			page        = .Chats,
+		}
+		append(&chat.chats, Chat_Row_Ui{group_id = target, title = "Restored conversation"})
+		append(&chat.chats, Chat_Row_Ui{group_id = other, title = "Other conversation"})
+		g_ui, g_prefs = &chat, &chat.prefs
+		defer {
+			timeline_stop()
+			timeline_clear_content(&chat)
+			messages_collect()
+			delete(chat.chats)
+			delete(chat.messages)
+			delete(chat.messages_account); delete(chat.messages_group)
+			delete(chat.timeline_error)
+			g_ui, g_prefs = &ui, &ui.prefs
+		}
+		account_c := strings.clone_to_cstring(account, context.temp_allocator)
+		group_c := strings.clone_to_cstring(target, context.temp_allocator)
+		send :: proc(
+			t: ^testing.T,
+			client: ^marmot.Client,
+			account, group, text: cstring,
+		) -> bool {
+			summary: ^marmot.Send_Summary
+			status := marmot.send_text(client, account, group, text, &summary)
+			if summary != nil {marmot.send_summary_free(summary)}
+			return testing.expect(t, status == .OK, marmot.last_error())
+		}
+		drain :: proc(chat: ^Ui_State, client: ^marmot.Client) {
+			start := time.tick_now()
+			for chat.timeline_loading && time.tick_since(start) < time.Second {
+				timeline_drain(chat, client)
+				if chat.timeline_loading {time.sleep(time.Millisecond)}
+			}
+		}
+		if !send(t, client, account_c, group_c, "Before switching chats") {return}
+		timeline_start(client, &chat, "")
+		testing.expect(t, strings.contains(frame(&chat), "Loading messages"))
+		drain(&chat, client)
+		if !testing.expect(t, strings.contains(frame(&chat), "Before switching chats")) {return}
+		chat.selected = 1
+		timeline_start(client, &chat, "")
+		testing.expect(t, !strings.contains(frame(&chat), "Before switching chats"))
+		if !send(t, client, account_c, group_c, "While this chat was closed") {return}
+		chat.selected = 0
+		timeline_start(client, &chat, "")
+		opened := frame(&chat)
+		testing.expect(t, strings.contains(opened, "Before switching chats"))
+		testing.expect(t, !strings.contains(opened, "While this chat was closed"))
+		testing.expect(t, !strings.contains(opened, "Loading messages"))
+		drain(&chat, client)
+		testing.expect(t, strings.contains(frame(&chat), "While this chat was closed"))
+	}
+
 	ui.page = .Archived
 	if !archive_flag(t, client, account, target, true) ||
 	   !archive_flag(t, client, account, other, true) {return}
@@ -305,7 +317,7 @@ restore_chat_dispatch :: proc(t: ^testing.T) {
 		// success must explicitly rearm the banner, even after intervening frames.
 		ui.banner = ""
 		ui.chat_folder = "Unread"
-		load_chat_list(client, account, &ui)
+		chat_list_now(client, account, &ui)
 		load_archived(client, &ui)
 		for job in account_jobs {thread.join(job.worker)}
 		account_job_drain(&ui)
@@ -386,7 +398,7 @@ restore_chat_dispatch :: proc(t: ^testing.T) {
 		account_job_drain(&ui, &live)
 		if other_selected {
 			testing.expect(t, live.refresh_dirty)
-			testing.expect(t, load_chat_list(client, account, &ui))
+			testing.expect(t, chat_list_now(client, account, &ui))
 			load_archived(client, &ui)
 			for job in account_jobs {thread.join(job.worker)}
 			account_job_drain(&ui)
@@ -437,7 +449,7 @@ restore_chat_dispatch :: proc(t: ^testing.T) {
 	staged := raw_data(ui.staged)
 	ui.page = .Archived
 	ui.account_ref = "missing-offline-account"
-	testing.expect(t, !refresh_after_action(&ui, client))
+	testing.expect(t, !chat_list_now(client, ui.account_ref, &ui))
 	testing.expect_value(t, raw_data(ui.chats), rows)
 	testing.expect_value(t, len(ui.chats), count)
 	testing.expect_value(t, ui.selected, selected)
@@ -551,7 +563,7 @@ restore_chat_dispatch :: proc(t: ^testing.T) {
 	ed_set(&ui, &ui.compose, "Park this draft")
 	if !testing.expect(t, start_archive_job(&ui, client, target, .Archive_Chat)) {return}
 	for job in account_jobs {thread.join(job.worker)}
-	testing.expect(t, load_chat_list(client, account, &ui))
+	testing.expect(t, chat_list_now(client, account, &ui))
 	account_job_drain(&ui)
 	testing.expect_value(t, ui.selected, -1)
 	testing.expect_value(t, ui.row_menu, -1)
@@ -613,6 +625,65 @@ restore_chat_dispatch :: proc(t: ^testing.T) {
 	ui.chats[ui.selected].conversation_kind = .DIRECT
 	testing.expect(t, strings.contains(frame(&ui), "Delete group"))
 	append(&ui.members, Member_Ui{})
+	ui.members[1].id_hex = "test-member"
+	defer undo_clear(&ui)
+	for kind in ([]Confirm_Kind{.Leave_Chat, .Leave_Group, .Remove_Member, .Delete_All}) {
+		if kind != .Leave_Chat {ui.chats[ui.selected].conversation_kind = .GROUP}
+		arg :=
+			kind == .Remove_Member ? "test-member" : kind == .Delete_All ? "missing-message" : target
+		confirm_ask(&ui, kind, arg, "Undo fixture")
+		run_confirm(&ui, client)
+		undo_drain(&ui, client)
+		if !testing.expect_value(t, len(ui.undo_actions), 1) {return}
+		testing.expect(t, !ui.undo_actions[0].running)
+		toast(&ui, "Unrelated notice")
+		testing.expect(t, strings.contains(frame(&ui), "Undo fixture"))
+		point, found := control_point(t, undo_button_id(ui.undo_actions[0]))
+		if !found {return}
+		testing.expect(t, undo_mouse(&ui, client, point, true))
+		testing.expect(t, undo_mouse(&ui, client, point, false))
+		if !testing.expect_value(t, len(ui.undo_actions), 0) {return}
+	}
+	undo_origin := ui.selected
+	for kind in ([]Confirm_Kind{.Delete_All, .Remove_Member}) {
+		arg := kind == .Delete_All ? "missing-message" : "test-member"
+		confirm_ask(&ui, kind, arg)
+		run_confirm(&ui, client)
+		if !testing.expect_value(t, len(ui.undo_actions), 1) {return}
+		ui.selected = 1 - undo_origin
+		ui.undo_actions[0].until = rl.GetTime() - 0.1
+		undo_drain(&ui, client)
+		if !testing.expect(
+			t,
+			len(ui.undo_actions) == 1 && ui.undo_actions[0].running && len(send_threads) == 1,
+		) {return}
+		thread.join(send_threads[0])
+		thread.destroy(send_threads[0])
+		clear(&send_threads)
+		if !testing.expect_value(t, len(ops_done), 1) {return}
+		testing.expect_value(t, ops_done[0].group, target)
+		testing.expect_value(t, ops_done[0].target, arg)
+		drain_ops(&ui, client)
+		testing.expect_value(t, len(ui.undo_actions), 0)
+		if kind == .Delete_All {
+			testing.expect(t, message_hidden(ui.hidden, target, arg))
+			testing.expect(t, !message_hidden(ui.hidden, other, arg))
+		} else {
+			testing.expect(t, strings.contains(ui.client_status, "Couldn't remove the member."))
+		}
+		ui.selected = undo_origin
+	}
+	confirm_ask(&ui, .Delete_All, "not-with-a-different-account")
+	run_confirm(&ui, client)
+	if !testing.expect_value(t, len(ui.undo_actions), 1) {return}
+	ui.undo_actions[0].until = rl.GetTime() - 0.1
+	ui.account_ref = "missing-offline-account"
+	undo_drain(&ui, client)
+	ui.account_ref = account
+	testing.expect_value(t, len(ui.undo_actions), 0)
+	testing.expect_value(t, len(send_threads), 0)
+	ui.client_status = ""
+	ui.chats[ui.selected].conversation_kind = .DIRECT
 	testing.expect(t, strings.contains(frame(&ui), "Leave chat"))
 	ui.chats[ui.selected].conversation_kind = .GROUP
 	testing.expect(t, strings.contains(frame(&ui), "Leave group"))
@@ -651,14 +722,14 @@ restore_chat_dispatch :: proc(t: ^testing.T) {
 	account_job_drain(&ui)
 	for job in account_jobs {thread.join(job.worker)}
 	// A background read can adopt the storage deletion before the account job drains.
-	testing.expect(t, refresh_after_action(&ui, client))
+	testing.expect(t, chat_list_now(client, ui.account_ref, &ui))
 	testing.expect_value(t, ui.selected, -1)
 	account_job_drain(&ui)
 
 	testing.expect_value(t, ui.client_status, "")
 	testing.expect_value(t, ui.selected, -1)
 	testing.expect_value(t, len(ui.staged), 0)
-	testing.expect(t, load_chat_list(client, account, &ui))
+	testing.expect(t, chat_list_now(client, account, &ui))
 	testing.expect_value(t, len(ui.chats), 1)
 	if len(ui.chats) == 1 {testing.expect_value(t, ui.chats[0].group_id, other)}
 	if testing.expect_value(

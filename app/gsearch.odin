@@ -128,6 +128,7 @@ gs_clear_hits :: proc(ui: ^Ui_State) {
 		gs_free_hit(h)
 	}
 	clear(&ui.gs_hits)
+	ui.gs_result = 0
 	gs_layout_clear(&ui.gs_layout)
 }
 
@@ -141,6 +142,7 @@ gs_forget_chat :: proc(ui: ^Ui_State, client: ^marmot.Client, account, group: st
 		ordered_remove(&ui.gs_hits, i)
 	}
 	if len(ui.gs_hits) != count {
+		ui.gs_result = 0
 		gs_layout_clear(&ui.gs_layout)
 	}
 	#reverse for chat, i in ui.gs_chats {
@@ -167,31 +169,33 @@ gs_check_account :: proc(ui: ^Ui_State) {
 	gs_clear_hits(ui)
 	for chat in ui.gs_chats {chat_free(chat)}
 	clear(&ui.gs_chats)
+	ui.gs_catalog_revision = nil
 	for id in ui.gs_senders {delete(id)}
 	clear(&ui.gs_senders)
-	ui.gs_filters_open = false
+	ui.gs_filters_open, ui.gs_sender_explicit = false, false
+	ui.gs_sender_match = .Matched
 	delete(ui.gs_flash_id); ui.gs_flash_id = ""
+	delete(ui.gs_flash_group); ui.gs_flash_group = ""
 	ui.gs_flash_until = 0
 	for text in ([]^string{&ui.gs_group, &ui.gs_sender, &ui.gs_cursor_id, &ui.gs_cursor_group, &ui.gs_error, &ui.gs_account}) {delete(text^); text^ = ""}
 	for buffer in ([]^[dynamic]u8{&ui.gs_input, &ui.gs_sender_input, &ui.gs_since, &ui.gs_until}) {clear(buffer)}
 	ui.gs_more, ui.gs_loading, ui.gs_append, ui.gs_resume = false, false, false, false
 	ui.gs_attachment, ui.gs_picker, ui.gs_cursor_at = 0, 0, 0
 	if ui.gs_jump_pending {
-		delete(ui.jump_id)
-		ui.jump_id = ""
+		jump_clear(ui)
 		ui.gs_jump_pending = false
 	}
 	ui.gs_account = strings.clone(ui.account_ref)
 }
 
-gs_open_modal :: proc(ui: ^Ui_State) {
+gs_open_modal :: proc(ui: ^Ui_State, client: ^marmot.Client = nil) {
 	gs_check_account(ui)
 	ui.gs_open = true
 	ui.focus = .GSearch
-	ui.gs_picker = 0
+	ui.gs_picker, ui.gs_result = 0, 0
 	for contact in ui.contacts {gs_add_sender(ui, contact.id_hex)}
 	for member in ui.members {gs_add_sender(ui, member.id_hex)}
-	if len(ui.gs_chats) == 0 {ui.gs_resume = true}
+	if !gs_recheck_sender(ui, client) && gs_catalog_stale(ui) {ui.gs_resume = true}
 }
 
 gs_close :: proc(ui: ^Ui_State) {
@@ -333,21 +337,37 @@ gs_add_sender :: proc(ui: ^Ui_State, key: string) {
 gs_sender_label :: proc(ui: ^Ui_State, key: string) -> string {
 	if key == ui.account_ref {return tr("You")}
 	for contact in ui.contacts {if contact.id_hex == key {return contact_label(ui, contact)}}
-	for member in ui.members {if member.id_hex == key {return member.name}}
+	for member in ui.members {if member.id_hex == key && member.name != "" {return member.name}}
 	return sender_label(key)
 }
 
-gs_sender_key :: proc(ui: ^Ui_State) -> (key: string, valid: bool) {
+@(private)
+Gs_Sender_Match :: enum {
+	Matched,
+	Public_Key,
+	Unmatched,
+	Ambiguous,
+}
+
+@(private)
+gs_sender_key :: proc(ui: ^Ui_State) -> (key: string, match: Gs_Sender_Match) {
+	if ui.gs_sender_explicit {return ui.gs_sender, .Matched}
 	text := strings.trim_space(string(ui.gs_sender_input[:]))
-	if text == "" {return "", true}
-	if key := deeplink_hex(text);
-	   key != "" {return strings.to_lower(key, context.temp_allocator), true}
-	if strings.equal_fold(text, tr("You")) && ui.account_ref != "" {return ui.account_ref, true}
-	if ui.gs_sender != "" && text == gs_sender_label(ui, ui.gs_sender) {return ui.gs_sender, true}
+	if text == "" {return "", .Matched}
+	if key := deeplink_hex(text); key != "" {
+		return strings.to_lower(key, context.temp_allocator), .Public_Key
+	}
+	if ui.account_ref != "" {
+		if strings.equal_fold(text, tr("You")) {return ui.account_ref, .Matched}
+		cached := profile_cached(ui.account_ref)
+		own := cached.name_at == {} ? ui.profile.name : cached.name
+		if own == "" {own = alias_of(ui.account_ref)}
+		if strings.equal_fold(text, strings.trim_space(own)) {key = ui.account_ref}
+	}
 	for id in ui.gs_senders {
 		if strings.equal_fold(text, gs_sender_label(ui, id)) ||
 		   strings.equal_fold(text, sender_label(id)) {
-			if key != "" && key != id {return "", false}
+			if key != "" && key != id {return "", .Ambiguous}
 			key = id
 		}
 	}
@@ -355,17 +375,17 @@ gs_sender_key :: proc(ui: ^Ui_State) -> (key: string, valid: bool) {
 		if strings.equal_fold(text, contact_label(ui, contact)) ||
 		   strings.equal_fold(text, contact.name) ||
 		   text == contact.npub {
-			if key != "" && key != contact.id_hex {return "", false}
+			if key != "" && key != contact.id_hex {return "", .Ambiguous}
 			key = contact.id_hex
 		}
 	}
 	for member in ui.members {
 		if strings.equal_fold(text, member.name) || text == member.npub {
-			if key != "" && key != member.id_hex {return "", false}
+			if key != "" && key != member.id_hex {return "", .Ambiguous}
 			key = member.id_hex
 		}
 	}
-	return key, key != ""
+	return key, key == "" ? .Unmatched : .Matched
 }
 
 gs_remove_filter :: proc(ui: ^Ui_State, index: u32) {
@@ -375,6 +395,7 @@ gs_remove_filter :: proc(ui: ^Ui_State, index: u32) {
 	case 1:
 		delete(ui.gs_group); ui.gs_group = ""
 	case 2:
+		ui.gs_sender_explicit = false
 		delete(ui.gs_sender); ui.gs_sender = ""; clear(&ui.gs_sender_input)
 	case 3:
 		clear(&ui.gs_since)
@@ -393,36 +414,88 @@ gs_reset_page :: proc(ui: ^Ui_State) {
 	delete(ui.gs_cursor_group); ui.gs_cursor_group = ""
 }
 
+@(private = "file")
+gs_update_sender :: proc(ui: ^Ui_State) -> bool {
+	key, match := gs_sender_key(ui)
+	if match == .Public_Key {
+		ed_set(ui, &ui.gs_sender_input, gs_sender_label(ui, key))
+		ui.gs_sender_explicit = true
+		match = .Matched
+	}
+	if key != ui.gs_sender {
+		sender := strings.clone(key)
+		delete(ui.gs_sender); ui.gs_sender = sender
+	} else if match == ui.gs_sender_match {
+		return false
+	}
+	ui.gs_sender_match = match
+	return true
+}
+
 gs_refresh :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	gs_check_account(ui)
+	gs_update_sender(ui)
+	gs_refresh_results(ui, client)
+}
+
+@(private)
+gs_recheck_sender :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
+	if !ui.gs_open ||
+	   ui.gs_sender_explicit ||
+	   len(ui.gs_sender_input) == 0 ||
+	   !gs_update_sender(ui) {return false}
+	gs_refresh_results(ui, client)
+	return true
+}
+
+@(private = "file")
+gs_refresh_results :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	gs_clear_hits(ui)
 	gs_reset_page(ui)
 	ui.gs_resume = false
 	delete(ui.gs_error); ui.gs_error = ""
-	key, sender_valid := gs_sender_key(ui)
-	sender := strings.clone(key)
-	delete(ui.gs_sender); ui.gs_sender = sender
-	if sender_valid &&
-	   sender != "" &&
-	   deeplink_hex(strings.trim_space(string(ui.gs_sender_input[:]))) != "" {
-		ed_set(ui, &ui.gs_sender_input, gs_sender_label(ui, sender))
-	}
-	_, _, dates_valid := gs_dates(ui)
 	ui.gs_loading = false
-	if !sender_valid {
-		ui.gs_error = strings.clone(tr("Choose a known sender or enter a public key."))
-		return
-	}
-	if !dates_valid {
-		ui.gs_error = fmt.aprintf(
-			tr("Enter dates like %s, with the start on or before the end."),
-			gs_date_example(),
+	switch ui.gs_sender_match {
+	case .Unmatched:
+		ui.gs_error = strings.clone(
+			tr(
+				"Couldn't find a sender with that name. Check the name or choose from Known senders.",
+			),
 		)
-		return
+	case .Ambiguous:
+		ui.gs_error = strings.clone(
+			tr("Several senders have that name. Choose a person from Known senders."),
+		)
+	case .Matched, .Public_Key:
+		if _, _, valid := gs_dates(ui); !valid {
+			ui.gs_error = fmt.aprintf(
+				tr("Enter dates like %s, with the start on or before the end."),
+				gs_date_example(),
+			)
+		}
 	}
-	if len(ui.gs_input) == 0 && !gs_has_filters(ui) {return}
-	ui.gs_loading = true
-	search_request(ui, client, .Global)
+	if ui.gs_error == "" && (len(ui.gs_input) != 0 || gs_has_filters(ui)) {
+		search_request(ui, client, .Global)
+	} else if gs_catalog_stale(ui) {
+		search_request(ui, client, .Global, catalog_only = true)
+	}
+}
+
+@(private)
+gs_notes_updated :: proc(ui: ^Ui_State, client: ^marmot.Client) {
+	search_revision += 1
+	#reverse for chat, i in ui.gs_chats {
+		if notes_destination(ui, chat.group_id) == chat.group_id {continue}
+		append(&retired_chats, chat)
+		ordered_remove(&ui.gs_chats, i)
+	}
+	if ui.gs_open && client != nil {
+		gs_refresh(ui, client)
+	} else if ui.gs_account == ui.account_ref {
+		gs_clear_hits(ui)
+		gs_reset_page(ui)
+		ui.gs_resume = len(ui.gs_input) > 0 || gs_has_filters(ui)
+	}
 }
 
 gs_next :: proc(ui: ^Ui_State, client: ^marmot.Client) {
@@ -454,6 +527,9 @@ gs_remember :: proc(ui: ^Ui_State) {
 // Select the hit's chat and hand the message id to the frame loop,
 // which centers the row once the new timeline has laid out.
 gs_jump :: proc(ui: ^Ui_State, client: ^marmot.Client, group, msg_id: string) {
+	if notes_unverified(ui, group) {return}
+	source := notes_have_group(ui, group) ? strings.clone(group) : ""
+	group := notes_destination(ui, group)
 	id := strings.clone(msg_id)
 	gs_close(ui)
 	chat_index := -1
@@ -464,12 +540,13 @@ gs_jump :: proc(ui: ^Ui_State, client: ^marmot.Client, group, msg_id: string) {
 	}
 	if chat_index < 0 {
 		delete(id)
+		delete(source)
 		return
 	}
 	select_chat(ui, client, chat_index)
 	ui.page = .Chats
-	delete(ui.jump_id)
-	ui.jump_id = id
+	jump_clear(ui)
+	ui.jump_id, ui.jump_group = id, source
 	ui.reading_pending = {}
 	ui.gs_jump_pending = true
 	ui.scroll_pending = false
@@ -480,14 +557,15 @@ gs_jump :: proc(ui: ^Ui_State, client: ^marmot.Client, group, msg_id: string) {
 gs_seek_jump :: proc(ui: ^Ui_State) -> bool {
 	if !ui.gs_jump_pending {return false}
 	for msg in ui.messages {
-		if msg.id == ui.jump_id {
-			if thread_cur(ui) != msg.thread_of {
+		if msg.id == ui.jump_id && (ui.jump_group == "" || msg.group == ui.jump_group) {
+			if thread_cur(ui) != msg.thread_of ||
+			   (msg.thread_of != "" && thread_source(ui) != msg.group) {
 				thread_clear(ui)
-				if msg.thread_of != "" {thread_push(ui, msg.thread_of)}
+				if msg.thread_of != "" {thread_push(ui, msg.thread_of, msg.group)}
 				ui.scroll_pending = false
 				return true // the next layout must render the selected thread
 			}
-			gs_flash_jump(ui, msg.id)
+			gs_flash_jump(ui, msg.id, msg.group)
 			ui.gs_jump_pending = false
 			return false
 		}
@@ -510,15 +588,19 @@ GS_ATTACHMENT_LABELS := [6]string {
 }
 
 @(private)
-gs_flash_jump :: proc(ui: ^Ui_State, id: string) {
-	delete(ui.gs_flash_id)
-	ui.gs_flash_id = strings.clone(id)
+gs_flash_jump :: proc(ui: ^Ui_State, id: string, group := "") {
+	id, group := strings.clone(id), strings.clone(group)
+	delete(ui.gs_flash_id); delete(ui.gs_flash_group)
+	ui.gs_flash_id, ui.gs_flash_group = id, group
 	ui.gs_flash_until = rl.GetTime() + 2.5
 }
 
 @(private)
-gs_jump_glow :: proc(id: string) -> f32 {
-	if g_ui == nil || id == "" || id != g_ui.gs_flash_id {return 0}
+gs_jump_glow :: proc(id: string, group := "") -> f32 {
+	if g_ui == nil ||
+	   id == "" ||
+	   id != g_ui.gs_flash_id ||
+	   (g_ui.gs_flash_group != "" && group != g_ui.gs_flash_group) {return 0}
 	left := g_ui.gs_flash_until - rl.GetTime()
 	if left <= 0 {return 0}
 	anim_moving += 1
@@ -528,7 +610,14 @@ gs_jump_glow :: proc(id: string) -> f32 {
 // An archived destination is navigation state, not an unarchive operation.
 gs_keep_open_chat :: proc(ui: ^Ui_State, group: string) {
 	if group == "" {return}
+	if notes_unverified(ui, group) {return}
 	for chat in ui.chats {if chat.group_id == group {return}}
+	if group == ui.notes_archive.group_id {
+		copy := chat_clone(ui.notes_archive)
+		copy.search_only = true
+		append(&ui.chats, copy)
+		return
+	}
 	for source in ([][]Chat_Row_Ui{ui.gs_chats[:], ui.archived[:]}) {
 		for chat in source {
 			if chat.group_id != group {continue}
@@ -546,7 +635,8 @@ gs_chat_choices :: proc(ui: ^Ui_State) -> []Chat_Row_Ui {
 
 gs_chat_label :: proc(ui: ^Ui_State) -> string {
 	if ui.gs_group == "" {return tr("All chats")}
-	for chat in gs_chat_choices(ui) {if chat.group_id == ui.gs_group {return chat.title}}
+	group := notes_destination(ui, ui.gs_group)
+	for chat in gs_chat_choices(ui) {if chat.group_id == group {return chat.title}}
 	return ui.gs_group
 }
 
@@ -654,7 +744,14 @@ gs_filter_options :: proc(ui: ^Ui_State) {
 					selected ? ICON_CHECK : " ",
 					{font = FONT_ICON, size = 10, color = ACCENT},
 				)
-				nendo.text(label, {font = FONT_BODY, size = 12, color = TEXT, wrap = .None})
+				if nendo.box(nendo.id_local("GsOptionLabel"))(
+				{width = nendo.grow(), clip = {x = true}},
+				) {
+					nendo.text(label, {font = FONT_BODY, size = 12, color = TEXT, wrap = .None})
+				}
+				if ui.gs_picker == 2 && i > 1 && ui.gs_sender_match == .Ambiguous {
+					nendo.text(short_hex(key), {font = FONT_MONO, size = 10, color = TEXT_LO})
+				}
 				if hovered() {cursor_raise(.Pointer)}
 			}
 		}
@@ -681,7 +778,7 @@ gs_field :: proc(ui: ^Ui_State, id: string, buf: ^[dynamic]u8, hint: string, foc
 }
 
 gsearch_modal :: proc(ui: ^Ui_State) {
-	_, sender_valid := gs_sender_key(ui)
+	sender_valid := ui.gs_sender_match == .Matched
 	_, _, dates_valid := gs_dates(ui)
 	modal_width := modal_w(nendo.id("GsModal"), 560)
 	if nendo.box(nendo.id("GsModal"))(
@@ -866,6 +963,12 @@ gsearch_modal :: proc(ui: ^Ui_State) {
 					}
 				}
 			}
+			if single_pane() &&
+			   !ui.gs_filters_open &&
+			   ui.gs_error != "" &&
+			   (!sender_valid || !dates_valid) {
+				nendo.text(ui.gs_error, {font = FONT_BODY, size = 12, color = DANGER})
+			}
 			if !ui.gs_loading && ui.gs_error != "" && sender_valid && dates_valid {
 				nendo.text(ui.gs_error, {font = FONT_BODY, size = 12, color = DANGER})
 				settings_button("GsRetry", tr("Search again"))
@@ -916,14 +1019,15 @@ gsearch_modal :: proc(ui: ^Ui_State) {
 
 // Input while the modal is open; anything outside dismisses it.
 handle_gsearch :: proc(ui: ^Ui_State, client: ^marmot.Client) {
-	if rl.IsKeyPressed(.ESCAPE) {
+	if rl.IsKeyPressed(.ESCAPE) && !rl.ImeKeyOwned(.ESCAPE) {
 		if ui.gs_picker != 0 {ui.gs_picker = 0} else {gs_close(ui)}
 		return
 	}
 	if ui.gs_resume {
 		ui.gs_resume = false
-		ui.gs_loading = true
-		search_request(ui, client, .Global)
+		if ui.gs_error == "" || gs_catalog_stale(ui) {
+			search_request(ui, client, .Global, catalog_only = ui.gs_error != "")
+		}
 	}
 	if ui.gs_picker != 0 {
 		if mouse_released() {
@@ -937,6 +1041,7 @@ handle_gsearch :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 					delete(ui.gs_group); ui.gs_group = strings.clone(key)
 				case 2:
 					delete(ui.gs_sender); ui.gs_sender = strings.clone(key)
+					ui.gs_sender_explicit = key != ""
 					ed_set(ui, &ui.gs_sender_input, i == 0 ? "" : label)
 				case 3:
 					ui.gs_attachment = u32(i)
@@ -976,8 +1081,10 @@ handle_gsearch :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	) {ui.focus = .GSearch_Until; pasted = rl.IsMouseButtonPressed(.MIDDLE)}
 	fields := [?]Focus{.GSearch, .GSearch_Sender, .GSearch_Since, .GSearch_Until}
 	boxes := [?]string{"GsInput", "GsSenderInput", "GsSince", "GsUntil"}
-	if at, moved := tab_focus(fields[:], &ui.focus); moved {
-		scroll_into_view(nendo.id("GsBody"), nendo.id(boxes[at]))
+	if !rl.ImeKeyOwned(.TAB) {
+		if at, moved := tab_focus(fields[:], &ui.focus); moved {
+			scroll_into_view(nendo.id("GsBody"), nendo.id(boxes[at]))
+		}
 	}
 	buf: ^[dynamic]u8
 	#partial switch ui.focus {
@@ -990,12 +1097,18 @@ handle_gsearch :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	case .GSearch_Until:
 		buf = &ui.gs_until
 	}
+	changed := false
 	if buf != nil {
 		before := strings.clone(string(buf[:]), context.temp_allocator)
-		edit_text(ui, buf)
-		if pasted || string(buf[:]) != before {gs_refresh(ui, client)}
+		typed := edit_text(ui, buf)
+		changed = pasted || typed >= 0 || string(buf[:]) != before
+		if changed {
+			if buf == &ui.gs_sender_input {ui.gs_sender_explicit = false}
+			gs_refresh(ui, client)
+		}
 	}
-	if rl.IsKeyPressed(.ENTER) {
+	enter := !rl.ImeKeyOwned(.ENTER) && rl.IsKeyPressed(.ENTER)
+	if enter && !changed {
 		#partial switch ui.focus {
 		case .GSearch_Sender:
 			ui.focus = .GSearch_Since
@@ -1004,15 +1117,33 @@ handle_gsearch :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		case .GSearch_Until:
 			ui.focus = .GSearch
 		case .GSearch:
-			if !ui.gs_loading && ui.gs_error == "" && len(ui.gs_hits) > 0 {
+			if ui.gs_error == "" && len(ui.gs_hits) > 0 {
+				at := max(ui.gs_result - 1, 0)
+				if ui.gs_result != 0 && !gs_result_visible(at) {
+					gs_reveal_result(ui)
+					return
+				}
+				hit := &ui.gs_hits[at]
 				gs_remember(ui)
-				gs_jump(ui, client, ui.gs_hits[0].group, ui.gs_hits[0].msg_id)
+				gs_jump(ui, client, hit.group, hit.msg_id)
 				return
 			}
 		}
 	}
 
 	if !mouse_released() {
+		if !enter && !changed && ui.focus == .GSearch && ui.gs_error == "" && len(ui.gs_hits) > 0 {
+			down := rl.IsPlainKeyPressed(.DOWN, repeat = true) && !rl.ImeKeyOwned(.DOWN)
+			up := rl.IsPlainKeyPressed(.UP, repeat = true) && !rl.ImeKeyOwned(.UP)
+			if down != up {
+				if ui.gs_result == 0 {
+					ui.gs_result = down ? 1 : len(ui.gs_hits)
+				} else {
+					ui.gs_result = clamp(ui.gs_result + int(down) - int(up), 1, len(ui.gs_hits))
+				}
+				gs_reveal_result(ui)
+			}
+		}
 		return
 	}
 	for i in 0 ..< 6 {

@@ -3,8 +3,10 @@ package main
 import "core:encoding/json"
 import "core:fmt"
 import "core:mem"
+import "core:net"
 import "core:strings"
 import "core:thread"
+import "core:unicode"
 
 import marmot "../marmot"
 import "nendo"
@@ -18,6 +20,7 @@ Login_Method :: enum {
 	Create,
 	Bunker,
 	Pair,
+	Local, // a signer daemon on this computer (local_signer.odin)
 }
 @(private)
 LOGIN_FIELD_METHODS :: bit_set[Login_Method]{.Import, .Bunker, .Pair}
@@ -102,6 +105,7 @@ nip46_restore :: proc(client: ^marmot.Client) {
 		row := accounts.items[i]
 		if !row.external_signing || row.signed_out {continue}
 		account := string(row.account_id_hex)
+		if local_signer_restore(client, account) {continue}
 		item := new(Nip46_Account)
 		item.account, item.client = strings.clone(account), client
 		item.state.state = strings.clone("connecting")
@@ -257,9 +261,7 @@ nip46_label :: proc(state: string) -> string {
 nip46_auth_url :: proc(ui: ^Ui_State, url: string) {
 	if !strings.has_prefix(url, "https://") && !strings.has_prefix(url, "http://") {return}
 	// Approval is always explicit, never launched by receiving an event.
-	delete(
-		ui.link_url,
-	); ui.link_url = strings.clone(url); ui.link_trust = false; ui.link_open = true
+	ask_link(ui, url)
 }
 
 // detail is MDK's NIP-46 error text, from state JSON or last_error.
@@ -275,7 +277,8 @@ nip46_detail :: proc(detail: string) -> string {
 		return tr("Your signer is unavailable.")
 	case "remote signer disconnected":
 		return tr("Your signer is disconnected.")
-	case "NIP-46 permissions require explicit approval":
+	case "NIP-46 permissions require explicit approval",
+	     "remote signer permissions require approval":
 		return tr("Allow the signer permissions to continue.")
 	case "remote signer request cancelled":
 		return tr("The signer request was cancelled.")
@@ -287,17 +290,21 @@ nip46_detail :: proc(detail: string) -> string {
 		return tr("Couldn't reach your signer. Please try again.")
 	case "remote signer identity or signed event mismatch":
 		return tr("Couldn't verify your signer. Reconnect to the intended signer.")
-	case "remote signer method unsupported":
+	case "remote signer method unsupported", "remote signer does not support the method":
 		return tr(
 			"Couldn't complete the signer request. Use a signer that supports this operation.",
 		)
-	case "remote signer request queue full":
+	case "remote signer request queue full", "remote signer is busy":
 		return tr("Couldn't send the signer request. Wait a moment and try again.")
-	case "NIP-46 credential storage failed":
+	case "NIP-46 credential storage failed", "remote signer credential storage failed":
 		return tr("Couldn't save your signer session in the encrypted vault. Please try again.")
+	case "invalid NIP-46 process proxy configuration", "invalid proxy configuration":
+		return tr("Check your proxy settings and try again.")
 	case "invalid NIP-46 configuration or protocol response",
 	     "NIP-46 relay publication failed",
-	     "no matching active NIP-46 request":
+	     "remote signer request publication failed",
+	     "no matching active NIP-46 request",
+	     "remote signer request not found":
 		return tr("Couldn't complete the signer request. Please try again.")
 	}
 	return detail
@@ -339,6 +346,13 @@ nip46_grants_ui :: proc(grants: Nip46_Grants) {
 
 @(private)
 nip46_status_ui :: proc(ui: ^Ui_State, account: string, index: u32) {
+	if local := local_signer_find(account); local != nil {
+		nendo.text(
+			fmt.tprintf(tr("Signs through %s"), local_signer_label(local.name)),
+			{font = FONT_BODY, size = 11, color = TEXT_DIM},
+		)
+		return
+	}
 	item := nip46_find(account)
 	if item ==
 	   nil {nendo.text(tr("Signer unavailable. Reconnect from Add account."), {font = FONT_BODY, size = 11, color = TEXT_DIM}); return}
@@ -355,6 +369,93 @@ login_pair_clear :: proc(ui: ^Ui_State) {
 	if ui.login_qr != nil {rl.UnloadTexture(ui.login_qr^); free(ui.login_qr); ui.login_qr = nil}
 	session_string_forget(&ui.login_uri)
 }
+
+@(private = "file")
+bunker_onion_policy :: proc(client: ^marmot.Client, input: string) -> Relay_Onion_Policy {
+	for ch in input {
+		if unicode.is_control(ch) {return .Other}
+	}
+	input := strings.trim(input, " ")
+	query_at := strings.index_byte(input, '?')
+	scheme :: "bunker://"
+	if query_at != len(scheme) + 64 ||
+	   len(input) > 40 * 1024 ||
+	   !strings.has_prefix(input, scheme) ||
+	   strings.contains(input, "#") {return .Other}
+	for digit in input[len(scheme):query_at] {
+		if !(digit >= '0' && digit <= '9') &&
+		   !(digit >= 'a' && digit <= 'f') &&
+		   !(digit >= 'A' && digit <= 'F') {return .Other}
+	}
+	query := input[query_at + 1:]
+	policy: Relay_Onion_Policy
+	relay_count := 0
+	secret_present := false
+	for pair in strings.split_iterator(&query, "&") {
+		if pair == "" {continue}
+		equals := strings.index_byte(pair, '=')
+		if equals < 0 {return .Other}
+		key := pair[:equals]
+		if strings.contains(key, "%") {
+			decoded, ok := net.percent_decode(key, context.temp_allocator)
+			if !ok {return .Other}
+			key = decoded
+		}
+		if key != "secret" && key != "relay" {return .Other}
+		value := pair[equals + 1:]
+		if key == "relay" {value, _ = strings.replace_all(value, "+", " ", context.temp_allocator)}
+		decoded: string
+		if strings.contains(value, "%") {
+			if strings.contains(value, "%%") {return .Other}
+			ok: bool
+			decoded, ok = net.percent_decode(value, context.temp_allocator)
+			if !ok {return .Other}
+			value = decoded
+		}
+		defer mem.zero_slice(transmute([]u8)decoded)
+		for ch in value {
+			if unicode.is_control(ch) || ch == '\uFFFD' {return .Other}
+		}
+		if key == "secret" {
+			if value == "" || len(value) > 1024 || secret_present {return .Other}
+			secret_present = true
+			continue
+		}
+		relay_count += 1
+		if value == "" || len(value) > 2048 || relay_count > 16 {return .Other}
+		relay_policy := relay_onion_policy(client, value)
+		if relay_policy == .Invalid {return .Invalid}
+		if relay_policy == .Malformed || policy == .Other {
+			policy = relay_policy
+		}
+	}
+	return policy
+}
+
+@(private)
+signer_relay_warning :: proc(
+	client: ^marmot.Client,
+	method: Login_Method,
+	input: string,
+) -> string {
+	if strings.trim_space(input) == "" {return ""}
+	policy :=
+		method == .Bunker ? bunker_onion_policy(client, input) : relay_onion_policy(client, input)
+	switch policy {
+	case .Onion:
+		return tr(
+			"Couldn't use this signer relay. Remote signing doesn't support onion relays, even with a SOCKS5 proxy. Choose another relay.",
+		)
+	case .Malformed:
+		return tr(
+			"Couldn't use that signer relay. Enter a valid address such as wss://relay.example.com.",
+		)
+	case .Other, .Invalid:
+		return ""
+	}
+	return ""
+}
+
 // Opens the session offline and stops on the permission review; the
 // sign-in worker approves, pairs and connects after "Allow and connect".
 @(private)

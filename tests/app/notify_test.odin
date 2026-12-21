@@ -1,12 +1,15 @@
-// The desktop-notification gate: only a fresh, unmuted, incoming chat
-// message the user isn't looking at gets announced, and only once.
+// The desktop-notification gate: only a fresh incoming chat message the
+// user isn't looking at, and that the chat's mode allows, gets announced,
+// and only once.
 // Run: ODIN_ROOT=build/odin-root tests/odin.sh app
 package main
 
-import "core:fmt"
+import marmot "../marmot"
+import "base:runtime"
 import "core:mem"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import "core:thread"
 import "core:time"
@@ -24,8 +27,20 @@ notify_gate :: proc(t: ^testing.T) {
 	off := base; off.enabled = false
 	testing.expect(t, !should_notify(off), "master toggle off")
 
-	muted := base; muted.muted = true
-	testing.expect(t, !should_notify(muted), "muted chat")
+	quiet := base; quiet.mode = .Nothing
+	testing.expect(t, !should_notify(quiet), "Nothing silences ordinary messages")
+	quiet.mention = true
+	testing.expect(t, !should_notify(quiet), "Nothing silences mentions")
+
+	mentions := base; mentions.mode = .Mentions
+	testing.expect(t, !should_notify(mentions), "Only mentions skips ordinary messages")
+	mentions.mention = true
+	testing.expect(t, should_notify(mentions), "Only mentions alerts on a mention")
+	mentions.focused, mentions.viewing = true, true
+	testing.expect(t, !should_notify(mentions), "a mention in the open, focused chat is seen")
+
+	all := base; all.mention = true
+	testing.expect(t, should_notify(all), "All messages alerts on a mention")
 
 	mine := base; mine.from_me = true
 	testing.expect(t, !should_notify(mine), "own send")
@@ -60,6 +75,144 @@ notify_gate :: proc(t: ^testing.T) {
 	testing.expect(t, should_notify(other), "focused on a different chat")
 }
 
+// Only mentions and All messages belong to one account and chat and
+// survive a restart. MDK's mute outranks them; chats muted with the old
+// local list read as Nothing until a choice replaces it.
+@(test)
+notify_mode_choice :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	sync.lock(&test_home_lock)
+	defer sync.unlock(&test_home_lock)
+	home, err := os.make_directory_temp("", "wn-notify-mode", context.temp_allocator)
+	if !testing.expect_value(t, err, nil) {return}
+	defer os.remove_all(home)
+	old_home := settings_test_dir
+	settings_test_dir = home
+	defer settings_test_dir = old_home
+
+	ui: Ui_State
+	ui.prefs.zoom_pct = 100
+	ui.account_ref = "alice"
+	chat := Chat_Row_Ui {
+		group_id = "group",
+	}
+	testing.expect_value(t, chat_notify_mode(&ui, chat, 0), Chat_Notify_Mode.All)
+	ui.prefs.muted_ids["group"] = true
+	testing.expect_value(t, chat_notify_mode(&ui, chat, 0), Chat_Notify_Mode.Nothing)
+
+	chat_notify_mode_store(&ui, "group", .Mentions)
+	testing.expect_value(t, chat_notify_mode(&ui, chat, 0), Chat_Notify_Mode.Mentions)
+	timed := chat
+	timed.native_muted, timed.has_muted_until, timed.muted_until = true, true, 100
+	testing.expect_value(t, chat_notify_mode(&ui, timed, 99), Chat_Notify_Mode.Nothing)
+	testing.expect_value(t, chat_notify_mode(&ui, timed, 100), Chat_Notify_Mode.Mentions)
+	timed.has_muted_until = false
+	testing.expect_value(t, chat_notify_mode(&ui, timed, 100), Chat_Notify_Mode.Nothing)
+
+	ui.account_ref = "bob"
+	testing.expect_value(t, chat_notify_mode(&ui, chat, 0), Chat_Notify_Mode.Nothing)
+	// Muting records All messages, so an unmute from a linked device
+	// brings alerts back instead of the legacy local mute.
+	chat_notify_mode_store(&ui, "group", .Nothing)
+	testing.expect_value(t, chat_notify_mode(&ui, chat, 0), Chat_Notify_Mode.All)
+
+	loaded: Ui_State
+	load_settings(&loaded, .Preferences)
+	loaded.account_ref = "alice"
+	testing.expect_value(t, chat_notify_mode(&loaded, chat, 0), Chat_Notify_Mode.Mentions)
+	loaded.account_ref = "bob"
+	testing.expect_value(t, chat_notify_mode(&loaded, chat, 0), Chat_Notify_Mode.All)
+	loaded.account_ref = "carol"
+	testing.expect_value(t, chat_notify_mode(&loaded, chat, 0), Chat_Notify_Mode.Nothing)
+}
+
+// Nothing writes MDK's chat mute through marmot-c and Only mentions clears
+// it; both hold after the chat list is read back from MDK.
+// Run alone: tests/odin.sh app -- -tests:notify_mode_sync
+@(test)
+notify_mode_sync :: proc(t: ^testing.T) {
+	if !test_isolated() {return}
+	context.allocator = runtime.default_context().allocator
+	dir, err := os.make_directory_temp("", "wn-notify-sync-*", context.temp_allocator)
+	if !testing.expect_value(t, err, nil) {return}
+	defer os.remove_all(dir)
+	settings_test_dir = dir
+	defer settings_test_dir = ""
+	previous_home := data_home
+	data_home = dir
+	defer {vault_lock(); data_home = previous_home}
+	if !testing.expect_value(t, vault_create("disposable-test-password"), Vault_Err.None) {return}
+	relays := []cstring{TEST_RELAY}
+	client, account := test_client_reopen(t, dir, relays)
+	if client == nil {return}
+	defer delete(account)
+	defer marmot.client_free(client)
+	created: ^marmot.Group_Creation_Result
+	account_c := strings.clone_to_cstring(account, context.temp_allocator)
+	status := marmot.create_group(client, account_c, "Busy group", nil, 0, "", &created)
+	if !testing.expect(t, status == .OK, marmot.last_error()) {return}
+	group := strings.clone(string(created.group_id_hex))
+	defer delete(group)
+	marmot.group_creation_free(created)
+
+	ui := Ui_State {
+		selected      = -1,
+		row_menu      = -1,
+		member_menu   = -1,
+		audit_scanned = true,
+	}
+	ui.prefs = default_prefs()
+	ui.prefs.zoom_pct = 100
+	ui.account_ref = account
+	g_ui, g_prefs = &ui, &ui.prefs
+	defer {g_ui, g_prefs = nil, nil}
+	reload :: proc(
+		t: ^testing.T,
+		client: ^marmot.Client,
+		ui: ^Ui_State,
+		group: string,
+	) -> ^Chat_Row_Ui {
+		if !testing.expect(t, chat_list_now(client, ui.account_ref, ui)) {return nil}
+		for &chat in ui.chats {
+			if chat.group_id == group {return &chat}
+		}
+		testing.expect(t, false, "the new group is listed")
+		return nil
+	}
+	chat := reload(t, client, &ui, group)
+	if chat == nil {return}
+	testing.expect_value(t, chat_notify_mode(&ui, chat^, notify_now_ms()), Chat_Notify_Mode.All)
+
+	chat_notify_mode_choose(&ui, client, chat^, .Nothing)
+	testing.expect_value(t, ui.client_status, "")
+	testing.expect_value(
+		t,
+		chat_notify_mode(&ui, chat^, notify_now_ms()),
+		Chat_Notify_Mode.Nothing,
+	)
+	if chat = reload(t, client, &ui, group); chat == nil {return}
+	testing.expect(t, chat.native_muted, "MDK keeps the mute")
+	testing.expect_value(
+		t,
+		chat_notify_mode(&ui, chat^, notify_now_ms()),
+		Chat_Notify_Mode.Nothing,
+	)
+
+	chat_notify_mode_choose(&ui, client, chat^, .Mentions)
+	testing.expect_value(
+		t,
+		chat_notify_mode(&ui, chat^, notify_now_ms()),
+		Chat_Notify_Mode.Mentions,
+	)
+	if chat = reload(t, client, &ui, group); chat == nil {return}
+	testing.expect(t, !chat.native_muted, "Only mentions clears the MDK mute")
+	testing.expect_value(
+		t,
+		chat_notify_mode(&ui, chat^, notify_now_ms()),
+		Chat_Notify_Mode.Mentions,
+	)
+}
+
 @(test)
 notify_mark_dedupes :: proc(t: ^testing.T) {
 	notify_mark("g1", "m1")
@@ -74,56 +227,13 @@ notify_mark_dedupes :: proc(t: ^testing.T) {
 when ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android {
 	@(test)
 	notify_test_send :: proc(t: ^testing.T) {
-		if !test_isolated("notify_test_send") {return}
-		dir, err := os.make_directory_temp("", "wn-notify-test", context.temp_allocator)
-		if !testing.expect_value(t, err, nil) {return}
-		defer os.remove_all(dir)
-
-		bin := fmt.tprintf("%s/bin", dir)
-		log_path := fmt.tprintf("%s/notify.log", dir)
-		if !testing.expect_value(t, os.make_directory(bin), nil) {return}
-
-		mode := os.Permissions{.Read_User, .Write_User, .Execute_User}
-		notify_script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$WN_NOTIFY_LOG\"\nexit \"${WN_NOTIFY_EXIT:-0}\"\n"
-		fail_audio := "#!/bin/sh\necho 'audio unavailable' >&2\nexit 1\n"
-		noisy_sh := "#!/bin/sh\necho 'shell stderr' >&2\nexec /bin/sh \"$@\"\n"
-		if !testing.expect_value(
-			   t,
-			   os.write_entire_file(
-				   fmt.tprintf("%s/notify-send", bin),
-				   transmute([]u8)notify_script,
-				   mode,
-			   ),
-			   nil,
-		   ) ||
-		   !testing.expect_value(
-				   t,
-				   os.write_entire_file(
-					   fmt.tprintf("%s/paplay", bin),
-					   transmute([]u8)fail_audio,
-					   mode,
-				   ),
-				   nil,
-			   ) ||
-		   !testing.expect_value(
-				   t,
-				   os.write_entire_file(
-					   fmt.tprintf("%s/canberra-gtk-play", bin),
-					   transmute([]u8)fail_audio,
-					   mode,
-				   ),
-				   nil,
-			   ) {
-			return
-		}
-
-		old_path := os.get_env("PATH", context.temp_allocator)
-		os.set_env("PATH", fmt.tprintf("%s:%s", bin, old_path))
-		os.set_env("WN_NOTIFY_LOG", log_path)
+		if !test_isolated() {return}
+		// Never contact the user's desktop in this isolated worker test.
+		old := os.get_env("DBUS_SESSION_BUS_ADDRESS", context.temp_allocator)
+		os.set_env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/dev/null")
 		defer {
-			if old_path == "" {os.unset_env("PATH")} else {os.set_env("PATH", old_path)}
-			os.unset_env("WN_NOTIFY_LOG")
-			os.unset_env("WN_NOTIFY_EXIT")
+			if old !=
+			   "" {os.set_env("DBUS_SESSION_BUS_ADDRESS", old)} else {os.unset_env("DBUS_SESSION_BUS_ADDRESS")}
 		}
 
 		track: mem.Tracking_Allocator
@@ -136,40 +246,11 @@ when ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android {
 			prefs = {notify_desktop = true, notify_sound = true, notify_preview = true},
 		}
 
-		// Exercise spawn_cmd under a tracking allocator, both when a compound
-		// background command fails and when sh itself writes to stderr.
-		testing.expect(t, do_notify(&ui, "Alice", "Hello"))
-		if !testing.expect_value(
-			t,
-			os.write_entire_file(fmt.tprintf("%s/sh", bin), transmute([]u8)noisy_sh, mode),
-			nil,
-		) {
-			return
-		}
 		testing.expect(t, do_notify(&ui, "Alice", "Hello"))
 
 		notify_test_start(&ui)
 		testing.expect(t, notify_test_pending)
 		testing.expect(t, !notify_test_enabled(&ui))
-		for _ in 0 ..< 500 {
-			notify_test_tick(&ui)
-			if !notify_test_pending {break}
-			time.sleep(2 * time.Millisecond)
-		}
-		testing.expect(t, !notify_test_pending)
-		testing.expect_value(t, notify_test_result, Notify_Test_Result.Accepted)
-		logged, read_err := os.read_entire_file(log_path, context.temp_allocator)
-		testing.expect_value(t, read_err, nil)
-		testing.expect(
-			t,
-			strings.contains(
-				string(logged),
-				"Test notification\nThis is what a message alert looks like.\n",
-			),
-		)
-
-		os.set_env("WN_NOTIFY_EXIT", "1")
-		notify_test_start(&ui)
 		for _ in 0 ..< 500 {
 			notify_test_tick(&ui)
 			if !notify_test_pending {break}

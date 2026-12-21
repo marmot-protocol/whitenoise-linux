@@ -1,7 +1,6 @@
 package main
 
 import marmot "../marmot"
-import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -44,31 +43,8 @@ chat_markdown_reading_preview :: proc(t: ^testing.T) {
 	ui.blocked = make(map[string]bool, context.temp_allocator)
 	ui.blocked["blocked"] = true
 	g_ui = &ui
-	dir, err := os.make_directory_temp("/tmp", "wn-chat-preview-*", context.temp_allocator)
-	if !testing.expect_value(t, err, nil) {return}
-	defer os.remove_all(dir)
-	deployment: ^marmot.Deployment
-	if !testing.expect_value(
-		t,
-		marmot.deployment_white_noise(&deployment),
-		marmot.Status.OK,
-	) {return}
-	defer marmot.deployment_free(deployment)
-	client: ^marmot.Client
-	store := vault_secret_store()
-	if !testing.expect_value(
-		t,
-		marmot.client_new_with_secret_store(
-			strings.clone_to_cstring(dir, context.temp_allocator),
-			nil,
-			0,
-			&store,
-			deployment,
-			&client,
-		),
-		marmot.Status.OK,
-	) {return}
-	defer marmot.client_free(client)
+	client, _ := temp_test_client(t)
+	if client == nil {return}
 	for tc in ([]struct {
 			body, want: string,
 		}{{"**not-bold** and [a link](https://example.com)", "not-bold and a link"}, {"# Heading\n\nFirst *paragraph*.\n\n> Quoted **words**\n\n- one\n- two\n\n```text\n**literal** [code](url)\n```", "Heading First paragraph. Quoted words one two **literal** [code](url)"}, {"first  \nsecond\n\n`**inline code**`", "first second **inline code**"}, {"| **Name** | Value |\n| --- | --- |\n| [label](https://example.com) | `raw()` |", "Name Value label raw()"}, {strings.concatenate({"**Visible**", secret_fixture("[hidden payload](https://secret.example)")}, context.temp_allocator), "Visible"}, {secret_fixture("**Only hidden payload**"), ""}, {strings.concatenate({"[", strings.repeat("日", 100, context.temp_allocator), "](https://example.com)"}, context.temp_allocator), strings.concatenate({strings.repeat("日", 85, context.temp_allocator), "…"}, context.temp_allocator)}, {"Location: https://maps.google.com/maps?q=51.5074,-0.1278", "Shared location"}, {"Meet at https://maps.google.com/maps?q=51.5074,-0.1278 at noon", "Meet at Shared location at noon"}, {"Location: https://example.com/maps?q=51.5074,-0.1278", "Location: https://example.com/maps?q=51.5074,-0.1278"}}) {

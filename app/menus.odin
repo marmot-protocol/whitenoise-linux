@@ -8,11 +8,38 @@ import "nendo"
 import rl "sdlrl"
 
 @(private)
-message_url :: proc(msg: Msg_Ui) -> string {
-	for i in 0 ..< len(msg.body) {
-		if _, url, ok := url_at(msg.body, i); ok {return url}
+message_link :: proc(msg: Msg_Ui) -> Inline_Link {
+	for block in msg.blocks {
+		switch block.kind {
+		case .Code, .Math, .Rule:
+		case .Table:
+			for row, r in block.cells {
+				for cell, c in row {
+					if link := first_body_link(
+						cell,
+						block.cell_fonts[r][c],
+						block.cell_links[r][c][:],
+					); link.url != "" {return link}
+				}
+			}
+		case .Para, .Quote, .Heading, .List_Item, .Image:
+			if link := first_body_link(block.text, block.fonts, block.links[:]);
+			   link.url != "" {return link}
+		}
 	}
-	return ""
+	if len(msg.blocks) == 0 {
+		cover, _ := hidden_message(msg.body)
+		return first_body_link(cover, "", nil)
+	}
+	return {}
+}
+
+@(private = "file")
+first_body_link :: proc(text, fonts: string, links: []Inline_Link) -> Inline_Link {
+	for link in body_link_runs(text, fonts, links, 0, .Text) {
+		if link.url != "" {return link}
+	}
+	return {}
 }
 
 ctx_item :: proc(
@@ -254,7 +281,9 @@ context_menu :: proc(ui: ^Ui_State, msg: Msg_Ui) {
 			nendo.text(msg.at_full, {font = FONT_BODY, size = 11, color = TEXT_DIM})
 		}
 		if !msg.deleted {
-			if ui.selected < 0 || !ui.chats[ui.selected].archived {
+			reinitialized := message_group_reinitialized(ui, msg.group)
+			read_only := reinitialized || (ui.selected >= 0 && ui.chats[ui.selected].archived)
+			if !read_only {
 				if nendo.box(nendo.id("CtxStrip"))(
 				{
 					width = nendo.grow(),
@@ -315,7 +344,6 @@ context_menu :: proc(ui: ^Ui_State, msg: Msg_Ui) {
 				}
 
 			}
-			read_only := ui.selected >= 0 && ui.chats[ui.selected].archived
 			if !read_only &&
 			   !single_pane() {ctx_item("CtxReact", ICON_SMILE, tr("Add reaction"), menu = ui)}
 			if has_reaction_senders(msg.reactions[:]) {
@@ -324,8 +352,13 @@ context_menu :: proc(ui: ^Ui_State, msg: Msg_Ui) {
 			if !read_only && len(msg.thread_of) == 0 {
 				ctx_item("CtxReply", ICON_REPLY, tr("Reply"), menu = ui)
 			}
-			if msg.id != thread_cur(ui) {
-				ctx_item("CtxThread", ICON_COMMENTS, tr("Reply in thread"), menu = ui)
+			if msg.id != thread_cur(ui) || msg.group != thread_source(ui) {
+				ctx_item(
+					"CtxThread",
+					ICON_COMMENTS,
+					tr(reinitialized ? N_("View thread") : N_("Reply in thread")),
+					menu = ui,
+				)
 			}
 			if !read_only && message_can_edit(msg) {
 				ctx_item("CtxEdit", ICON_PENCIL, tr("Edit message"), menu = ui)
@@ -337,11 +370,11 @@ context_menu :: proc(ui: ^Ui_State, msg: Msg_Ui) {
 						ctx_item("CtxTranslate", ICON_COMMENTS, tr("Translate"), menu = ui)
 					}
 				}
-				if ui.prefs.tts_enabled {
+				if TTS_AVAILABLE && ui.prefs.tts_enabled {
 					ctx_item("CtxRead", ICON_COMMENTS, tr("Read aloud"), menu = ui)
 				}
 			}
-			if message_url(msg) != "" {
+			if message_link(msg).url != "" {
 				ctx_item("CtxCopyLink", ICON_COPY, tr("Copy link"), menu = ui)
 				ctx_item("CtxOpenLink", ICON_GLOBE, tr("Open link"), menu = ui)
 			}
@@ -357,6 +390,7 @@ context_menu :: proc(ui: ^Ui_State, msg: Msg_Ui) {
 					menu = ui,
 				)
 			}
+			ctx_item("CtxDetails", ICON_INFO, tr("Message details"), menu = ui)
 			if !read_only {
 				if nendo.box(nendo.id("CtxDangerRule"))(
 				{

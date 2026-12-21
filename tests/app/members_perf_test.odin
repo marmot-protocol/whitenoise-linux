@@ -14,10 +14,10 @@ import "core:time"
 import "nendo"
 import rl "sdlrl"
 
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -o:speed -define:WN_PERF=true -define:ODIN_TEST_NAMES=large_group_layout
+// SDL_VIDEODRIVER=dummy tests/odin.sh app -o:speed -- -tests:large_group_layout
 @(test)
 large_group_layout :: proc(t: ^testing.T) {
-	when !#config(WN_PERF, false) {return}
+	if !test_isolated(.Benchmark) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1200, 800, "Large group regression")
 	defer rl.CloseWindow()

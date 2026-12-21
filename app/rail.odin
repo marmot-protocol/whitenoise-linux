@@ -36,16 +36,12 @@ rail_content :: proc(ui: ^Ui_State, page: Page) {
 	},
 	) {
 		// The header counts what the chat list below shows.
-		chat_rows: []int
 		inbox: []Inbox_Row
 		chat_total: int
 		if page == .Chats {
 			lookup: Folder_Lookup
 			if ui.chat_folder != "" {lookup = folder_lookup(ui)}
-			chat_rows, chat_total = chat_rail_matches(ui, lookup)
-			archive_count: int
-			inbox, archive_count = inbox_folder_rows(ui, chat_rows, lookup)
-			chat_total += archive_count
+			inbox, chat_total = inbox_filter_rows(ui, lookup)
 		}
 		contact_rows: []Contact_Order
 		if page == .Contacts {
@@ -55,7 +51,6 @@ rail_content :: proc(ui: ^Ui_State, page: Page) {
 		if page == .Profile {
 			profile_rail(ui)
 		} else {
-			// Section header: CHATS/CONTACTS count + new-chat button.
 			if nendo.box(nendo.id("RailHead"))(
 			{
 				width = nendo.grow(),
@@ -122,19 +117,10 @@ rail_content :: proc(ui: ^Ui_State, page: Page) {
 					) {
 						nendo.text(ICON_SEARCH, {font = FONT_ICON, size = 12, color = TEXT_DIM})
 					}
-					if nendo.box(nendo.id("NewChatBtn"))(
-					{
-						width = nendo.fit(min = tap_size() ? tap_min() : 0),
-						height = nendo.fit(min = tap_size() ? tap_min() : 0),
-						padding = {left = 8, right = 8, top = 3, bottom = 3},
-						align = {x = .Center, y = .Center},
-						color = hovered() ? HOVER : {},
-						radius = rr(7),
-					},
-					) {
-						nendo.text("+", {font = FONT_TITLE, size = 18, color = ACCENT})
-					}
 				}
+			}
+			if page == .Chats {
+				login_button("NewChatBtn", tr("New chat"), primary = true)
 			}
 			// Chat filter.
 			if nendo.box(nendo.id("FilterBox"))(
@@ -154,7 +140,7 @@ rail_content :: proc(ui: ^Ui_State, page: Page) {
 					ui,
 					"FilterBox",
 					&ui.sidebar_filter,
-					page == .Contacts ? tr("Search contacts...") : tr("Search messages..."),
+					page == .Contacts ? tr("Search contacts...") : tr("Search chats and messages"),
 					ui.focus == .Filter,
 					13,
 					TEXT_LO,
@@ -233,7 +219,14 @@ rail_content :: proc(ui: ^Ui_State, page: Page) {
 		compact_empty_contacts := page == .Contacts && single_pane() && len(ui.contacts) == 0
 		if page == .Contacts && logged_in && !rail_narrow(ui) {
 			empty := contacts_empty(len(ui.contacts), len(contact_rows), len(ui.sidebar_filter))
-			if empty != .None {
+			loading := empty == .No_Contacts && contacts_job != nil
+			if loading {
+				nendo.text(
+					tr("Loading your contacts"),
+					{font = FONT_BODY, size = 13, color = TEXT_DIM},
+				)
+				busy_bar("ContactsRailBusy")
+			} else if empty != .None {
 				nendo.text(
 					empty == .No_Matches ? tr("No matching contacts") : tr("No contacts yet"),
 					{font = FONT_BODY, size = 13, color = TEXT_DIM},
@@ -244,7 +237,7 @@ rail_content :: proc(ui: ^Ui_State, page: Page) {
 					micro_button("ContactsClearSearch", tr("Clear search"))
 				}
 			}
-			if empty == .No_Contacts && !compact_empty_contacts {
+			if empty == .No_Contacts && !loading && !compact_empty_contacts {
 				nendo.text(
 					tr(
 						"Add someone from their profile or paste their npub above. You can also import a contacts CSV or JSON export.",

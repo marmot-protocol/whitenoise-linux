@@ -135,6 +135,7 @@ unsupported_event_card :: proc(
 @(private)
 Event_Data_View :: struct {
 	id, title, sender, at: string,
+	group:                 string,
 	source:                Event_Data_Source,
 	fields:                []Event_Data_Field,
 }
@@ -175,10 +176,12 @@ event_data_open :: proc(
 	view: ^Event_Data_View,
 	source: Event_Data_Source,
 	id, title, sender, at: string,
+	group := "",
 ) {
 	event_data_close(view)
 	view^ = {
 		id     = strings.clone(id),
+		group  = strings.clone(group),
 		title  = strings.clone(title),
 		sender = strings.clone(sender),
 		at     = strings.clone(at),
@@ -200,7 +203,7 @@ event_data_record :: proc(view: ^Event_Data_View) -> (Event_Data_Record, bool) {
 		card := nev_cards[view.id]
 		return {card.id, card.pubkey, card.content, u64(card.kind), card.tags}, card.raw != ""
 	}
-	record := timeline_record(view.id)
+	record := timeline_record(view.group, view.id)
 	if record == nil || record.deleted {return {}, false}
 	return {
 			view.id,
@@ -215,7 +218,7 @@ event_data_record :: proc(view: ^Event_Data_View) -> (Event_Data_Record, bool) {
 @(private)
 event_data_json :: proc(view: ^Event_Data_View) -> string {
 	if view.source == .Linked {return nev_cards[view.id].raw}
-	if record := timeline_record(view.id); record != nil && !record.deleted {
+	if record := timeline_record(view.group, view.id); record != nil && !record.deleted {
 		return record_json(record, context.temp_allocator)
 	}
 	return ""
@@ -234,7 +237,7 @@ handle_event_data :: proc(ui: ^Ui_State) {
 
 @(private)
 event_data_close :: proc(view: ^Event_Data_View) {
-	for text in ([4]^string{&view.id, &view.title, &view.sender, &view.at}) {
+	for text in ([5]^string{&view.id, &view.group, &view.title, &view.sender, &view.at}) {
 		session_string_forget(text)
 	}
 	for &field in view.fields {

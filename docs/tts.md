@@ -8,19 +8,17 @@ Read aloud speaks messages with a local Supertonic 3 model. No message text is s
 
 ## Turn it on and pick a voice
 
-Enable **Read aloud** in **Settings > Language & speech**. Each voice has a row with its selection state, description, download status and **Preview** button.
+Enable **Read aloud** in **Settings > Language & speech**. Voices are grouped as female and male and named for how they sound.
 
 - **Preview does three things at once.** It selects that voice, downloads any missing files, and reads a sample in your app's language (English if unsupported).
-- **Stop reading cancels whatever is running.** That covers downloads, preparation or playback.
-- **The voice IDs follow the upstream sorted order.** F1–F5, then M1–M5.
+- **Stop reading cancels preparation or playback**, including a download started by a preview or message.
 
 ## One download serves every voice
 
-The first request downloads about 145 MB. One Supertonic 3 model and voice pack serve all ten voices and 31 languages.
+Choose **Download model** in the **Speech model** card to fetch about 145 MB without playing audio. One model serves all ten voices and 31 languages.
 
-- **Progress shows in two places.** The model row shows aggregate download progress; voice rows show the shared voice pack's status.
-- **Files are verified at 100%.** Downloaded files are checked against pinned SHA-256 hashes before being made available.
-- **Retry with Preview.** Failed downloads can be retried with Preview, and interrupted partial files are replaced on retry.
+- The card shows download progress. The files are checked before they can be used.
+- Choose **Retry download** if the download fails, or **Cancel download** to stop it.
 - **Models live under `<data-dir>/tts/<model-revision>/`.**
 
 ## Which language a message is read in
@@ -59,7 +57,6 @@ The downloaded model includes its MIT license.
 
 ```sh
 SDL_VIDEODRIVER=dummy just test
-SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=tts_layout
+SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:tts_layout
 ```
-
 </details>

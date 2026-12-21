@@ -43,7 +43,7 @@ deeplink_hex :: proc(ref: string) -> string {
 		return hx
 	}
 	if len(ref) == 64 {
-		if _, ok := hex.decode(transmute([]u8)ref, context.temp_allocator); ok {
+		if _, err := hex.decode(transmute([]u8)ref, context.temp_allocator); err == nil {
 			return ref
 		}
 	}

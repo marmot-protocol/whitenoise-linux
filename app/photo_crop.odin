@@ -331,24 +331,30 @@ photo_crop_draft :: proc(
 		}
 	} else if stbi.resize_uint8_srgb(
 		   raw_data(input[start:]),
-		   crop.side,
-		   crop.side,
-		   source.width * 4,
+		   i64(crop.side),
+		   i64(crop.side),
+		   i64(source.width) * 4,
 		   pixels,
-		   side,
-		   side,
+		   i64(side),
+		   i64(side),
 		   0,
-		   4,
-		   3,
-		   0,
+		   .RGBA,
 	   ) ==
-	   0 {
+	   nil {
 		libc.free(pixels)
 		return
 	}
 	encoded: [dynamic]u8
 	sink := Photo_Png_Sink{context, &encoded}
-	written := stbi.write_png_to_func(photo_png_sink, &sink, side, side, 4, pixels, side * 4)
+	written := stbi.write_png_to_func(
+		photo_png_sink,
+		&sink,
+		side,
+		side,
+		4,
+		pixels,
+		c.ptrdiff_t(side) * 4,
+	)
 	if written == 0 || len(encoded) == 0 || (contact && len(encoded) > CONTACT_PNG_MAX) {
 		delete(encoded); libc.free(pixels)
 		return

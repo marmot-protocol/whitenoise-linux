@@ -1,8 +1,8 @@
 diff --git a/crates/storage-sqlite/src/app/timeline/tests.rs b/crates/storage-sqlite/src/app/timeline/tests.rs
-index bbba209c..db1fcc45 100644
+index 57b6ca55a..6f590ffe9 100644
 --- a/crates/storage-sqlite/src/app/timeline/tests.rs
 +++ b/crates/storage-sqlite/src/app/timeline/tests.rs
-@@ -199,6 +199,44 @@ fn poll(id: &str, sender: &str, at: u64) -> StoredAppEvent {
+@@ -273,6 +273,44 @@ fn poll(id: &str, sender: &str, at: u64) -> StoredAppEvent {
      }
  }
  
@@ -48,7 +48,7 @@ index bbba209c..db1fcc45 100644
      id: &str,
      sender: &str,
 diff --git a/crates/storage-sqlite/src/app/timeline/threads.rs b/crates/storage-sqlite/src/app/timeline/threads.rs
-index c925a176..4c67a270 100644
+index 756354776..be16229f5 100644
 --- a/crates/storage-sqlite/src/app/timeline/threads.rs
 +++ b/crates/storage-sqlite/src/app/timeline/threads.rs
 @@ -5,10 +5,10 @@

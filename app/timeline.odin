@@ -51,10 +51,13 @@ pending_row :: proc(index: u32, ui: ^Ui_State, p: Pending_Send) {
 	if p.dismissed {
 		return
 	}
-	body_color := p.failed ? DANGER : TEXT_DIM
+	read_only := (p.failed || p.queued) && pending_send_read_only(ui, p)
+	body_color := p.failed || read_only ? DANGER : TEXT_DIM
 	can_delete := pending_can_delete(p, time.tick_now())
 	status: string
 	switch {
+	case read_only:
+		status = tr("Chat is read-only")
 	case p.thread_unavailable:
 		status = tr("Original message unavailable")
 	case p.failed:
@@ -87,11 +90,8 @@ pending_row :: proc(index: u32, ui: ^Ui_State, p: Pending_Send) {
 				align = {y = .Center},
 			},
 			) {
-				nendo.text(
-					status,
-					{font = FONT_BODY, size = 11, color = p.failed ? DANGER : TEXT_DIM},
-				)
-				if p.failed && pending_send_allowed(ui, p) {
+				nendo.text(status, {font = FONT_BODY, size = 11, color = body_color})
+				if p.failed && !read_only && pending_send_allowed(ui, p) {
 					id := pending_retry_id(p.ticket)
 					if nendo.box(id)(
 					{
@@ -234,6 +234,7 @@ handle_img_retry :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 // Reply preview under the pointer (the parent's message id), rebound
 // every build.
 reply_jump_hover: string
+reply_jump_group: string
 
 // Click a reply preview: center a parent in this view, or explain why
 // the quote cannot jump without changing another pending scroll.
@@ -241,20 +242,19 @@ handle_reply_jump :: proc(ui: ^Ui_State) {
 	if reply_jump_hover == "" || !mouse_released() {
 		return
 	}
-	defer reply_jump_hover = ""
+	defer reply_jump_hover, reply_jump_group = "", ""
 	for msg, i in ui.messages {
-		if msg.id != reply_jump_hover {continue}
+		if msg.id != reply_jump_hover || msg.group != reply_jump_group {continue}
 		mounted := nendo.element(nendo.id("MsgRow", u32(i))).found
 		cached :=
-			msg.thread_of == thread_cur(ui) &&
+			thread_contains(ui, msg.thread_of, msg.group) &&
 			msg.row_height > 0 &&
 			msg.row_measure == ui.timeline_metric &&
 			!msg.system &&
 			nendo.element(nendo.id("TimelineRows")).found
 		if !mounted && !cached {break}
-		delete(ui.jump_id)
-		ui.jump_id = strings.clone(reply_jump_hover)
-		gs_flash_jump(ui, ui.jump_id)
+		jump_set(ui, msg.id, msg.group)
+		gs_flash_jump(ui, msg.id, msg.group)
 		ui.reading_pending = {}
 		return
 	}
@@ -330,7 +330,7 @@ audio_tile :: proc(
 		radius = rr(8),
 	},
 	) {
-		att_dl_button("DlAud", id, msg_id, att, name)
+		att_dl_button("DlAud", id, msg_id, att, name, msg.group)
 		if nendo.box(nendo.id("MsgAudioControls", id))(
 		{width = nendo.grow(), gap = 10, align = {y = .Top}},
 		) {
@@ -407,6 +407,7 @@ audio_tile :: proc(
 					active :=
 						g_ui.stt.file != nil &&
 						g_ui.stt.message == msg_id &&
+						g_ui.stt.message_group == msg.group &&
 						g_ui.stt.attachment == att
 					button := fmt.tprintf("AudioTranscribe%d", id)
 					// Keep every card the same height while recognition starts and stops.
@@ -431,6 +432,7 @@ audio_tile :: proc(
 							micro_button(cancel, tr("Cancel"))
 							if nendo.pointer_over(nendo.id(cancel)) {stt_hover = {
 									message    = msg_id,
+									group      = msg.group,
 									attachment = att,
 									action     = .Cancel,
 								}}
@@ -441,6 +443,7 @@ audio_tile :: proc(
 					   (view.transcript_done || g_ui.stt.file == nil) {
 						stt_hover = {
 							message    = msg_id,
+							group      = msg.group,
 							attachment = att,
 							view       = view,
 							action     = view.transcript_done ? .Toggle : .Transcribe,
@@ -468,6 +471,14 @@ audio_tile :: proc(
 // Centered by grow spacers, like the unread divider (a cross-axis
 // x=center child drops in this nendo build, quirks).
 system_row :: proc(index: u32, msg: Msg_Ui) {
+	level := impact_level(msg.arrived_at)
+	pill, border := PLATE, nendo.Border {
+			color = FIELD_BORDER,
+			width = bw(),
+		}
+	if level > 0 {
+		pill, border = impact_fill(pill, WARNING, level), impact_rule(WARNING, level)
+	}
 	if nendo.box(nendo.id("SysRow", index))(
 	{
 		width = nendo.grow(),
@@ -481,9 +492,9 @@ system_row :: proc(index: u32, msg: Msg_Ui) {
 			padding = {left = 12, right = 12, top = 4, bottom = 4},
 			gap = 8,
 			align = {y = .Center},
-			color = PLATE,
+			color = pill,
 			radius = rr(11),
-			border = {color = FIELD_BORDER, width = bw()},
+			border = border,
 		},
 		) {
 			if len(msg.sys_text) > 0 {
@@ -493,6 +504,7 @@ system_row :: proc(index: u32, msg: Msg_Ui) {
 				nendo.text(msg.body, {font = FONT_BODY, size = 11, color = TEXT_LO})
 			}
 			if len(msg.sys_added_hex) > 0 &&
+			   (g_ui == nil || !composer_reinitialized(g_ui)) &&
 			   (g_ui == nil || msg.sys_added_hex != g_ui.account_ref) {
 				action_chip("SysWave", index, tr("Wave hi"))
 			}
@@ -519,9 +531,9 @@ blocked_run_len :: proc(ui: ^Ui_State, start: int) -> int {
 	first := ui.messages[start]
 	count := 0
 	for msg, j in ui.messages[start:] {
-		if msg.thread_of != first.thread_of {continue}
+		if !thread_contains(ui, msg.thread_of, msg.group) {continue}
 		if msg.day != first.day || !msg_blocked(ui, msg) {break}
-		if j > 0 && msg.id == ui.unread_mark_id {break}
+		if j > 0 && message_is_unread_anchor(ui, msg) {break}
 		count += 1
 	}
 	return count
@@ -605,7 +617,7 @@ TOMBSTONE_H :: f32(34) // the height of the "message was deleted" line
 // before.
 // ponytail: one entry per deleted message, never collected. Deletes are
 // rare; a per-chat map is the upgrade if that stops being true.
-del_seen: map[string]struct {
+del_seen: map[[2]string]struct {
 	at:   f64,
 	from: f32,
 }
@@ -613,26 +625,19 @@ del_seen: map[string]struct {
 // Height for a row mid-collapse, and whether it is still collapsing.
 // The body is already gone from the model by the time the tombstone
 // arrives, so what animates is the row closing to the tombstone's size.
-delete_collapse :: proc(
-	id: string,
-	previous_height: f32,
-) -> (
-	h: f32,
-	active: bool,
-	started: bool,
-) {
-	entry, seen := del_seen[id]
-	started = !seen
+delete_collapse :: proc(id, group: string, previous_height: f32) -> (h: f32, active: bool) {
+	if !motion_on() {return}
+	entry, seen := del_seen[{group, id}]
 	if !seen {
 		entry = {rl.GetTime(), max(TOMBSTONE_H, previous_height)}
-		del_seen[strings.clone(id)] = entry
+		del_seen[{strings.clone(group), strings.clone(id)}] = entry
 	}
 	t := f32(clamp((rl.GetTime() - entry.at) / DEL_SECS, 0, 1))
 	if t >= 1 || entry.from <= TOMBSTONE_H {
-		return 0, false, started
+		return 0, false
 	}
 	anim_moving += 1
-	return entry.from + (TOMBSTONE_H - entry.from) * ease_out(t), true, started
+	return entry.from + (TOMBSTONE_H - entry.from) * ease_out(t), true
 }
 
 COUNT_FS :: u16(12)
@@ -665,7 +670,7 @@ count_roll :: proc(slot: u32, count: string, was: string, t: f32) {
 // image is promoted to a full-width hero and a greedy fill packs the
 // rest 2-3 per row, stopping once the row is tight enough. The shape
 // therefore varies with the aspect mix, like the telegram album
-// layouter. Failed cells ride along as 4:3 retry plates. `cells` is a
+// layouter. Loading and failed cells keep their place. `cells` is a
 // run of image slots starting at source index `first`.
 @(private)
 Album_Source :: enum {
@@ -689,6 +694,7 @@ image_album :: proc(
 		}
 	}
 	aspect :: proc(cell: Att_Slot) -> f32 {
+		if cell.image_aspect > 0 {return clamp(cell.image_aspect, 0.5, 3)}
 		if tex, ok := cell.view.(^rl.Texture2D); ok && tex.height > 0 {
 			return clamp(f32(tex.width) / f32(tex.height), 0.5, 3)
 		}
@@ -751,7 +757,9 @@ image_album :: proc(
 					cell_id := id_base + u32(att)
 					cw := row.h * aspect(cell)
 					tex, ready := cell.view.(^rl.Texture2D)
-					if !ready {
+					loading := source == .Attachments && cell.state == .Loading
+					if loading {tex = thumbhash_texture(cell.thumb)}
+					if !ready && !loading {
 						if nendo.box(
 							nendo.id(source == .Links ? "LinkImgFallback" : "MsgImgFail", cell_id),
 						)(
@@ -782,19 +790,46 @@ image_album :: proc(
 						}
 						continue
 					}
-					view := new(Image_Crop, context.temp_allocator)
-					view^ = {
-						kind = .Image_Crop,
-						tex  = tex,
+					view: ^Image_Crop
+					if tex != nil {
+						view = new(Image_Crop, context.temp_allocator)
+						view^ = {
+							kind = .Image_Crop,
+							tex  = tex,
+						}
 					}
 					if nendo.box(nendo.id(source == .Links ? "LinkImage" : "MsgImage", cell_id))(
 					{
 						width = nendo.fixed(cw),
 						height = nendo.fixed(row.h),
 						custom = view,
+						align = {x = .Center, y = .Center},
+						color = loading && tex == nil ? PLATE : {},
 						radius = rr(8),
 					},
 					) {
+						if loading {
+							if nendo.box(nendo.id("ImageLoading", cell_id))(
+							{
+								padding = nendo.pad(6),
+								gap = 4,
+								direction = .Column,
+								color = BG,
+								radius = rr(5),
+							},
+							) {
+								nendo.text(
+									tr("Loading…"),
+									{font = FONT_BODY, size = 11, color = TEXT},
+								)
+								busy_bar(
+									"ImageLoadingBar",
+									min(48, max(1, cw - 12)),
+									index = cell_id,
+								)
+							}
+							continue
+						}
 						if source == .Links {
 							if hovered() {
 								img_link_hover, img_link_cells = cell.key, cells
@@ -807,10 +842,11 @@ image_album :: proc(
 						if hovered() {
 							img_hover = {
 								msg_id = msg.id,
+								group  = msg.group,
 								att    = att,
 							}
 						}
-						att_dl_button("DlImg", cell_id, msg.id, att, cell.name)
+						att_dl_button("DlImg", cell_id, msg.id, att, cell.name, msg.group)
 					}
 				}
 			}
@@ -845,12 +881,34 @@ Msg_Run :: struct {
 // `wrap_w` is the body column width (body_wrap_w), so the budget counts
 // lines as drawn: one long paragraph that wraps to 20 lines is 20.
 msg_run_step :: proc(run: ^Msg_Run, msg: Msg_Ui, wrap_w: f32) -> Msg_Head {
-	if msg.system || msg.deleted || msg.unsupported {
+	m := msg
+	return msg_run_step_cached(run, &m, wrap_w)
+}
+
+@(private)
+msg_run_step_cached :: proc(run: ^Msg_Run, msg: ^Msg_Ui, wrap_w: f32) -> Msg_Head {
+	if msg.system || msg.deleted || msg.unsupported || msg.sender_id == "" {
 		run^ = {}
 		return .Full
 	}
 	at := msg.sort_at > 100_000_000_000 ? msg.sort_at / 1000 : msg.sort_at
-	lines := len(wrapped_lines(msg.body, wrap_w, BODY_FS, .Cards))
+	body_ptr := rawptr(raw_data(msg.body))
+	body_len := len(msg.body)
+	lines := msg.body_lines
+	if lines <= 0 ||
+	   msg.body_lines_w != wrap_w ||
+	   msg.body_lines_scale != UI_SCALE ||
+	   msg.body_lines_rev != text_metrics_revision ||
+	   msg.body_lines_ptr != body_ptr ||
+	   msg.body_lines_len != body_len {
+		lines = len(wrapped_lines(msg.body, wrap_w, BODY_FS, .Cards))
+		msg.body_lines = lines
+		msg.body_lines_w = wrap_w
+		msg.body_lines_scale = UI_SCALE
+		msg.body_lines_rev = text_metrics_revision
+		msg.body_lines_ptr = body_ptr
+		msg.body_lines_len = body_len
+	}
 	if run.sender != "" &&
 	   msg.sender_id == run.sender &&
 	   at >= run.start &&
@@ -867,7 +925,8 @@ msg_run_step :: proc(run: ^Msg_Run, msg: Msg_Ui, wrap_w: f32) -> Msg_Head {
 // row's top-right for a continued one.
 @(private = "file")
 msg_actions :: proc(index: u32, msg: Msg_Ui) {
-	if g_ui != nil && g_ui.selected >= 0 && g_ui.chats[g_ui.selected].archived {return}
+	if message_group_reinitialized(g_ui, msg.group) ||
+	   (g_ui != nil && g_ui.selected >= 0 && g_ui.chats[g_ui.selected].archived) {return}
 	// A reply can't carry a thread tag, so thread rows
 	// offer Thread (nesting) instead of Reply.
 	if len(msg.thread_of) == 0 {
@@ -881,20 +940,33 @@ msg_actions :: proc(index: u32, msg: Msg_Ui) {
 }
 
 @(private)
-message_more_id :: proc(message: string) -> nendo.Id {
-	return nendo.id("MsgMore", nendo.id(message).id)
+message_seed :: proc(message, group: string) -> u32 {
+	return group == "" ? nendo.id(message).id : nendo.id(message, nendo.id(group).id).id
+}
+
+@(private)
+message_more_id :: proc(message: string, group := "") -> nendo.Id {
+	return nendo.id("MsgMore", message_seed(message, group))
 }
 
 @(private)
 message_menu_allowed :: proc(ui: ^Ui_State, msg: Msg_Ui) -> bool {
-	return msg.id != "" && !msg.system && (!msg.deleted || ui.prefs.dev_mode)
+	return(
+		!(ui.selected >= 0 &&
+			ui.selected < len(ui.chats) &&
+			chat_holds_media(ui.chats[ui.selected])) &&
+		msg.id != "" &&
+		!msg.system &&
+		(!msg.deleted || ui.prefs.dev_mode) \
+	)
 }
 
 @(private = "file")
 message_actions_button :: proc(ui: ^Ui_State, msg: Msg_Ui, reveal: bool, height: f32) {
-	id := message_more_id(msg.id)
+	id := message_more_id(msg.id, msg.group)
 	focused := ui.timeline_focus.id.id == id.id
-	shown := reveal || focused || (ui.ctx_open && ui.ctx_message == msg.id)
+	shown :=
+		reveal || focused || (ui.ctx_open && ui.ctx_message == msg.id && ui.ctx_group == msg.group)
 	if nendo.box(id)(
 	{
 		width = nendo.fixed(max(28, height)),
@@ -913,56 +985,63 @@ message_actions_button :: proc(ui: ^Ui_State, msg: Msg_Ui, reveal: bool, height:
 MSG_PAD_Y :: u16(6) // a message row's vertical padding
 
 message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
-	// A message that just landed glows in the accent surface and fades
-	// back to the row's normal fill, so the eye is carried to it without
-	// anything moving.
-	fresh, landed := msg_fresh(msg.id)
-	if landed && !msg.mine && (g_ui == nil || !g_ui.blocked[msg.sender_id]) {
-		play_sound(.Receive)
-	}
-	// A deleted row shrinks into its tombstone rather than snapping to
-	// it, so the message visibly goes away instead of being swapped.
 	collapse_h, collapsing := f32(0), false
-	if msg.deleted {
-		started := false
-		collapse_h, collapsing, started = delete_collapse(msg.id, msg.row_height)
-		// A message deleted while it was on screen comes apart. One
-		// already deleted when the chat opened just is a tombstone:
-		// `landed` marks the first sighting, which is that case.
-		if started && collapsing && !landed {
-			dissolve(msg.id)
-		}
-	}
+	if msg.deleted {collapse_h, collapsing = delete_collapse(msg.id, msg.group, msg.row_height)}
 	// A continued row sits tight under the one above it.
 	pad_top := head == .Continued ? 0 : MSG_PAD_Y
 	// The row whose text is in the composer holds the selected fill and
 	// an accent rule, so it is clear which message the edit replaces.
-	editing := g_ui != nil && len(msg.id) > 0 && g_ui.editing == msg.id
-	replying := g_ui != nil && len(msg.id) > 0 && g_ui.replying == msg.id
+	editing :=
+		g_ui != nil && msg.id != "" && g_ui.editing == msg.id && g_ui.editing_group == msg.group
+	replying :=
+		g_ui != nil && msg.id != "" && g_ui.replying == msg.id && g_ui.replying_group == msg.group
 	notes :=
 		g_ui != nil &&
 		g_ui.selected >= 0 &&
 		g_ui.selected < len(g_ui.chats) &&
-		g_ui.chats[g_ui.selected].group_id == g_ui.prefs.notes_group
+		g_ui.chats[g_ui.selected].group_id == g_ui.notes_primary
 	base := THEME_WALLPAPER != nil || BACKDROP != "" ? fade(BG, 0.94) : nendo.Color{}
 	if MESSAGE_SURFACE_TEXT {
 		base = CARD
 		if msg.mine && !notes {base = mix_color(base, ACCENT, 0.12)}
 	} else if msg.mine && !notes {base = mix_color(base, SELECTED, 0.22)}
-	glow := max(fresh * 0.85, gs_jump_glow(msg.id))
-	row_fill :: proc(base: nendo.Color, selected, hover: bool, glow: f32) -> nendo.Color {
-		return(
-			selected ? SELECTED : mix_color(hover && !rl.HasTouch() ? HOVER : base, SELECTED, glow) \
-		)
+	glow := gs_jump_glow(msg.id, msg.group)
+	level: f32
+	if msg.attention {
+		level = impact_level(msg.arrived_at)
+	} else if msg.arrived_at != 0 && motion_on() {
+		fresh := 1 - f32((rl.GetTime() - msg.arrived_at) / 0.28)
+		if fresh > 0 {
+			glow = max(glow, 0.16 * fresh)
+			anim_moving += 1
+		}
 	}
-	if nendo.box(nendo.id("MsgRow", index))(
+	row_id := nendo.id("MsgRow", index)
+	fill :=
+		editing || replying ? SELECTED : mix_color(!rl.HasTouch() && nendo.pointer_over(row_id) ? HOVER : base, SELECTED, glow)
+	border: nendo.Border
+	if editing || replying {
+		border = {
+			color = ACCENT,
+			width = {left = 3},
+		}
+	} else if msg.mine && !notes {
+		border = {
+			color = ACCENT_DIM,
+			width = {left = 2},
+		}
+	}
+	if level > 0 {
+		fill, border = impact_fill(fill, ACCENT, level), impact_rule(ACCENT, level)
+	}
+	if nendo.box(row_id)(
 	{
 		width = nendo.grow(),
 		height = collapsing ? nendo.fixed(collapse_h) : {},
 		padding = {left = 16, right = 16, top = pad_top, bottom = MSG_PAD_Y},
 		gap = 10,
-		color = row_fill(base, editing || replying, hovered(), glow),
-		border = editing || replying ? nendo.Border{color = ACCENT, width = {left = 3}} : (msg.mine && !notes ? nendo.Border{color = ACCENT_DIM, width = {left = 2}} : {}),
+		color = fill,
+		border = border,
 		clip = collapsing ? nendo.Clip{y = true} : {},
 	},
 	) {
@@ -970,12 +1049,11 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 		more := g_ui != nil && message_menu_allowed(g_ui, msg)
 		message_ink := TEXT
 		if MESSAGE_SURFACE_TEXT {
-			fill := row_fill(base, editing || replying, row_hovered, glow)
 			solid := mix_color(CARD, fill, fill.a / 255)
 			message_ink = readable_ink(CARD_TEXT, solid, high_contrast_enabled(g_prefs) ? 7 : 4.5)
 		}
 		markdown_ink := MESSAGE_SURFACE_TEXT ? message_ink : nendo.Color{}
-		burst_layer(index, msg.id) // particle effect anchored to this row
+		burst_layer(index, msg.id, msg.group)
 		if notes {
 			// Self notes need no repeated sender identity or avatar gutter.
 		} else if head == .Full {
@@ -987,7 +1065,6 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 				tap_size() ? tap_min() : 28,
 				person_picture(msg.sender_id, msg.pic_url),
 				nendo.pointer_over(nendo.id("MsgAvatar", index)) ? .Open : .Closed,
-				fade(ACCENT, fresh),
 			)
 		} else {
 			// The avatar's column, holding the time while hovered.
@@ -1111,7 +1188,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 				},
 				) {
 					if jumpable && hovered() {
-						reply_jump_hover = msg.reply_id
+						reply_jump_hover, reply_jump_group = msg.reply_id, msg.group
 					}
 					if nendo.box(nendo.id("MsgReplyBar", index))(
 					{
@@ -1163,7 +1240,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 								if seen {
 									if hovered() {
 										img_retry_hover = reply_image
-										reply_jump_hover = ""
+										reply_jump_hover, reply_jump_group = "", ""
 									}
 									nendo.text(
 										tr("Couldn't load image. Click to retry."),
@@ -1221,7 +1298,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 					}
 					continue
 				}
-				if slot.state == .Loading {
+				if slot.state == .Loading && slot.kind != .Image {
 					if nendo.box(nendo.id("MediaLoading", id))(
 					{padding = nendo.pad(12), color = PLATE, radius = rr(6)},
 					) {
@@ -1232,13 +1309,9 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 					}
 					continue
 				}
-				// Only adjacent image slots share an album; a loading or
-				// other slot ends it (rejected slots carry no kind).
 				if slot.kind == .Image {
 					end := att + 1
-					for end < len(msg.attachments) &&
-					    msg.attachments[end].kind == .Image &&
-					    msg.attachments[end].state != .Loading {
+					for end < len(msg.attachments) && msg.attachments[end].kind == .Image {
 						end += 1
 					}
 					image_album(index, msg, att, msg.attachments[att:end])
@@ -1276,7 +1349,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 						radius = rr(8),
 					},
 					) {
-						att_dl_button("DlVid", id, msg.id, att, slot.name)
+						att_dl_button("DlVid", id, msg.id, att, slot.name, msg.group)
 						if hovered() {
 							video_hover = view
 						}
@@ -1361,7 +1434,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 						radius = rr(8),
 					},
 					) {
-						att_dl_button("DlPdf", id, msg.id, att, slot.name)
+						att_dl_button("DlPdf", id, msg.id, att, slot.name, msg.group)
 						if nendo.box(nendo.id("MsgPdfFull", id))(
 						{
 							width = nendo.fit(min = tap_size() ? tap_min() : 0),
@@ -1380,7 +1453,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 						},
 						) {
 							if hovered() {
-								pdf_full_hover = {msg.id, att, slot.name}
+								pdf_full_hover = {msg.id, att, slot.name, msg.group}
 								pdf_full_page = view.page
 								tooltip(tr("Fullscreen"))
 							}
@@ -1389,6 +1462,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 								{font = FONT_ICON, size = 14, color = {255, 255, 255, 230}},
 							)
 						}
+						turning := pdf_flip_target(view)
 						if view.pages > 1 {
 							if nendo.box(nendo.id("MsgPdfNav", id))(
 							{
@@ -1399,6 +1473,40 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 								radius = rr(12),
 							},
 							) {
+								// A turning page keeps its tile; the card sits just
+								// above the chips, which stay in view.
+								if turning >= 0 {
+									if nendo.box(nendo.id("MsgPdfTurn", id))(
+									{
+										direction = .Column,
+										gap = 6,
+										padding = nendo.pad(10),
+										align = {x = .Center},
+										floating = {
+											attach_to = .Parent,
+											clip_to = .Parent,
+											z = 7,
+											offset = {0, -8},
+											attach = {
+												element = .Center_Bottom,
+												parent = .Center_Top,
+											},
+										},
+										color = {0, 0, 0, 170},
+										radius = rr(8),
+									},
+									) {
+										nendo.text(
+											fmt.tprintf(tr("Loading page %d…"), turning + 1),
+											{
+												font = FONT_BODY,
+												size = 12,
+												color = {255, 255, 255, 230},
+											},
+										)
+										busy_bar(fmt.tprintf("MsgPdfTurnBar%d", id), 120)
+									}
+								}
 								if nendo.box(nendo.id("MsgPdfPrev", id))(
 								{
 									width = nendo.fit(min = tap_size() ? tap_min() : 0),
@@ -1407,7 +1515,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 									align = {x = .Center, y = .Center},
 								},
 								) {
-									if view.page > 0 && hovered() {
+									if turning < 0 && view.page > 0 && hovered() {
 										pdf_flip_hover = view
 										pdf_flip_dir = -1
 									}
@@ -1416,7 +1524,12 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 										{
 											font = FONT_TITLE,
 											size = 13,
-											color = {255, 255, 255, view.page > 0 ? 230 : 80},
+											color = {
+												255,
+												255,
+												255,
+												turning < 0 && view.page > 0 ? 230 : 80,
+											},
 										},
 									)
 								}
@@ -1432,7 +1545,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 									align = {x = .Center, y = .Center},
 								},
 								) {
-									if view.page < view.pages - 1 && hovered() {
+									if turning < 0 && view.page < view.pages - 1 && hovered() {
 										pdf_flip_hover = view
 										pdf_flip_dir = 1
 									}
@@ -1445,7 +1558,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 												255,
 												255,
 												255,
-												view.page < view.pages - 1 ? 230 : 80,
+												turning < 0 && view.page < view.pages - 1 ? 230 : 80,
 											},
 										},
 									)
@@ -1468,13 +1581,13 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 						radius = rr(8),
 					},
 					) {
-						att_dl_button("DlMesh", id, msg.id, att, slot.name)
+						att_dl_button("DlMesh", id, msg.id, att, slot.name, msg.group)
 						if nendo.box(nendo.id("MsgModelView", id))(
 						{width = nendo.grow(), height = nendo.grow(), custom = view},
 						) {
 							if hovered() {
 								orbit_hover = &view.orbit
-								model_hover = {msg.id, att, slot.name}
+								model_hover = {msg.id, att, slot.name, msg.group}
 							}
 						}
 					}
@@ -1489,7 +1602,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 						radius = rr(8),
 					},
 					) {
-						att_dl_button("DlGc", id, msg.id, att, slot.name)
+						att_dl_button("DlGc", id, msg.id, att, slot.name, msg.group)
 						if nendo.box(nendo.id("MsgGcodeView", id))(
 						{width = nendo.grow(), height = nendo.grow(), custom = view},
 						) {
@@ -1533,6 +1646,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 							att,
 							slot.name,
 							rom[strings.last_index_byte(rom, '/') + 1:],
+							msg.group,
 						)
 					} else if nendo.box(nendo.id("MsgArc", id))(
 					{
@@ -1544,7 +1658,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 						radius = rr(8),
 					},
 					) {
-						att_dl_button("DlArc", id, msg.id, att, slot.name)
+						att_dl_button("DlArc", id, msg.id, att, slot.name, msg.group)
 						// The archive's own name, above its listing.
 						if nendo.box(nendo.id("MsgArcName", id))(
 						{
@@ -1618,15 +1732,12 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 
 				// Torrent tiles: name, file listing, copyable magnet link.
 				case ^Tor_View:
-					tor_tile(view, id, msg.id, att, slot.name)
+					tor_tile(view, id, msg.id, att, slot.name, msg.group)
 
-				// Webxdc app tiles: icon + name, no execution.
-				case ^Xdc_View:
-					xdc_tile(view, id, msg.id, att, slot.name)
 
 				// NES cartridge tiles: Play runs it in the player modal.
 				case ^Nes_View:
-					nes_tile(view, id, msg.id, att, slot.name, slot.name)
+					nes_tile(view, id, msg.id, att, slot.name, slot.name, msg.group)
 
 				// Markdown tiles: wrap to the plate, with a bounded scroll area.
 				case ^Txt_View:
@@ -1642,7 +1753,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 						radius = rr(8),
 					},
 					) {
-						att_dl_button("DlTxt", id, msg.id, att, slot.name)
+						att_dl_button("DlTxt", id, msg.id, att, slot.name, msg.group)
 						shown := min(len(view.blocks), TXT_TILE_BLOCKS)
 						md_blocks(
 							view.blocks[:shown],
@@ -1674,9 +1785,9 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 					},
 					) {
 						if hovered() {
-							code_hover = {msg.id, att, slot.name}
+							code_hover = {msg.id, att, slot.name, msg.group}
 						}
-						att_dl_button("DlCode", id, msg.id, att, slot.name)
+						att_dl_button("DlCode", id, msg.id, att, slot.name, msg.group)
 						if nendo.box(nendo.id("MsgCodeName", id))(
 						{padding = {bottom = 4}, gap = 8},
 						) {
@@ -1711,7 +1822,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 						radius = rr(8),
 					},
 					) {
-						att_dl_button("DlFont", id, msg.id, att, slot.name)
+						att_dl_button("DlFont", id, msg.id, att, slot.name, msg.group)
 					}
 
 				// File chips (no inline renderer, or a failed download of a
@@ -1730,8 +1841,8 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 					},
 					) {
 						if hovered() {
-							// group is filled at click time (no ui here).
 							att_hover = {
+								group  = msg.group,
 								msg_id = msg.id,
 								index  = att,
 								name   = slot.name,
@@ -1769,22 +1880,23 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 				}
 			}
 
-			// Bodies draw a card in place of every GitHub link they hold.
-			gh_cards_on = true
+			// GIPHY shares must not fall back to fetching a generic link preview.
+			gif_url := giphy_message_url(msg.body)
+			gh_cards_on = gif_url == ""
 			geo_owner = msg.id
 			rendition := g_ui != nil ? translation_lookup(g_ui, msg) : nil
 			translated := rendition != nil && rendition.phase == .Ready && rendition.show
 			if translated {
 				body_text(index * 4096, rendition.text, 14, message_ink, true)
 			}
-			giphy := !translated && !msg.deleted && giphy_message(index, msg.body)
-			// GIPHY already owns the download, including its loading fallback.
-			if giphy_message_url(msg.body) != "" {
-				gh_cards_on = false
-			}
+			giphy :=
+				!translated &&
+				!msg.deleted &&
+				gif_url != "" &&
+				giphy_message(index, giphy_load_id(msg.id, msg.group, gif_url), gif_url)
 			replaced := giphy || translated
 			if !replaced && !msg.deleted && len(msg.secrets) == 0 {
-				if hex := bare_mention_hex(msg.body); len(hex) > 0 {
+				if hex := bare_mention_hex(msg.body); link_cards_enabled() && len(hex) > 0 {
 					profile_card(index * 4096, hex, att_w(360), .Message)
 					replaced = true
 				} else {
@@ -1944,7 +2056,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 			}
 			// Reactions close the row, under the body.
 			if len(msg.reactions) > 0 {
-				seed := nendo.id(msg.id).id
+				seed := message_seed(msg.id, msg.group)
 				strip := nendo.id("MsgReactions", seed)
 				if nendo.box(strip)(
 				{width = nendo.grow(), gap = 6, clip = {x = true, scroll = true}},
@@ -2008,16 +2120,20 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 									},
 								)
 							}
+							// The peek stays up while the pointer crosses
+							// from the chip onto it. One opened by keyboard
+							// focus lets the pointer through.
 							if g_ui != nil &&
 							   len(chip.senders) > 0 &&
-							   (focused ||
-									   (hovered() &&
-											   !rl.TouchActive() &&
-											   g_ui.timeline_focus.strip.id == 0)) &&
 							   !g_ui.ctx_open &&
 							   !g_ui.picker_open &&
 							   !modal_open(g_ui) {
-								reaction_peek(id, strip, chip.senders)
+								pointed :=
+									(hovered() || reaction_peek_held(id)) &&
+									!rl.TouchActive() &&
+									g_ui.timeline_focus.strip.id == 0
+								if focused ||
+								   pointed {reaction_peek(id, strip, msg.id, chip, pointed, msg.group)}
 							}
 						}
 					}
@@ -2026,7 +2142,8 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 			}
 
 			// Thread reply count, click opens the panel on this root.
-			if msg.thread_replies > 0 && msg.id != thread_cur(g_ui) {
+			if msg.thread_replies > 0 &&
+			   (msg.id != thread_cur(g_ui) || msg.group != thread_source(g_ui)) {
 				if nendo.box(nendo.id("MsgThreadChip", index))(
 				{
 					height = nendo.fit(min = tap_size() ? tap_min() : 0),

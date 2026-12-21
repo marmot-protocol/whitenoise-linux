@@ -8,8 +8,6 @@
 // Env: WN_SHOT=1 writes wn-odin-shot.png in the working directory, then exits.
 //      WN_VAULT_PW unlocks (or creates) the vault without the gate.
 //      WN_TEST_PREVIEW=<path> opens the preview modal on a local file.
-//      WN_TEST_WEB=<url> opens the webxdc modal on a URL.
-//      WN_TEST_XDC=<file.xdc> unpacks and runs a webxdc app.
 //      WN_TEST_NES=<file.nes> runs a cartridge in the NES player.
 //
 // Secrets: everything sealed goes through $home/vault.db (vault.odin),
@@ -155,6 +153,7 @@ shell_overlay_open :: proc(ui: ^Ui_State) -> bool {
 		(ui.folder_open && !ui.folder_inline) ||
 		ui.devices.panel != .None ||
 		ui.event_data.id != "" ||
+		ui.message_details.id != "" ||
 		ui.reaction_details_id != "" \
 	)
 }
@@ -165,31 +164,110 @@ shell_child_open :: proc(ui: ^Ui_State) -> bool {
 }
 
 @(private)
+composer_owns_enter :: proc(ui: ^Ui_State) -> bool {
+	return(
+		ui.page == .Chats &&
+		ui.selected >= 0 &&
+		ui.focus == .Compose &&
+		!ui.show_members &&
+		!ui.search_open &&
+		!ui.poll_open &&
+		!ui.timestamp.open &&
+		!ui.new_chat_open &&
+		!ui.add_account_open &&
+		!ui.ctx_open &&
+		!ui.mi_open &&
+		!ui.group_files_open &&
+		!voice_active() &&
+		!shell_child_open(ui) \
+	)
+}
+
+@(private)
+shell_back_keys_open :: proc(ui: ^Ui_State) -> bool {
+	return ui.new_chat_open || ui.row_menu >= 0
+}
+
+@(private)
+handle_shell_back :: proc(ui: ^Ui_State, captured, keys_captured: bool) -> bool {
+	if captured {return false}
+	if !clicked("PhoneBack") {
+		// The foreground handlers get Escape before the chat can go back.
+		if keys_captured ||
+		   !rl.IsKeyPressed(.ESCAPE) ||
+		   ui.page != .Chats ||
+		   ui.selected < 0 ||
+		   ui.add_account_open ||
+		   shell_back_keys_open(ui) ||
+		   shell_child_open(ui) ||
+		   ui.timeline_focus.id.id != 0 ||
+		   ui.mi_open ||
+		   ui.chat_head_menu ||
+		   ui.compose_more ||
+		   ui.fx_open ||
+		   ui.poll_open ||
+		   ui.timestamp.open ||
+		   ui.mention_active ||
+		   ui.shortcode_active ||
+		   slash_open(ui) ||
+		   ui.show_members ||
+		   ui.group_files_open ||
+		   ui.search_open ||
+		   voice_active() ||
+		   (ui.stt.file != nil && ui.stt.message == "") ||
+		   ui.focus != .Compose ||
+		   len(rl.Preedit()) != 0 ||
+		   rl.HasTypedText(' ') ||
+		   ui.editing != "" ||
+		   ui.replying != "" {return false}
+		if len(ui.thread_stack) == 0 &&
+		   !composer_reinitialized(ui) &&
+		   (len(ui.compose) > 0 || len(ui.staged) > 0) {return false}
+	}
+	phone_back_action(ui)
+	return true
+}
+
+@(private)
 handle_shell_foreground :: proc(ui: ^Ui_State, client: ^marmot.Client, captured: bool) -> bool {
 	blocked := captured || shell_child_open(ui)
-	undo_id := nendo.id("ToastUndo", ui.toast_archive.serial)
-	undo_hit := !blocked && toast_undo_active(ui) && nendo.pointer_over(undo_id)
-	if mouse_pressed() {
-		ui.toast_archive.pressed = undo_hit
-		if undo_hit && rl.IsMouseButtonPressed(.LEFT) && rl.IsMouseButtonReleased(.LEFT) {
-			point, stationary := rl.GetCoalescedLeftClick()
-			bounds := nendo.element(undo_id).rect
-			x, y := point.x / UI_ZOOM, point.y / UI_ZOOM
-			ui.toast_archive.pressed =
-				stationary &&
-				x >= bounds.x &&
-				x < bounds.x + bounds.width &&
-				y >= bounds.y &&
-				y < bounds.y + bounds.height
+	undo_id: nendo.Id
+	archive := nendo.id("ToastUndo", ui.toast_archive.serial)
+	if !blocked {
+		for a in ui.undo_actions {
+			if a.running || a.account != ui.account_ref {continue}
+			id := undo_button_id(a)
+			if nendo.pointer_over(id) {undo_id = id; break}
+		}
+		if undo_id.id == 0 && toast_undo_active(ui) && nendo.pointer_over(archive) {
+			undo_id = archive
 		}
 	}
-	if !mouse_released() {return mouse_pressed() && ui.toast_archive.pressed}
-	pressed := ui.toast_archive.pressed
-	ui.toast_archive.pressed = false
+	if mouse_pressed() {
+		ui.undo_press = undo_id.id
+		if undo_id.id != 0 && rl.IsMouseButtonPressed(.LEFT) && rl.IsMouseButtonReleased(.LEFT) {
+			point, stationary := rl.GetCoalescedLeftClick()
+			if !stationary || nendo.pointer().position != transmute(nendo.Vector2)point / UI_ZOOM {
+				ui.undo_press = 0
+			}
+		}
+	}
+	if !mouse_released() {return mouse_pressed() && ui.undo_press != 0}
+	pressed := ui.undo_press
+	ui.undo_press = 0
 	if blocked {return false}
-	if undo_hit {
-		if pressed && start_archive_job(ui, client, ui.toast_archive.group, .Undo_Archive) {
-			ui.toast_until = 0
+	if undo_id.id != 0 {
+		if pressed == undo_id.id {
+			if undo_id == archive {
+				if start_archive_job(
+					ui,
+					client,
+					ui.toast_archive.group,
+					.Undo_Archive,
+				) {ui.toast_until = 0}
+			} else {
+				undo_cancel(ui, undo_id)
+			}
 		}
 		return true
 	}
@@ -251,9 +329,239 @@ build_layout :: proc(ui: ^Ui_State, frame_time: f32) -> []nendo.Render_Command {
 	return sticker_scroll || gif_scroll || reflow ? build_layout_pass(ui, 0) : commands
 }
 
+// The Timeline's pin to its newest row, carried from one layout to the next.
+@(private = "file")
+Timeline_Pin :: struct {
+	container: [2]f32, // viewport size at the last layout
+	at_bottom: bool,
+	restore:   bool, // put offset back after the layout arena was regrown
+	offset:    f32,
+}
+
+// One layout of the frame: build, then settle the scroll positions that
+// depend on laid-out sizes. Runs once per frame, and again after the input
+// handlers on a frame they could have changed.
+@(private = "file")
+layout_frame :: proc(ui: ^Ui_State, pin: ^Timeline_Pin, dt: f32) -> []nendo.Render_Command {
+	build_start := time.tick_now()
+	defer local_timing_end(.frame_layout, build_start)
+	if !pin.restore {
+		if data := nendo.scroll(nendo.id("Timeline")); data.found {
+			pin.offset = data.position.y
+		}
+	}
+	render_commands := build_layout(ui, dt)
+	if !layout_overflow {
+		rebuild := settings_resolve_scroll(ui)
+		rebuild = folder_editor_resolve_scroll(ui) || rebuild
+		rebuild = folder_board_reveal_created(ui) || rebuild
+		if rebuild || composer_reveal_inspector(ui) {render_commands = build_layout(ui, 0)}
+	}
+	if pin.restore && !layout_overflow {
+		if data := nendo.scroll(nendo.id("Timeline")); data.found {
+			data.position.y = pin.offset
+			render_commands = build_layout(ui, dt)
+		}
+		pin.restore = false
+	}
+
+	// A relayout (window resize, rail drag, the rewrap they cause)
+	// moves the bottom out from under a bottom-pinned view. Re-pin
+	// and lay out AGAIN in the same frame: rendering first and
+	// correcting next frame shows one wrong-scroll frame per size
+	// step, which a continuous resize turns into a visible bounce.
+	// A view the user scrolled away from is left alone. Container
+	// size is the relayout tell; a new message only grows the
+	// content, so the arrival glide below keeps its motion. The
+	// second build is safe: per-frame anim steps are idempotent.
+	if data := nendo.scroll(nendo.id("Timeline")); data.found && !layout_overflow {
+		overflow := max(data.content.height - data.viewport.height, 0)
+		container := [2]f32{data.viewport.width, data.viewport.height}
+		if container != pin.container && pin.at_bottom {
+			data.position.y = -overflow
+			scroll_jumped = true
+			render_commands = build_layout(ui, dt)
+			data = nendo.scroll(nendo.id("Timeline"))
+			overflow = max(data.content.height - data.viewport.height, 0)
+			data.position.y = -overflow
+			// The rebuild can itself move the container a hair (chrome
+			// that measures against the previous layout). Store the
+			// post-rebuild size, or the next frame sees "changed"
+			// again and the pin oscillates between the two layouts.
+			container = {data.viewport.width, data.viewport.height}
+		}
+		pin.container = container
+		pin.at_bottom = data.position.y <= -overflow + 1
+	}
+	if layout_overflow {return render_commands}
+
+	// Jump to the newest message AFTER layout, so the content
+	// height includes rows appended this frame (an optimistic
+	// pending row would otherwise sit below the scroll fold for
+	// the whole send).
+	// Center a global-search hit: the correction is relative to this
+	// frame's laid-out row box, so the current offset doesn't matter.
+	// A remounted timeline can rewrap after its first measurement.
+	// Settle its anchor before drawing, without rebuilding steady frames.
+	for _ in 0 ..< 2 {
+		timeline_scroll_apply(ui)
+		data := nendo.scroll(nendo.id("Timeline"))
+		if !data.found || abs(data.position.y - timeline_draw_offset) <= 0.01 {break}
+		render_commands = build_layout(ui, 0)
+	}
+	return render_commands
+}
+
+// A failed layout contains only nendo's error screen. Grow its arena and
+// retry next frame, before rendering or handling message clicks.
+@(private = "file")
+regrow_layout :: proc(memory: ^[]u8, pin: ^Timeline_Pin) {
+	init_layout(
+		memory,
+		nendo.max_element_count() * 2,
+		{f32(rl.GetScreenWidth()) / UI_ZOOM, f32(rl.GetScreenHeight()) / UI_ZOOM},
+	)
+	pin.restore = true
+}
+
+// Hover targets the build binds while it lays out. Cleared before each
+// build, so a hover from an element that is gone cannot fire.
+@(private = "file")
+reset_build_hovers :: proc() {
+	orbit_hover = nil
+	geo_hover, geo_action = "", .None
+	link_hover, link_hover_policy = "", {}
+	md_code_hover = ""
+	nev_more_hover = ""
+	nev_retry_hover = ""
+	nev_hint_hover = ""
+	nev_data_hover = ""
+	oota_hover = {}
+	clear(&sel_lines)
+	video_hover = nil
+	video_full_hover = {}
+	stt_hover = {}
+	att_hover = {}
+	arc_hover = {}
+	arc_more_hover = nil
+	tor_open_hover = nil
+	tor_hash_hover = nil
+	tor_magnet_hover = nil
+	nes_hover = {}
+	img_hover = {}
+	img_link_hover = ""
+	img_link_cells = nil
+	model_hover = {}
+	code_hover = {}
+	pdf_flip_hover = nil
+	pdf_full_hover = {}
+	img_retry_hover = ""
+	media_retry_hover = false
+	reply_jump_hover, reply_jump_group = "", ""
+	mention_hover = ""
+	profile_card_hover = ""
+	reaction_peek_hover = {}
+	clear(&drag_targets)
+	clear(&gcode_bars)
+	clear(&video_bars)
+	clear(&anim_bars)
+}
+
+// The WN_SHOT capture plan: one shot at `frame`, or one per frame of a burst.
+@(private = "file")
+Shot_Plan :: struct {
+	on:                        bool,
+	frame, burst_lo, burst_hi: int,
+}
+
+// Startup and foreground timings that end on the next presented frame.
+@(private = "file")
+Present_Marks :: struct {
+	startup_ready, ready_started, foreground_started: time.Tick,
+}
+
+// Draws and presents a laid-out frame. A window the compositor isn't
+// showing would block the present until it shows again, stalling every
+// drain on this thread, so it is skipped and the idle wait paces the loop.
+// done reports a finished WN_SHOT capture.
+@(private = "file")
+present_frame :: proc(
+	ui: ^Ui_State,
+	client: ^marmot.Client,
+	render_commands: []nendo.Render_Command,
+	frame_start: time.Tick,
+	frame: int,
+	focused: bool,
+	shots: Shot_Plan,
+	marks: ^Present_Marks,
+) -> (
+	visible, done: bool,
+) {
+	visible = rl.IsWindowVisible()
+	if !visible {return}
+	draw_start := time.tick_now()
+	timeline_drawn := !page_held
+	rl.BeginDrawing(clear_bg = len(render_commands) == 0)
+	rl.BeginMode2D(rl.Camera2D{zoom = UI_ZOOM})
+	draw_frame(render_commands)
+	video_mark_drawn(render_commands)
+	rl.EndMode2D()
+	local_timing_end(.frame_draw, draw_start)
+	devctl_draw()
+	// Before EndDrawing: the backbuffer is undefined after present,
+	// and reading it back then crashes inside Mesa on a frame whose
+	// window was just resized.
+	if shots.on && shots.burst_hi == 0 && frame + 1 == shots.frame {
+		rl.TakeScreenshot("wn-odin-shot.png")
+		rl.EndDrawing()
+		return true, true
+	}
+	// WN_SHOT_BURST="A-B": one shot per frame across the range, then
+	// exit. One run yields a whole animation timeline.
+	if shots.burst_hi > 0 && frame + 1 >= shots.burst_lo {
+		if frame + 1 <= shots.burst_hi {
+			rl.TakeScreenshot(fmt.ctprintf("wn-odin-burst-%04d.png", frame + 1))
+		}
+		if frame + 1 >= shots.burst_hi {
+			rl.EndDrawing()
+			return true, true
+		}
+	}
+	present_start := time.tick_now()
+	rl.EndDrawing()
+	if timeline_drawn {quick_react_present(ui)}
+	oota_present()
+	local_timing_end(.frame_present, present_start)
+	local_timing_end(.linux_frame_until_present, frame_start)
+	if marks.startup_ready != {} {
+		local_timing_end(.linux_startup_after_vault, marks.startup_ready)
+		marks.startup_ready = {}
+	}
+	if marks.ready_started != {} && rl.IsWindowFocused() {
+		timing_record(client, .Splash_Ready, marks.ready_started)
+		marks.ready_started = {}
+	}
+	if marks.foreground_started != {} && focused {
+		timing_record(client, .Foreground_Local_Ready, marks.foreground_started)
+		marks.foreground_started = {}
+	}
+	timings_presented(ui, client)
+	when ODIN_TEST {
+		if test_presented != nil {done = test_presented(ui, render_commands, frame)}
+	}
+	video_dbg_draw = max(
+		video_dbg_draw,
+		f32(time.duration_milliseconds(time.tick_since(draw_start))),
+	)
+	return
+}
+
 @(private = "file")
 build_layout_pass :: proc(ui: ^Ui_State, frame_time: f32) -> []nendo.Render_Command {
 	tab_scroll_save(ui)
+	inbox_mounted := false
+	defer if !layout_overflow && !inbox_mounted && ui.inbox_cursor != "" {inbox_cursor_clear(ui)}
+	ui.quick_react_layout, ui.quick_react_layout_group = "", ""
 	ui.timeline_entries, ui.timeline_root = nil, -1
 	defer {ui.timeline_entries, ui.timeline_root = nil, -1}
 	timeline_draw_offset = 0
@@ -342,6 +650,7 @@ build_layout_pass :: proc(ui: ^Ui_State, frame_time: f32) -> []nendo.Render_Comm
 						shell_navigation(ui)
 						if !rail_narrow(ui) {
 							rail_content(ui, page)
+							inbox_mounted = page == .Chats
 						}
 					}
 				}
@@ -457,12 +766,7 @@ build_layout_pass :: proc(ui: ^Ui_State, frame_time: f32) -> []nendo.Render_Comm
 			}
 			// No exit animation: Cancel immediately releases its texture.
 			if photo_has_modal(ui) {photo_preview_modal(ui)}
-			// No close animation: web_close tears down the child process, so
-			// nothing may draw the modal after it.
-			if web_modal.open {
-				web_modal_draw(ui)
-			}
-			// Same for the NES player and its wn-nes session.
+			// Closing the NES player releases its session immediately.
 			if nes_player.open {
 				nes_modal_draw(ui)
 			}
@@ -500,6 +804,7 @@ build_layout_pass :: proc(ui: ^Ui_State, frame_time: f32) -> []nendo.Render_Comm
 			   ui.event_data.id != "" {
 				event_data_modal(&ui.event_data)
 			}
+			if ui.message_details.id != "" {message_details_modal(ui)}
 			if ui.reaction_details_id != "" {reaction_details_modal(ui)}
 			// The reaction fan and the flights cross everything, so they are
 			// declared last.
@@ -565,6 +870,13 @@ update_title :: proc(ui: ^Ui_State) {
 	)
 }
 
+when ODIN_TEST {
+	@(private)
+	test_boot: proc(home: string, ui: ^Ui_State) -> ^marmot.Client
+	@(private)
+	test_presented: proc(ui: ^Ui_State, commands: []nendo.Render_Command, frame: int) -> bool
+}
+
 main :: proc() {
 	when !#config(WN_RELOAD, false) {app_main()}
 }
@@ -577,8 +889,6 @@ app_main :: proc() {
 		libc.signal(libc.int(posix.SIGPIPE), transmute(proc "c" (_: libc.int))libc.SIG_IGN)
 	}
 	configure_bundle_environment()
-	web_init()
-	defer {delete(web_viewer); web_viewer = ""}
 	startup_start := time.tick_now()
 	local_timing_stopped = false
 	defer local_timings_export()
@@ -722,11 +1032,14 @@ app_main :: proc() {
 	defer update_stop()
 	proxy_ready := true
 	for first_session := true;; first_session = false {
+		if !dev_resume() {break}
 		if !vault_gate(&ui) {
+			dev_begin_cleanup()
 			if ui.lock_requested {vault_relock()} else {vault_lock()}
 			rl.CloseWindow()
 			return
 		}
+		if !dev_resume() {vault_lock(); break}
 		load_session_settings(&ui)
 		if first_session {
 			proxy_ready = socks5_configure(&ui)
@@ -741,11 +1054,19 @@ app_main :: proc() {
 		start_hidden := first_session && ui.prefs.start_in_tray && reload_generation == 0
 		apply_tray(&ui, start_hidden ? .Hidden : .Visible)
 
-		ready_started := time.tick_now()
-		startup_ready := ready_started
+		marks := Present_Marks {
+			ready_started = time.tick_now(),
+		}
+		marks.startup_ready = marks.ready_started
 		splash_frame(0)
 		client: ^marmot.Client
-		if proxy_ready {client = boot_marmot(home, &ui)}
+		if proxy_ready {
+			boot := boot_marmot
+			when ODIN_TEST {
+				if test_boot != nil {boot = test_boot}
+			}
+			client = boot(home, &ui)
+		}
 		splash_frame(1)
 		// The boot line already showed on the splash; don't repeat it as a
 		// banner over the first screen.
@@ -805,15 +1126,7 @@ app_main :: proc() {
 		   os.get_env("WN_TEST_GROUP", context.allocator) != "" {
 			created: ^marmot.Group_Creation_Result
 			account := strings.clone_to_cstring(ui.account_ref, context.temp_allocator)
-			if marmot.create_group(
-				   client,
-				   account,
-				   "Notes to self",
-				   nil,
-				   0,
-				   "test group",
-				   &created,
-			   ) !=
+			if marmot.create_group(client, account, NOTES_TITLE, nil, 0, "test group", &created) !=
 			   .OK {
 				set_status(
 					&ui,
@@ -822,7 +1135,7 @@ app_main :: proc() {
 				)
 			} else {
 				marmot.group_creation_free(created)
-				load_chat_list(client, ui.account_ref, &ui)
+				chat_list_request(&ui)
 			}
 		}
 		// WN_TEST_SEND fires inside the frame loop (after the subscription
@@ -850,7 +1163,7 @@ app_main :: proc() {
 			switch os.get_env("WN_TEST_PAGE", context.allocator) {
 			case "contacts":
 				ui.page = .Contacts
-				load_contacts(client, &ui, .Details)
+				contacts_load(&ui, client)
 			case "archived":
 				ui.page = .Archived
 				load_archived(client, &ui)
@@ -888,12 +1201,11 @@ app_main :: proc() {
 				load_profile(client, &ui)
 			case "profile-edit":
 				ui.page = .Profile
-				load_profile(client, &ui)
-				edit_profile_start(&ui)
+				request_profile_edit(&ui, client)
 			case "accounts":
 				ui.accounts_open = true
 			case "gsearch":
-				gs_open_modal(&ui)
+				gs_open_modal(&ui, client)
 			case "peer":
 				test_peer_pending = true
 				if len(ui.chats) > 0 {
@@ -918,8 +1230,6 @@ app_main :: proc() {
 				}
 			}
 		}
-
-		ensure_notes(&ui, client) // the rail always has the user's own notepad
 
 		test_send := os.get_env("WN_TEST_SEND", context.allocator)
 
@@ -970,28 +1280,32 @@ app_main :: proc() {
 
 		test_thread_pending := os.get_env("WN_TEST_THREAD", context.allocator) != ""
 		live: Live
-		tl_container_was: [2]f32
-		tl_at_bottom: bool
+		pin: Timeline_Pin
 		win_was: [2]i32
-		foreground_started: time.Tick
 		focused_was: bool
-		tl_restore: bool
-		tl_offset: f32
+		shots := Shot_Plan{shot, shot_frame, burst_lo, burst_hi}
 
+		// WN_STRICT_UI: report each stack that calls the runtime from this
+		// thread inside the frame loop (marmot.strict_ui_begin). Boot above
+		// is left out; it blocks behind the splash on purpose.
+		strict_ui := os.get_env("WN_STRICT_UI", context.temp_allocator) != ""
+		if strict_ui {marmot.strict_ui_begin()}
 		frame_input: bool
-		for !rl.WindowShouldClose(&frame_input) {
+		for !rl.WindowShouldClose(&frame_input, composer_enter = composer_owns_enter(&ui)) {
 			frame_start := time.tick_now()
 			reaction_was_open := ui.reaction_details_id != ""
 			when ODIN_OS == .Darwin {macos_update_tick()}
 			if ui.lock_requested {lock_wait_frame(); break}
 			if dev_reload_poll(&ui) {break}
 			defer free_all(context.temp_allocator)
+			enter_owner := capture_composer_enter(&ui)
 			// A worker can close an overlay. Keep its closing frame from
 			// passing input to the page underneath.
 			photo_captured := photo_input_capture(&ui)
 			location_captured := ui.location_open
 			overlay_captured := shell_overlay_open(&ui)
 			child_captured := shell_child_open(&ui)
+			back_keys_captured := shell_back_keys_open(&ui)
 			photo_interactive := photo_has_modal(&ui)
 			defer messages_collect()
 			defer chats_collect()
@@ -1001,7 +1315,7 @@ app_main :: proc() {
 
 			focused := rl.IsWindowFocused()
 			if focused && !focused_was {
-				foreground_started = time.tick_now()
+				marks.foreground_started = time.tick_now()
 				devices_reconcile(&ui)
 				activation_focus(&ui)
 			}
@@ -1060,7 +1374,7 @@ app_main :: proc() {
 				voice_poll()
 				if rl.IsWindowVisible() {
 					commands := build_layout(&ui, 0)
-					rl.BeginDrawing()
+					rl.BeginDrawing(clear_bg = len(commands) == 0)
 					rl.BeginMode2D(rl.Camera2D{zoom = UI_ZOOM})
 					render_nendo(commands)
 					rl.EndMode2D()
@@ -1075,6 +1389,7 @@ app_main :: proc() {
 			drain_live(&live, &ui, client)
 			timeline_drain(&ui, client)
 			members_drain(&ui, client)
+			member_list_drain(&ui)
 			group_files_tick(&ui, client)
 			if ui.account_ref != "" && !ui.timeline_loading && test_peer_pending {
 				test_peer_pending = false
@@ -1098,16 +1413,21 @@ app_main :: proc() {
 				test_thread_pending = false
 				for i := len(ui.messages) - 1; i >= 0; i -= 1 {
 					if ui.messages[i].thread_of == "" && !ui.messages[i].system {
-						thread_push(&ui, ui.messages[i].id)
+						thread_push(&ui, ui.messages[i].id, ui.messages[i].group)
 						break
 					}
 				}
 			}
 			export_drain(&ui, client)
 			contacts_import_drain(&ui, client)
+			contacts_drain(&ui, client)
+			fetch_drain(&ui)
+			pdf_flips_drain(&ui)
+			gemoji_drain(&ui)
 			search_drain(&ui, client)
 			people_search_drain(&ui, client)
 			media_drain(&ui)
+			clipboard_copy_drain(&ui)
 			drain_sends(&ui, client)
 			notify_test_tick(&ui)
 			stage_files_tick(&ui)
@@ -1116,11 +1436,10 @@ app_main :: proc() {
 			translation_tick(&ui)
 			drain_ops(&ui, client)
 			activation_drain(&ui, client)
-			web_tick(&ui)
 			nes_tick(&ui) // NES player: emulate the owed frames, queue their audio
-			xdc_drain(&ui, client) // webxdc sendUpdate() becomes a group message
 			drain_auth(&ui, client) // a finished sign-in lands on the UI thread
 			nip46_tick(&ui)
+			local_signer_tick(&ui) // finds a signer daemon for the login menu
 			devices_present(&ui, focused)
 			overlay_captured = overlay_captured || shell_overlay_open(&ui)
 			flush_queued(&ui, client)
@@ -1130,6 +1449,7 @@ app_main :: proc() {
 			tray_tick(&ui) // unread total in the tray tooltip
 
 			contact_edit_tick(&ui)
+			contact_nickname_check(&ui)
 			photo_check_target(&ui)
 			photo_crop_drain(&ui, client, false)
 
@@ -1193,16 +1513,21 @@ app_main :: proc() {
 			devctl_poll(&ui, client, int(frame), &pointer)
 			if ui.lock_requested {lock_now(&ui); lock_wait_frame(); break}
 			handle_file_drop(&ui) // publish preparation chips before this frame's layout
+			pointer_px := pointer // window pixels, rescaled if a handler changes the zoom
 			pointer = archive_pointer_position(&ui, pointer)
 			nendo.set_pointer(pointer, (rl.IsMouseButtonDown(.LEFT)) ? .Down : .Up)
+			contact_nickname_sample_click(&ui)
+			// Before anything takes the typed text.
+			input_frame := rl.HadUserInput() || forced_press || forced_release
 			timeline_captured := false
 			if overlay_captured || photo_captured || location_captured {
-				ui.timeline_press = 0
+				ui.timeline_press = {}
 			} else if client != nil {
 				timeline_captured = timeline_pointer(&ui, client)
 			}
 			ui.picker_hit_revision = ui.picker_custom_revision
 			picker_sample_click(&ui)
+			speech_model_sample_press()
 			fwd_sample_pointer(&ui)
 
 			scroll_thumb_tick()
@@ -1332,7 +1657,7 @@ app_main :: proc() {
 			   nendo.pointer_over(nendo.id("Timeline")) {
 				ui.reading_pending = {}
 				ui.gs_jump_pending, ui.scroll_pending = false, false
-				delete(ui.jump_id); ui.jump_id = ""
+				jump_clear(&ui)
 			}
 			// Wheel notches land in a residual that drains a fraction per
 			// frame, so a scroll glides to a stop instead of stepping.
@@ -1356,197 +1681,52 @@ app_main :: proc() {
 				{f32(rl.GetScreenWidth()) / UI_ZOOM, f32(rl.GetScreenHeight()) / UI_ZOOM},
 			)
 
-			orbit_hover = nil // rebound by the build when a tile is hovered
-			geo_hover, geo_action = "", .None
-			link_hover, youtube_hover = "", ""
-			md_code_hover = ""
-			nev_more_hover = ""
-			nev_retry_hover = ""
-			nev_hint_hover = ""
-			nev_data_hover = ""
-			oota_hover = {}
-			clear(&sel_lines) // body lines re-register during the build
-			video_hover = nil
-			video_full_hover = {}
-			stt_hover = {}
-			att_hover = {}
-			arc_hover = {}
-			arc_more_hover = nil
-			tor_open_hover = nil
-			tor_hash_hover = nil
-			tor_magnet_hover = nil
-			xdc_hover = {}
-			nes_hover = {}
-			img_hover = {}
-			img_link_hover = ""
-			img_link_cells = nil
-			model_hover = {}
-			code_hover = {}
-			pdf_flip_hover = nil
-			pdf_full_hover = {}
-			img_retry_hover = ""
-			media_retry_hover = false
-			reply_jump_hover = ""
-			mention_hover = ""
-			profile_card_hover = ""
-			clear(&drag_targets)
-			clear(&gcode_bars)
-			clear(&video_bars)
-			clear(&anim_bars)
+			reset_build_hovers()
 			advance_videos() // pull decoded frames into the video textures
 			voice_poll() // drain the mic stream while recording
 			snd_release_idle()
 			screensaver_update()
+			drain_refresh(client, &ui)
+			profile_load_drain(&ui, client)
 			local_timing_end(.frame_update, frame_start)
 			build_start := time.tick_now()
-			if !tl_restore {
-				if data := nendo.scroll(nendo.id("Timeline")); data.found {
-					tl_offset = data.position.y
-				}
-			}
 			settings_theme_preview_guard(&ui)
 			child_captured = child_captured || shell_child_open(&ui)
 			banner_tick(&ui)
 			// anim_dt, not the raw frame time: the first frame after an idle
 			// wait would otherwise spend a whole layout move in one step.
-			render_commands := build_layout(&ui, anim_dt)
-			if !layout_overflow {
-				rebuild := settings_resolve_scroll(&ui)
-				rebuild = folder_editor_resolve_scroll(&ui) || rebuild
-				rebuild = folder_board_reveal_created(&ui) || rebuild
-				if rebuild ||
-				   composer_reveal_inspector(&ui) {render_commands = build_layout(&ui, 0)}
-			}
-			if tl_restore && !layout_overflow {
-				if data := nendo.scroll(nendo.id("Timeline")); data.found {
-					data.position.y = tl_offset
-					render_commands = build_layout(&ui, anim_dt)
-				}
-				tl_restore = false
-			}
-
-			// A relayout (window resize, rail drag, the rewrap they cause)
-			// moves the bottom out from under a bottom-pinned view. Re-pin
-			// and lay out AGAIN in the same frame: rendering first and
-			// correcting next frame shows one wrong-scroll frame per size
-			// step, which a continuous resize turns into a visible bounce.
-			// A view the user scrolled away from is left alone. Container
-			// size is the relayout tell; a new message only grows the
-			// content, so the arrival glide below keeps its motion. The
-			// second build is safe: per-frame anim steps are idempotent.
-			if data := nendo.scroll(nendo.id("Timeline")); data.found && !layout_overflow {
-				overflow := max(data.content.height - data.viewport.height, 0)
-				container := [2]f32{data.viewport.width, data.viewport.height}
-				if container != tl_container_was && tl_at_bottom {
-					data.position.y = -overflow
-					scroll_jumped = true
-					render_commands = build_layout(&ui, anim_dt)
-					data = nendo.scroll(nendo.id("Timeline"))
-					overflow = max(data.content.height - data.viewport.height, 0)
-					data.position.y = -overflow
-					// The rebuild can itself move the container a hair (chrome
-					// that measures against the previous layout). Store the
-					// post-rebuild size, or the next frame sees "changed"
-					// again and the pin oscillates between the two layouts.
-					container = {data.viewport.width, data.viewport.height}
-				}
-				tl_container_was = container
-				tl_at_bottom = data.position.y <= -overflow + 1
-			}
-
-			local_timing_end(.frame_layout, build_start)
-
-			// A failed layout contains only nendo's error screen. Grow its arena
-			// and retry next frame, before rendering or handling message clicks.
-			if layout_overflow {
-				init_layout(
-					&memory,
-					nendo.max_element_count() * 2,
-					{f32(rl.GetScreenWidth()) / UI_ZOOM, f32(rl.GetScreenHeight()) / UI_ZOOM},
-				)
-				tl_restore = true
-				continue
-			}
+			render_commands := layout_frame(&ui, &pin, anim_dt)
+			if layout_overflow {regrow_layout(&memory, &pin); continue}
 
 			// Models register during the build and are posed before the
 			// renderer walks the commands, so a playing take advances only
 			// while its tile is actually mounted.
 			advance_models(rl.GetFrameTime())
-
-			// Jump to the newest message AFTER layout, so the content
-			// height includes rows appended this frame (an optimistic
-			// pending row would otherwise sit below the scroll fold for
-			// the whole send).
-			// Center a global-search hit: the correction is relative to this
-			// frame's laid-out row box, so the current offset doesn't matter.
-			// A remounted timeline can rewrap after its first measurement.
-			// Settle its anchor before drawing, without rebuilding steady frames.
-			for _ in 0 ..< 2 {
-				timeline_scroll_apply(&ui)
-				data := nendo.scroll(nendo.id("Timeline"))
-				if !data.found || abs(data.position.y - timeline_draw_offset) <= 0.01 {break}
-				render_commands = build_layout(&ui, 0)
-			}
 			video_dbg_build = max(
 				video_dbg_build,
 				f32(time.duration_milliseconds(time.tick_since(build_start))),
 			)
 
-			// A window the compositor isn't showing would block the present
-			// below until it shows again, stalling every drain on this thread.
-			// Skip the frame; the idle wait paces the loop instead.
-			visible := rl.IsWindowVisible()
-			if visible {
-				draw_start := time.tick_now()
-				rl.BeginDrawing()
-				shake_x, shake_y := shake_offset()
-				rl.BeginMode2D(rl.Camera2D{zoom = UI_ZOOM, offset = {shake_x, shake_y}})
-				draw_frame(render_commands)
-				video_mark_drawn(render_commands)
-				rl.EndMode2D()
-				local_timing_end(.frame_draw, draw_start)
-				devctl_draw()
-				// Before EndDrawing: the backbuffer is undefined after present,
-				// and reading it back then crashes inside Mesa on a frame whose
-				// window was just resized.
-				if shot && burst_hi == 0 && frame + 1 == shot_frame {
-					rl.TakeScreenshot("wn-odin-shot.png")
-					rl.EndDrawing()
-					break
-				}
-				// WN_SHOT_BURST="A-B": one shot per frame across the range, then
-				// exit. One run yields a whole animation timeline.
-				if burst_hi > 0 && frame + 1 >= burst_lo {
-					if frame + 1 <= burst_hi {
-						rl.TakeScreenshot(fmt.ctprintf("wn-odin-burst-%04d.png", frame + 1))
-					}
-					if frame + 1 >= burst_hi {
-						rl.EndDrawing()
-						break
-					}
-				}
-				present_start := time.tick_now()
-				rl.EndDrawing()
-				oota_present()
-				local_timing_end(.frame_present, present_start)
-				local_timing_end(.linux_frame_until_present, frame_start)
-				if startup_ready != {} {
-					local_timing_end(.linux_startup_after_vault, startup_ready)
-					startup_ready = {}
-				}
-				if ready_started != {} && rl.IsWindowFocused() {
-					timing_record(client, .Splash_Ready, ready_started)
-					ready_started = {}
-				}
-				if foreground_started != {} && focused {
-					timing_record(client, .Foreground_Local_Ready, foreground_started)
-					foreground_started = {}
-				}
-				timings_presented(&ui, client)
-				video_dbg_draw = max(
-					video_dbg_draw,
-					f32(time.duration_milliseconds(time.tick_since(draw_start))),
+			// The handlers below act on this layout. On a frame with input
+			// they run before the draw and the frame is laid out again, so a
+			// click or keystroke shows on this present instead of the next.
+			// Other frames draw first: a drain or timer there can free what
+			// this layout's commands still point at, and has no input to
+			// answer within the frame.
+			visible: bool
+			if !input_frame {
+				done: bool
+				visible, done = present_frame(
+					&ui,
+					client,
+					render_commands,
+					frame_start,
+					frame,
+					focused,
+					shots,
+					&marks,
 				)
+				if done {break}
 			}
 
 			post_start := time.tick_now()
@@ -1554,14 +1734,13 @@ app_main :: proc() {
 			socks5_drain(&ui)
 			if ui.settings_dirty {save_settings(&ui, background = true)}
 			settings_drain(&ui)
-			// Profile pictures fetched by the curl worker decode here (the
+			// Profile pictures fetched by the libcurl worker decode here (the
 			// render thread owns texture creation).
 			drain_pics()
 			drain_kp()
 			drain_relays(&ui, client)
 			update_title(&ui)
-			drain_refresh(client, &ui)
-			drain_gimg(&ui, client)
+			drain_gimg(&ui)
 			drain_ppic(&ui)
 			drain_ov()
 			drain_gh()
@@ -1621,16 +1800,19 @@ app_main :: proc() {
 					if colon := strings.index_byte(entry, ':');
 					   colon > 0 && frame == parse_int_or(entry[:colon], -1) {
 						ed_set(&ui, active_buf(&ui), entry[colon + 1:])
+						if active_buf(&ui) == &ui.compose {
+							quick_react_clear(&ui)
+							quick_react_sync(&ui)
+						}
 						test_send_now = ui.page == .Chats
 					}
 				}
 			}
 
 			native_drag :=
-				(web_modal.open && nendo.pointer_over(nendo.id("WebPage"))) ||
 				(preview_shown &&
-						(preview.kind == .Image || preview.kind == .Slides) &&
-						nendo.pointer_over(nendo.id("PvScroll"))) ||
+					(preview.kind == .Image || preview.kind == .Slides) &&
+					nendo.pointer_over(nendo.id("PvScroll"))) ||
 				(ui.photo.crop.active && nendo.pointer_over(nendo.id("PhotoImage")))
 			composer_captured := handle_composer_drag(&ui)
 			update_drag_scroll(
@@ -1669,35 +1851,11 @@ app_main :: proc() {
 					}
 				}
 			}
-			shell_back := !background_captured && clicked("PhoneBack")
-			if !background_captured &&
-			   single_pane() &&
-			   rl.IsKeyPressed(.ESCAPE) &&
-			   ui.page == .Chats &&
-			   ui.selected >= 0 &&
-			   !ui.add_account_open &&
-			   !modal_open(&ui) &&
-			   !ui.picker_open &&
-			   !ui.poll_open &&
-			   !ui.timestamp.open &&
-			   !ui.ctx_open &&
-			   ui.timeline_focus.id.id == 0 &&
-			   !ui.mi_open &&
-			   !ui.chat_head_menu &&
-			   !ui.compose_more &&
-			   !ui.fx_open &&
-			   !ui.mention_active &&
-			   !ui.shortcode_active &&
-			   !slash_open(&ui) {
-				if ui.show_members ||
-				   ui.group_files_open ||
-				   ui.search_open ||
-				   len(ui.thread_stack) > 0 ||
-				   (len(ui.compose) == 0 && ui.editing == "" && ui.replying == "") {
-					shell_back = true
-				}
-			}
-			if shell_back {phone_back_action(&ui)}
+			shell_back := handle_shell_back(
+				&ui,
+				background_captured,
+				settings_captured || child_captured || back_keys_captured,
+			)
 			if !background_captured && !shell_back {
 				if clicked("LockNow") {
 					lock_now(&ui)
@@ -1766,6 +1924,8 @@ app_main :: proc() {
 				handle_device_modal(&ui, client)
 			} else if ui.event_data.id != "" {
 				handle_event_data(&ui)
+			} else if ui.message_details.id != "" {
+				handle_message_details(&ui)
 			} else if ui.reaction_details_id != "" {
 				handle_reaction_modal(&ui)
 			} else if location_captured {
@@ -1803,7 +1963,7 @@ app_main :: proc() {
 			   !ui.add_account_open &&
 			   !settings_modal(&ui) &&
 			   ((ctrl_down() && rl.IsKeyPressed(.K)) || clicked("GSearchBtn")) {
-				gs_open_modal(&ui)
+				gs_open_modal(&ui, client)
 			} else if ui.account_ref != "" &&
 			   ui.page == .Chats &&
 			   !ui.add_account_open &&
@@ -1825,14 +1985,21 @@ app_main :: proc() {
 					}
 				}
 			} else {
+				chat_input := ui.page == .Chats && !ui.add_account_open
 				handle_login(&ui, client)
-				chat_input := ui.page == .Chats
 				handle_pages(&ui, client)
 				if ui.account_ref != "" &&
 				   chat_input &&
 				   ui.page == .Chats &&
 				   !ui.add_account_open {
-					handle_chat(&ui, client)
+					handle_chat(
+						&ui,
+						client,
+						overview_captured = background_captured ||
+						child_captured ||
+						back_keys_captured,
+						enter_owner = enter_owner,
+					)
 				}
 			}
 			// The new-chat form belongs to Chats but outranks every page in
@@ -1861,7 +2028,7 @@ app_main :: proc() {
 				// a drag that moved is not a click on whatever is under it.
 				handle_react_fan(&ui, client)
 				if len(ui.sel_copy) == 0 && !drag_moved {
-					handle_link_click(&ui)
+					handle_link_click(&ui, client)
 					if nev_data_hover != "" && mouse_released() && !modal_open(&ui) {
 						card := nev_cards[nev_data_hover]
 						event_data_open(
@@ -1914,7 +2081,9 @@ app_main :: proc() {
 			   touch_field.id != 0 &&
 			   touch_field.id == blur_field.id &&
 			   ui.focus == blur_focus &&
-			   !nendo.pointer_over(touch_field) {
+			   !nendo.pointer_over(touch_field) &&
+			   !(touch_field == nendo.id("ComposeClip") &&
+					   nendo.pointer_over(nendo.id("ComposeJumps"))) {
 				touch_field = {}
 				compose_keyboard = false
 				ui.focus = .Compose
@@ -1958,7 +2127,12 @@ app_main :: proc() {
 					} else if stt_hover.action == .Cancel {
 						stt_stop(&ui)
 					} else {
-						stt_start(&ui, stt_hover.message, stt_hover.attachment)
+						stt_start(
+							&ui,
+							stt_hover.message,
+							stt_hover.attachment,
+							source_group = stt_hover.group,
+						)
 					}
 				}
 				handle_video()
@@ -1967,15 +2141,14 @@ app_main :: proc() {
 				handle_preview(&ui, client)
 				handle_arc_click(&ui)
 				handle_tor_click(&ui)
-				handle_xdc_click(&ui, client)
-				handle_web_input(&ui)
 				handle_nes_click(&ui)
-				handle_att_click(&ui)
+				handle_att_click(&ui, client)
 				handle_img_click(&ui, client)
 				handle_model_click(&ui, client)
 				handle_code_click(&ui, client)
 				handle_pdf_full(&ui, client)
 				handle_profile_card_click(&ui, client)
+				handle_reaction_peek_click(&ui, client)
 				handle_mention_click(&ui, client)
 				handle_img_retry(&ui, client)
 				handle_media_retry(&ui, client)
@@ -1983,6 +2156,8 @@ app_main :: proc() {
 			}
 			// Drain after input: Enter finishing dictation must not send its result.
 			stt_tick(&ui)
+			backup_drain(&ui)
+			undo_drain(&ui, client)
 
 			// Destination chosen in the save dialog: fetch and write.
 			saved := rl.SavedFiles()
@@ -1998,8 +2173,37 @@ app_main :: proc() {
 			cursor_apply() // every raise for this frame is in by now
 			local_timing_end(.linux_frame_post_present, post_start)
 
-			// Present handler changes on the next frame before sleeping. Input
-			// and worker events wake immediately; timers poll at most 4 Hz.
+			if input_frame {
+				// Lay out again as the next frame would: input edges consumed,
+				// the pointer hit-tested against this frame's boxes at the
+				// current zoom, hover bound afresh by the build.
+				rl.ClearFrameInput()
+				forced_press, forced_release = false, false
+				nendo.set_dimensions(
+					{f32(rl.GetScreenWidth()) / UI_ZOOM, f32(rl.GetScreenHeight()) / UI_ZOOM},
+				)
+				nendo.set_pointer(pointer_px / UI_ZOOM, rl.IsMouseButtonDown(.LEFT) ? .Down : .Up)
+				reset_build_hovers()
+				render_commands = layout_frame(&ui, &pin, 0)
+				if layout_overflow {regrow_layout(&memory, &pin); continue}
+				done: bool
+				visible, done = present_frame(
+					&ui,
+					client,
+					render_commands,
+					frame_start,
+					frame,
+					focused,
+					shots,
+					&marks,
+				)
+				if done {break}
+			}
+
+			// A frame with input or a worker wake runs once more before
+			// sleeping, to present what its drains changed and what its
+			// handlers left for the next frame's input pass. Input and
+			// worker events wake immediately; timers poll at most 4 Hz.
 			// A hidden window has nothing to present, so it always sleeps.
 			if !shot && !frame_input && (frame_idle() || !visible) {
 				wait_start := time.tick_now()
@@ -2095,10 +2299,6 @@ app_main :: proc() {
 			// (the modal otherwise opens from an attachment).
 			// Frame 12, before WN_TEST_CLICK's release at 20, so a click can
 			// land on the modal.
-			// WN_TEST_WEB=<url> opens the webxdc modal on any URL, and
-			// WN_TEST_XDC=<file.xdc> takes the whole path a real
-			// attachment takes (unpack, serve, run). Both exist because
-			// the modal otherwise opens only from a chat.
 			// WN_TEST_LINK=<url> raises the external-link guard on a URL.
 			if frame == 12 {
 				// Exercise native photo completion without a desktop file picker.
@@ -2109,20 +2309,6 @@ app_main :: proc() {
 				}
 				if url := os.get_env("WN_TEST_LINK", context.temp_allocator); url != "" {
 					open_link(&ui, url)
-				}
-			}
-			if frame == 12 && !web_modal.open {
-				if url := os.get_env("WN_TEST_WEB", context.temp_allocator); url != "" {
-					web_open(url, "test")
-				}
-				if path := os.get_env("WN_TEST_XDC", context.temp_allocator); path != "" {
-					if bytes, err := os.read_entire_file(path, context.allocator); err == nil {
-						if view := xdc_view_make(bytes, path); view != nil {
-							xdc_launch(&ui, client, view, "test-session", "test-group")
-						} else {
-							fmt.eprintfln("webxdc: %s is not a webxdc app", path)
-						}
-					}
 				}
 			}
 			if frame == 12 && !preview_shown {
@@ -2142,10 +2328,9 @@ app_main :: proc() {
 				}
 			}
 			if frame == 22 && os.get_env("WN_TEST_HIST", context.temp_allocator) != "" {
-				for msg, i in ui.messages {
+				for msg in ui.messages {
 					if msg.edited {
 						ui.hist_open = true
-						ui.hist_msg = i
 						break
 					}
 				}
@@ -2154,20 +2339,22 @@ app_main :: proc() {
 			   ui.selected >= 0 &&
 			   len(ui.messages) > 0 &&
 			   os.get_env("WN_TEST_CTX", context.temp_allocator) != "" {
-				open_msg_menu(&ui, ui.messages[len(ui.messages) - 1].id, .Pointer)
+				msg := ui.messages[len(ui.messages) - 1]
+				open_msg_menu(&ui, msg.id, .Pointer, msg.group)
 				ui.ctx_x = 400
 				ui.ctx_y = 120
 			}
 			if frame == 12 && ui.selected >= 0 && len(ui.messages) > 0 {
 				if os.get_env("WN_TEST_REACT", context.allocator) != "" {
-					message_op(&ui, client, .React, ui.messages[len(ui.messages) - 1].id, "👍")
+					msg := ui.messages[len(ui.messages) - 1]
+					message_op(&ui, client, .React, msg.id, "👍", msg.group)
 				}
 				if edit_to := os.get_env("WN_TEST_EDIT", context.allocator); edit_to != "" {
 					for msg in ui.messages {
 						if msg.mine {
 							clear(&ui.compose)
 							append(&ui.compose, edit_to)
-							ui.editing = msg.id
+							set_edit_target(&ui, msg)
 							break
 						}
 					}
@@ -2177,6 +2364,8 @@ app_main :: proc() {
 				}
 			}
 		}
+		if strict_ui {marmot.strict_ui_end()}
+		dev_begin_cleanup()
 
 		// Persist the open chat's half-written draft across restarts.
 		remember_workspace(&ui)
@@ -2189,7 +2378,6 @@ app_main :: proc() {
 		// freed before the client that created it.
 		session_stop(&ui, client, &live)
 		preview_close()
-		web_close()
 		nes_close()
 		lock_scrub_ui(&ui)
 		close_msg_menu(&ui)
@@ -2206,6 +2394,7 @@ app_main :: proc() {
 		}
 		delete(ui.staged_drafts)
 		archive_press_clear(&ui)
+		inbox_cursor_clear(&ui)
 		for row in ui.chats {chat_free(row)}
 		for row in ui.archived {chat_free(row)}
 		delete(ui.chats); delete(ui.archived); delete(retired_chats); retired_chats = {}
@@ -2240,5 +2429,6 @@ app_main :: proc() {
 		devctl_reset_input()
 		append(&ui.gm_input, ..transmute([]u8)ui.prefs.gm_text)
 	}
+	dev_begin_cleanup()
 	rl.CloseWindow()
 }

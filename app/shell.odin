@@ -117,10 +117,14 @@ rail_width :: proc(ui: ^Ui_State) -> f32 {
 	if page == .Archived || page == .Settings {
 		return RAIL_W_COLLAPSED
 	}
-	// Resize immediately; preserving the pref restores the list when it fits.
 	if !ui.rail_peek && !rail_fits(f32(rl.GetScreenWidth()) / UI_ZOOM, ui.prefs.rail_w) {
-		anim_set(nendo.id("RailWidth").id, RAIL_W_COLLAPSED)
-		return RAIL_W_COLLAPSED
+		width := f32(RAIL_W_COLLAPSED)
+		// An empty chat pane doesn't need the space at the expense of the list.
+		if page == .Chats && !phone_detail(ui) && !ui.prefs.rail_collapsed {
+			width = rail_full_w(ui)
+		}
+		anim_set(nendo.id("RailWidth").id, width)
+		return width
 	}
 	target := ui.prefs.rail_collapsed ? f32(RAIL_W_COLLAPSED) : rail_full_w(ui)
 	// Dragging the gutter must track the pointer exactly; only the
@@ -133,15 +137,10 @@ rail_width :: proc(ui: ^Ui_State) -> f32 {
 	return anim_to(nendo.id("RailWidth").id, target, 20)
 }
 
-// Width of the open rail. Opened by hand in a window too narrow for the
-// saved width beside a full page card, it gives up the excess down to
-// its minimum and the page card takes the squeeze.
+// Cap the open rail in a window too narrow for its saved width.
 @(private)
 rail_full_w :: proc(ui: ^Ui_State) -> f32 {
 	full := f32(clamp(ui.prefs.rail_w, RAIL_W_MIN, RAIL_W_MAX))
-	if !ui.rail_peek {
-		return full
-	}
 	room := f32(rl.GetScreenWidth()) / UI_ZOOM - GUTTER_W - PAGE_W_MIN
 	return min(full, max(f32(RAIL_W_MIN), room))
 }
@@ -576,7 +575,7 @@ phone_back_action :: proc(ui: ^Ui_State) {
 		ui.chat_head_menu = false
 		ui.selected = -1
 	case .Contacts:
-		if ui.focus == .Nick {save_nickname(ui)}
+		contact_nickname_close(ui)
 		reset_profile_view(ui)
 		ui.selected_contact = -1
 	case .Settings:
@@ -669,7 +668,10 @@ status_bar :: proc(ui: ^Ui_State) {
 			color = STATUS_BAR,
 		},
 		) {
-			micro_button("TtsStopGlobal", tr("Stop reading"))
+			micro_button(
+				"TtsStopGlobal",
+				ui.tts.download_only ? tr("Cancel download") : tr("Stop reading"),
+			)
 			nendo.text(tts_status(ui), {font = FONT_BODY, size = 12, color = TEXT_DIM})
 		}
 	}
@@ -760,9 +762,16 @@ Status_Kind :: enum {
 set_status :: proc(ui: ^Ui_State, text: string, kind: Status_Kind) {
 	if ui.client_status == text {ui.banner_seen = ""}
 	ui.client_status = text
+	ui.send_failure_at = 0
 	ui.client_status_kind = kind
 	if kind == .Error {ui.banner_screen = banner_screen(ui)}
 	delete(ui.status_reveal); ui.status_reveal = ""
+}
+
+@(private)
+send_failure_notice :: proc(ui: ^Ui_State, text: string) {
+	set_status(ui, text, .Error)
+	ui.send_failure_at = rl.GetTime()
 }
 
 // Offer "Show in folder" on the toast of the status just posted, for a
@@ -833,13 +842,17 @@ banner_tick :: proc(ui: ^Ui_State) {
 
 banner_bar :: proc(ui: ^Ui_State) {
 	color := ui.banner_kind == .Error ? DANGER : ACCENT
+	fill := nendo.Color{color.r, color.g, color.b, 38}
+	if ui.banner == ui.client_status && ui.banner_kind == .Error {
+		fill = impact_fill(fill, color, impact_level(ui.send_failure_at))
+	}
 	if nendo.box(nendo.id("Banner"))(
 	{
 		width = nendo.grow(),
 		padding = {left = 14, right = 10, top = 8, bottom = 8},
 		gap = 10,
 		align = {y = .Center},
-		color = {color.r, color.g, color.b, 38},
+		color = fill,
 	},
 	) {
 		if nendo.box(nendo.id("BannerBar"))(
@@ -892,6 +905,7 @@ modal_open :: proc(ui: ^Ui_State) -> bool {
 		photo_input_capture(ui) ||
 		ui.hist_open ||
 		ui.raw_open ||
+		ui.message_details.id != "" ||
 		ui.event_data.id != "" ||
 		ui.reaction_details_id != "" ||
 		ui.enc_open ||
@@ -908,7 +922,6 @@ modal_open :: proc(ui: ^Ui_State) -> bool {
 		ui.backup_mode != .None ||
 		ui.vault_pw_open ||
 		preview_shown ||
-		web_modal.open ||
 		nes_player.open \
 	)
 }
@@ -949,7 +962,6 @@ TOAST_ACTION_SECS :: 8.0 // long enough to reach the toast's button
 Toast_Archive :: struct {
 	account, group: string,
 	serial:         u32,
-	pressed:        bool,
 }
 
 @(private)
@@ -967,6 +979,7 @@ toast :: proc(ui: ^Ui_State, text: string) {
 	delete(ui.toast)
 	ui.toast = strings.clone(text)
 	ui.toast_until = rl.GetTime() + TOAST_SECS
+	ui.toast_busy = false
 	delete(ui.toast_reveal); ui.toast_reveal = ""
 	delete(ui.toast_archive.account)
 	delete(ui.toast_archive.group)
@@ -982,17 +995,35 @@ copy_text :: proc(ui: ^Ui_State, text: string, label: string) {
 	toast(ui, label)
 }
 
-toast_layer :: proc(ui: ^Ui_State) {
-	if len(ui.toast) == 0 || rl.GetTime() > ui.toast_until {
-		return
+@(private)
+toast_card :: proc(action: bool) -> nendo.Box {
+	return {
+		width = nendo.fit(max = fit_w(420)),
+		padding = {left = 16, right = action ? 9 : 16, top = 9, bottom = 9},
+		gap = 12,
+		align = {y = .Center},
+		color = CARD,
+		radius = rr(10),
+		border = {color = ELEVATED_BORDER, width = bw()},
 	}
-	undo := toast_undo_active(ui)
+}
+
+toast_layer :: proc(ui: ^Ui_State) {
+	linked_at: f64
+	if profile := device_current(ui); profile != nil {linked_at = profile.linked_at}
+	link_level := impact_level(linked_at, TOAST_SECS)
+	show_toast := ui.toast != "" && rl.GetTime() <= ui.toast_until
+	if !show_toast && link_level == 0 && len(ui.undo_actions) == 0 {return}
+	undo := show_toast && toast_undo_active(ui)
 	action := undo || ui.toast_reveal != ""
-	// An actionable toast stays while the pointer is on it.
-	if action && nendo.pointer_over(nendo.id("Toast")) {
+	if show_toast && action && nendo.pointer_over(nendo.id("Toast")) {
 		ui.toast_until = max(ui.toast_until, rl.GetTime() + 1)
 	}
-	frame_deadline = min(frame_deadline, ui.toast_until)
+	// Work in progress keeps its toast up until the result replaces it.
+	if show_toast && ui.toast_busy {
+		ui.toast_until = max(ui.toast_until, rl.GetTime() + 1)
+	}
+	if show_toast {frame_deadline = min(frame_deadline, ui.toast_until)}
 	window_height := f32(rl.GetScreenHeight()) / UI_ZOOM
 	bottom := min(f32(60), window_height / 4)
 	if ui.page == .Chats &&
@@ -1010,29 +1041,41 @@ toast_layer :: proc(ui: ^Ui_State) {
 	if motion_on() {
 		motion.enter.initial = toast_rise
 	}
-	if nendo.box(nendo.id("Toast"))(
+	if nendo.box(nendo.id("ToastStack"))(
 	{
-		width = nendo.fit(max = fit_w(420)),
-		padding = {left = 16, right = action ? 9 : 16, top = 9, bottom = 9},
-		gap = 12,
-		align = {y = .Center},
+		direction = .Column,
+		align = {x = .Center},
+		gap = 4,
+		height = nendo.fit(max = max(1, window_height - bottom - 8)),
+		clip = {y = true, scroll = true},
 		floating = {
 			attach_to = .Root,
 			z = 20,
 			offset = {0, -bottom},
 			attach = {element = .Center_Bottom, parent = .Center_Bottom},
 		},
-		color = CARD,
-		radius = rr(10),
-		border = {color = ELEVATED_BORDER, width = bw()},
 		transition = motion,
 	},
 	) {
-		nendo.text(ui.toast, {font = FONT_BODY, size = 12, color = TEXT})
-		if undo {
-			micro_button("ToastUndo", tr("Undo"), index = ui.toast_archive.serial)
-		} else if ui.toast_reveal != "" {
-			micro_button("ToastReveal", tr("Show in folder"))
+		for entry in ui.undo_actions {undo_action_card(entry)}
+		if link_level > 0 {
+			card := toast_card(false)
+			card.color, card.border =
+				impact_fill(card.color, ACCENT, link_level), impact_rule(ACCENT, link_level)
+			if nendo.box(nendo.id("DeviceLinkedToast"))(card) {
+				nendo.text(tr("Device linked"), {font = FONT_TITLE, size = 12, color = TEXT})
+			}
+		}
+		if show_toast {
+			if nendo.box(nendo.id("Toast"))(toast_card(action)) {
+				nendo.text(ui.toast, {font = FONT_BODY, size = 12, color = TEXT})
+				if undo {
+					micro_button("ToastUndo", tr("Undo"), index = ui.toast_archive.serial)
+				} else if ui.toast_reveal != "" {
+					micro_button("ToastReveal", tr("Show in folder"))
+				}
+				if ui.toast_busy {busy_bar("ToastBusy", 60)}
+			}
 		}
 	}
 }

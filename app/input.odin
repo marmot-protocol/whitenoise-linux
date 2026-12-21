@@ -269,6 +269,7 @@ ed_end :: proc(ui: ^Ui_State, buf: ^[dynamic]u8) {
 	buf^ = ui.ed_view.buf
 	ui.ed.builder = nil
 	ui.ed_view.buf = {}
+	if buf == &ui.compose {quick_react_sync(ui)}
 }
 
 // Insert at the caret (replacing any selection), retargeting to buf.
@@ -286,6 +287,7 @@ ed_set :: proc(ui: ^Ui_State, buf: ^[dynamic]u8, text: string) {
 		n := len(buf)
 		ui.ed.selection = {n, n}
 	}
+	if buf == &ui.compose {quick_react_new_route(ui)}
 }
 
 // Sorted selection plus caret head for rendering buf. A field that
@@ -477,16 +479,19 @@ edit_text :: proc(ui: ^Ui_State, buf: ^[dynamic]u8, multiline := false) -> (type
 	if multiline && !inbox_arrow && !slash_arrow && key_hit(.DOWN) {
 		edit.perform_command(ed, shift ? edit.Command.Select_Down : .Down)
 	}
-	if rl.IsKeyPressed(.HOME) {
+	home, end := rl.IsKeyPressed(.HOME), rl.IsKeyPressed(.END)
+	if home {
 		cmd :=
 			ctrl ? (shift ? edit.Command.Select_Start : .Start) : (shift ? edit.Command.Select_Line_Start : .Line_Start)
 		edit.perform_command(ed, cmd)
 	}
-	if rl.IsKeyPressed(.END) {
+	if end {
 		cmd :=
 			ctrl ? (shift ? edit.Command.Select_End : .End) : (shift ? edit.Command.Select_Line_End : .Line_End)
 		edit.perform_command(ed, cmd)
 	}
+	draft_edge := buf == &ui.compose && ctrl && (home || end)
+	if draft_edge {compose_reveal_caret()}
 
 	if cmd && rl.IsKeyPressed(.A) {
 		edit.perform_command(ed, .Select_All)
@@ -511,7 +516,7 @@ edit_text :: proc(ui: ^Ui_State, buf: ^[dynamic]u8, multiline := false) -> (type
 	}
 
 	// ed_view is the live buffer; buf only gets it back in ed_end.
-	if ed.selection != prev_sel || len(ui.ed_view.buf) != prev_len {
+	if draft_edge || ed.selection != prev_sel || len(ui.ed_view.buf) != prev_len {
 		caret_wake()
 	}
 	if ui.focus in SOCKS5_FIELDS &&
@@ -852,7 +857,7 @@ forced_release := false
 forced_press := false
 
 // The injected position, in raw pixels, for the paths that read the
-// mouse directly instead of through nendo (the webxdc modal).
+// mouse directly instead of through nendo.
 test_pointer: [2]f32
 test_pointer_on := false
 
@@ -900,8 +905,6 @@ arc_views: map[string]^Arc_View
 // And for torrents (the metainfo is parsed once).
 tor_views: map[string]^Tor_View
 
-// And for webxdc apps (icon texture + manifest name).
-xdc_views: map[string]^Xdc_View
 
 // And for text/markdown and font specimens.
 txt_views: map[string]^Txt_View

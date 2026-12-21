@@ -160,6 +160,14 @@ msgid "%d published, so people can invite you."
 msgstr "%d veröffentlicht, damit andere dich einladen können."
 
 #, c-format
+msgid "%d reaction"
+msgstr "%d Reaktion"
+
+#, c-format
+msgid "%d reactions"
+msgstr "%d Reaktionen"
+
+#, c-format
 msgid "%d replies"
 msgstr "%d Antworten"
 
@@ -554,8 +562,16 @@ msgstr "Zu allen Chats hinzufügen"
 msgid "Add to group"
 msgstr "Zu einer Gruppe hinzufügen"
 
+#, c-format
+msgid "Added :%s: to your emoji."
+msgstr ":%s: wurde zu deinen Emojis hinzugefügt."
+
 msgid "Added to your stickers"
 msgstr "Zu deinen Stickern hinzugefügt"
+
+#, c-format
+msgid "Adding :%s:..."
+msgstr ":%s: wird hinzugefügt..."
 
 msgid "Adding…"
 msgstr "Wird hinzugefügt…"
@@ -1513,6 +1529,12 @@ msgstr "Das Paket konnte nicht hinzugefügt werden. Bitte versuche es erneut."
 msgid "Couldn't add the relay. Enter a ws:// or wss:// URL with a host, such as wss://relay.example.com."
 msgstr "Relay konnte nicht hinzugefügt werden. Gib eine ws://- oder wss://-URL mit einem Host ein, zum Beispiel wss://relay.example.com."
 
+msgid "Couldn't add this emoji. Its set no longer has it."
+msgstr "Dieses Emoji konnte nicht hinzugefügt werden. Es ist nicht mehr in seinem Set."
+
+msgid "Couldn't add this emoji. Please try again."
+msgstr "Dieses Emoji konnte nicht hinzugefügt werden. Bitte versuche es erneut."
+
 #, c-format
 msgid "Couldn't archive. %s"
 msgstr "Der Chat konnte nicht archiviert werden. %s"
@@ -1659,6 +1681,9 @@ msgstr "Der Chat konnte nicht exportiert werden. Bitte versuche es erneut."
 #, c-format
 msgid "Couldn't export the key. %s"
 msgstr "Der Schlüssel konnte nicht exportiert werden. %s"
+
+msgid "Couldn't find this emoji's set. Check your relay settings and try again."
+msgstr "Das Set dieses Emojis wurde nicht gefunden. Prüfe deine Relay-Einstellungen und versuche es erneut."
 
 msgid "Couldn't find your account on the relays. Check your relay settings and try again."
 msgstr "Dein Konto konnte auf den Relays nicht gefunden werden. Prüfe deine Relay-Einstellungen und versuche es erneut."
@@ -2565,6 +2590,9 @@ msgstr "Emission"
 msgid "Emoji"
 msgstr "Emoji"
 
+msgid "Emoji set"
+msgstr "Emoji-Set"
+
 msgid "Emoji style"
 msgstr "Emoji-Stil"
 
@@ -2739,6 +2767,9 @@ msgstr "Externe Browser, andere Apps und App-Updates unter Windows verwenden die
 
 msgid "FILES"
 msgstr "DATEIEN"
+
+msgid "FROM"
+msgstr "QUELLE"
 
 msgid "Failed"
 msgstr "Fehlgeschlagen"
@@ -6787,6 +6818,10 @@ msgstr "Gestern"
 msgid "You"
 msgstr "Du"
 
+#, c-format
+msgid "You already have an emoji named :%s:."
+msgstr "Du hast bereits ein Emoji namens :%s:."
+
 msgid "You can find it in Archived and restore it to your chat list there."
 msgstr "Du findest ihn unter Archiviert und kannst ihn dort in deiner Chatliste wiederherstellen."
 
@@ -6883,6 +6918,9 @@ msgstr "Dein Speicher wird voll"
 
 msgid "Your display name and profile are public."
 msgstr "Dein Anzeigename und dein Profil sind öffentlich."
+
+msgid "Your emoji"
+msgstr "Deine Emojis"
 
 msgid "Your existing and new notes are deleted after this time."
 msgstr "Deine vorhandenen und neuen Notizen werden nach dieser Zeit gelöscht."

@@ -123,6 +123,110 @@ mentions_background_handoff :: proc(t: ^testing.T) {
 }
 
 @(test)
+accepting_archived_invite_refreshes_selected_chat :: proc(t: ^testing.T) {
+	sync.lock(&nendo_test_mutex)
+	defer sync.unlock(&nendo_test_mutex)
+	context.allocator = runtime.default_context().allocator
+	ui := Ui_State {
+		account_ref = "account",
+		row_menu    = -1,
+	}
+	invite := Chat_Row_Ui {
+		group_id    = "invite",
+		archived    = true,
+		pending     = true,
+		search_only = true,
+	}
+	append(&ui.chats, chat_clone(invite))
+	append(&ui.archived, chat_clone(invite))
+	defer {
+		chats_replace(&ui.chats, {})
+		chats_replace(&ui.archived, {})
+		chats_collect()
+	}
+	accepted := marmot.Presented_Chat_Row {
+		row = {group_id_hex = "invite", archived = true, self_membership = .MEMBER},
+	}
+	rows := marmot.Presented_Chat_List {
+		rows     = &accepted,
+		rows_len = 1,
+	}
+	job := Chat_List_Work {
+		rows           = &rows,
+		notes_complete = true,
+		account        = "account",
+	}
+	chat_list_snapshot(&job, &ui)
+	defer delete(job.open_archive)
+	chat_list_apply(&ui, &job)
+	if !testing.expect(t, ui.selected >= 0 && ui.selected < len(ui.chats)) {return}
+	chat := ui.chats[ui.selected]
+	testing.expect_value(t, chat.group_id, "invite")
+	testing.expect(t, chat.archived && chat.search_only && chat.accepted)
+	testing.expect(t, !chat.pending, "Use the fresh row rather than the cached pending invite")
+}
+
+@(test)
+pending_invite_holds_timeline_media :: proc(t: ^testing.T) {
+	sync.lock(&nendo_test_mutex)
+	defer sync.unlock(&nendo_test_mutex)
+	context.allocator = runtime.default_context().allocator
+	old_jobs, old_inflight := media_jobs, media_inflight
+	media_jobs, media_inflight = {}, {}
+	defer {
+		for job in media_jobs {media_job_free(job)}
+		delete(media_jobs); delete(media_inflight)
+		media_jobs, media_inflight = old_jobs, old_inflight
+	}
+	ui := Ui_State {
+		account_ref = "account",
+	}
+	append(&ui.chats, Chat_Row_Ui{group_id = "invite", pending = true})
+	defer {
+		for msg in ui.messages {message_free(msg)}
+		delete(ui.messages); delete(ui.chats)
+		delete(ui.messages_account); delete(ui.messages_group)
+		messages_collect()
+	}
+	media := marmot.Media_Attachment_Outcome {
+		tag = .ACCEPTED,
+	}
+	media.body.accepted.reference = {
+		plaintext_sha256 = "invite-photo",
+		file_name        = "photo.png",
+		display_name     = "photo.png",
+		media_type       = "image/png",
+	}
+	record := marmot.Timeline_Message_Record {
+		kind           = 9,
+		message_id_hex = "invite-message",
+		plaintext      = "Hello",
+		media          = &media,
+		media_len      = 1,
+	}
+	page := marmot.Timeline_Page {
+		messages     = &record,
+		messages_len = 1,
+	}
+	timeline_apply(nil, &ui, &page, cached = true)
+	if !testing.expect_value(t, len(ui.messages), 1) {return}
+	testing.expect_value(t, ui.messages[0].body, "Hello")
+	testing.expect_value(t, len(ui.messages[0].attachments), 0)
+	testing.expect_value(t, len(media_jobs), 0)
+	timeline_apply(nil, &ui, &page)
+	testing.expect_value(t, len(media_jobs), 0)
+	ui.chats[0].pending = false
+	ui.chats[0].departed = true
+	timeline_apply(nil, &ui, &page)
+	testing.expect_value(t, len(media_jobs), 0)
+	ui.chats[0].departed = false
+	timeline_apply(nil, &ui, &page)
+	if !testing.expect_value(t, len(media_jobs), 1) {return}
+	testing.expect_value(t, media_jobs[0].key, "invite-photo")
+	testing.expect_value(t, len(ui.messages[0].attachments), 1)
+}
+
+@(test)
 incoming_preserves_scroll :: proc(t: ^testing.T) {
 	sync.lock(&nendo_test_mutex)
 	defer sync.unlock(&nendo_test_mutex)
@@ -270,12 +374,14 @@ reload_rebinds_picker_target :: proc(t: ^testing.T) {
 		messages_len = 1,
 	}
 	timeline_apply(nil, &ui, &page)
-	ui.picker_open, ui.picker_target = true, ui.messages[0].id
+	ui.picker_open = true
+	ui.picker_target, ui.picker_target_group = ui.messages[0].id, ui.messages[0].group
 
 	// Same row again: the target follows it into the new storage.
 	timeline_apply(nil, &ui, &page)
 	messages_collect()
 	testing.expect(t, raw_data(ui.picker_target) == raw_data(ui.messages[0].id))
+	testing.expect(t, raw_data(ui.picker_target_group) == raw_data(ui.messages[0].group))
 	testing.expect(t, ui.picker_open)
 
 	// Row gone: nothing to react to, so the picker closes.
@@ -287,7 +393,7 @@ reload_rebinds_picker_target :: proc(t: ^testing.T) {
 
 @(test)
 thread_reply_previews :: proc(t: ^testing.T) {
-	if !test_isolated("thread_reply_previews") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	ui := Ui_State {
 		account_ref      = "account",
@@ -416,7 +522,7 @@ thread_reply_previews :: proc(t: ^testing.T) {
 
 @(test)
 agent_item_timeline_visibility :: proc(t: ^testing.T) {
-	if !test_isolated("agent_item_timeline_visibility") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	ui := Ui_State {
 		account_ref      = "account",
@@ -465,9 +571,7 @@ agent_item_timeline_visibility :: proc(t: ^testing.T) {
 	}
 	job := new(Transcript_Job)
 	ui.transcript = job
-	job.page = &page
-	export_page_snapshot(&ui, job)
-	job.page = nil
+	export_pages_snapshot(&ui, job, {&page})
 	if testing.expect_value(t, len(job.messages), 1) {
 		testing.expect_value(t, job.messages[0].body, "Finished checking files")
 	}
@@ -482,9 +586,7 @@ agent_item_timeline_visibility :: proc(t: ^testing.T) {
 
 	job = new(Transcript_Job)
 	ui.transcript = job
-	job.page = &page
-	export_page_snapshot(&ui, job)
-	job.page = nil
+	export_pages_snapshot(&ui, job, {&page})
 	defer export_stop(&ui)
 	if testing.expect_value(t, len(job.messages), 1) {
 		testing.expect(t, job.messages[0].deleted)

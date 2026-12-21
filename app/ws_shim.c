@@ -378,13 +378,13 @@ int wn_ws_fetch_many(const char *url, const char *req, char *out, size_t cap, lo
     return ws_query(url, req, out, cap, timeout_ms, max_events, WS_EVENT_LINES);
 }
 
-struct sticker_buffer {
+struct http_buffer {
     unsigned char *bytes;
     size_t len, cap;
 };
 
-static size_t sticker_write(void *data, size_t size, size_t count, void *opaque) {
-    struct sticker_buffer *buffer = opaque;
+static size_t http_write(void *data, size_t size, size_t count, void *opaque) {
+    struct http_buffer *buffer = opaque;
     if (size && count > (buffer->cap - buffer->len) / size) {
         return 0;
     }
@@ -394,30 +394,47 @@ static size_t sticker_write(void *data, size_t size, size_t count, void *opaque)
     return bytes;
 }
 
-// Pack assets are bounded even when a server omits Content-Length.
-int wn_https_get(const char *url, unsigned char *out, size_t cap, long timeout_ms) {
+// Responses are bounded even when a server omits Content-Length.
+int wn_http_get(const char *url, unsigned char *out, size_t cap, long timeout_ms, long redirects,
+                int allow_http, const char *agent, const char *header) {
     CURL *curl = curl_easy_init();
     if (!curl) {
         return -1;
     }
-    struct sticker_buffer buffer = {out, 0, cap};
+    struct http_buffer buffer = {out, 0, cap};
     curl_easy_setopt(curl, CURLOPT_URL, url);
     const char *ca_file = getenv("SSL_CERT_FILE");
     if (ca_file && *ca_file)
         curl_easy_setopt(curl, CURLOPT_CAINFO, ca_file);
-    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
-    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https");
-    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 3L);
+    const char *protocols = allow_http ? "http,https" : "https";
+    struct curl_slist *headers = header ? curl_slist_append(NULL, header) : NULL;
+    if ((header && !headers) ||
+        curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, protocols) != CURLE_OK ||
+        curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, protocols) != CURLE_OK) {
+        curl_slist_free_all(headers);
+        curl_easy_cleanup(curl);
+        return -1;
+    }
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, agent);
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, redirects > 0 ? 1L : 0L);
+    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, redirects);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeout_ms);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, sticker_write);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, http_write);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &buffer);
     CURLcode status = wn_curl_proxy(curl);
     if (status == CURLE_OK) {
         status = curl_easy_perform(curl);
     }
+    long code = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
     curl_easy_cleanup(curl);
-    return status == CURLE_OK ? (int)buffer.len : -1;
+    curl_slist_free_all(headers);
+    return status == CURLE_OK && code == 200 ? (int)buffer.len : -1;
+}
+
+int wn_https_get(const char *url, unsigned char *out, size_t cap, long timeout_ms) {
+    return wn_http_get(url, out, cap, timeout_ms, 3, 0, NULL, NULL);
 }

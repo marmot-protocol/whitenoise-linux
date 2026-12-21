@@ -9,10 +9,10 @@ import "core:text/edit"
 import "core:time"
 import rl "sdlrl"
 
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -o:minimal -define:ODIN_TEST_NAMES=composer_performance
+// SDL_VIDEODRIVER=dummy tests/odin.sh app -o:minimal -- -tests:composer_performance
 @(test)
 composer_performance :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "composer_performance" {return}
+	if !test_isolated(.Benchmark) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1200, 800, "Long draft regression")
 	defer rl.CloseWindow()

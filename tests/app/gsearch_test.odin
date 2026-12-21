@@ -6,11 +6,14 @@ import marmot "../marmot"
 import "base:runtime"
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "core:time"
 import "nendo"
 import rl "sdlrl"
+import sdl "vendor:sdl3"
 
 @(test)
 gs_fold_latin1 :: proc(t: ^testing.T) {
@@ -104,14 +107,15 @@ gs_local_date_boundaries :: proc(t: ^testing.T) {
 @(test)
 gs_preserves_request_and_removes_each_filter :: proc(t: ^testing.T) {
 	ui := Ui_State {
-		gs_group        = strings.clone("group"),
-		gs_sender       = strings.clone("sender"),
-		gs_attachment   = 2,
-		gs_cursor_at    = 50,
-		gs_cursor_id    = strings.clone("cursor"),
-		gs_cursor_group = strings.clone("group"),
-		gs_more         = true,
-		gs_append       = true,
+		gs_group           = strings.clone("group"),
+		gs_sender          = strings.clone("sender"),
+		gs_sender_explicit = true,
+		gs_attachment      = 2,
+		gs_cursor_at       = 50,
+		gs_cursor_id       = strings.clone("cursor"),
+		gs_cursor_group    = strings.clone("group"),
+		gs_more            = true,
+		gs_append          = true,
 	}
 	append(&ui.gs_input, "literal %_\\")
 	append(&ui.gs_sender_input, "Alice")
@@ -129,7 +133,9 @@ gs_preserves_request_and_removes_each_filter :: proc(t: ^testing.T) {
 	gs_close(&ui)
 	gs_open_modal(&ui)
 	testing.expect_value(t, string(ui.gs_input[:]), "literal %_\\")
-	testing.expect_value(t, ui.gs_hits[0].msg_id, "message")
+	if testing.expect_value(t, len(ui.gs_hits), 1) {
+		testing.expect_value(t, ui.gs_hits[0].msg_id, "message")
+	}
 	testing.expect_value(t, ui.gs_cursor_id, "cursor")
 	testing.expect(t, ui.gs_more && ui.gs_append)
 	gs_remove_filter(&ui, 3)
@@ -158,20 +164,68 @@ gs_sender_identity_validation :: proc(t: ^testing.T) {
 	ui: Ui_State
 	defer {delete(ui.gs_sender_input); delete(ui.contacts)}
 	append(&ui.gs_sender_input, strings.to_upper(KEY, context.temp_allocator))
-	key, valid := gs_sender_key(&ui)
-	testing.expect(t, valid)
+	key, match := gs_sender_key(&ui)
+	testing.expect_value(t, match, Gs_Sender_Match.Public_Key)
 	testing.expect_value(t, key, KEY)
 	clear(&ui.gs_sender_input); append(&ui.gs_sender_input, "Alice")
 	append(&ui.contacts, Contact_Ui{id_hex = KEY, name = "Alice"})
-	key, valid = gs_sender_key(&ui)
-	testing.expect(t, valid)
+	key, match = gs_sender_key(&ui)
+	testing.expect_value(t, match, Gs_Sender_Match.Matched)
 	testing.expect_value(t, key, KEY)
 	append(&ui.contacts, Contact_Ui{id_hex = "other", name = "Alice"})
-	_, valid = gs_sender_key(&ui)
-	testing.expect(t, !valid, "A display-name collision must require choosing an identity")
+	_, match = gs_sender_key(&ui)
+	testing.expect_value(t, match, Gs_Sender_Match.Ambiguous)
 	clear(&ui.gs_sender_input); append(&ui.gs_sender_input, "not a public key")
-	_, valid = gs_sender_key(&ui)
-	testing.expect(t, !valid)
+	_, match = gs_sender_key(&ui)
+	testing.expect_value(t, match, Gs_Sender_Match.Unmatched)
+}
+
+@(test)
+gs_own_sender_identity :: proc(t: ^testing.T) {
+	NPUB :: "npub1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygse4sl3h"
+	SELF :: "1111111111111111111111111111111111111111111111111111111111111111"
+	ui := Ui_State {
+		account_ref = SELF,
+		profile = {name = "Zoë Example"},
+	}
+	defer {delete(ui.gs_sender_input); delete(ui.contacts)}
+	for label in ([]string{"  zoë example  ", tr("You"), NPUB}) {
+		clear(&ui.gs_sender_input); append(&ui.gs_sender_input, label)
+		key, match := gs_sender_key(&ui)
+		testing.expect_value(t, key, SELF)
+		testing.expect_value(t, match, label == NPUB ? Gs_Sender_Match.Public_Key : .Matched)
+	}
+	append(&ui.contacts, Contact_Ui{id_hex = "different", name = "Zoë Example"})
+	clear(&ui.gs_sender_input); append(&ui.gs_sender_input, "Zoë Example")
+	key, match := gs_sender_key(&ui)
+	testing.expect_value(t, key, "")
+	testing.expect_value(t, match, Gs_Sender_Match.Ambiguous)
+}
+
+@(test)
+gs_catalog_collision_invalidates_sender_results :: proc(t: ^testing.T) {
+	SELF :: "05c6a606d76f90238022afe4b92824d44127f10c42d68605c16ae072262f4b8f"
+	OTHER :: "1111111111111111111111111111111111111111111111111111111111111111"
+	label := profile_fallback(OTHER)
+	ui := Ui_State {
+		gs_open = true,
+		gs_account = strings.clone(SELF),
+		account_ref = SELF,
+		profile = {name = label},
+	}
+	defer {
+		delete(ui.gs_account); delete(ui.gs_sender_input); delete(ui.gs_senders)
+		delete(ui.gs_sender); delete(ui.gs_error); gs_clear_hits(&ui); delete(ui.gs_hits)
+	}
+	append(&ui.gs_sender_input, label)
+	key, match := gs_sender_key(&ui)
+	if !testing.expect_value(t, key, SELF) {return}
+	ui.gs_sender, ui.gs_sender_match = strings.clone(key), match
+	append(&ui.gs_hits, Gs_Hit{msg_id = strings.clone("own-message")})
+	append(&ui.gs_senders, OTHER)
+	testing.expect(t, gs_recheck_sender(&ui, nil))
+	testing.expect_value(t, ui.gs_sender_match, Gs_Sender_Match.Ambiguous)
+	testing.expect(t, len(ui.gs_hits) == 0 && ui.gs_error != "")
 }
 
 // Choosing a Known senders entry fills the field with its name, never the
@@ -193,10 +247,10 @@ gs_known_sender_shows_name :: proc(t: ^testing.T) {
 	for i in 1 ..< len(ui.gs_senders) + 2 {
 		label, want := gs_option(&ui, i)
 		testing.expect(t, deeplink_hex(label) == "", "A known sender must be listed by name")
-		ui.gs_sender = want
+		ui.gs_sender, ui.gs_sender_explicit = want, true
 		clear(&ui.gs_sender_input); append(&ui.gs_sender_input, label)
-		key, valid := gs_sender_key(&ui)
-		testing.expect(t, valid)
+		key, match := gs_sender_key(&ui)
+		testing.expect_value(t, match, Gs_Sender_Match.Matched)
 		testing.expect_value(t, key, want)
 	}
 }
@@ -402,31 +456,10 @@ gs_jump_leaves_settings :: proc(t: ^testing.T) {
 // Runs in an isolated SDL process; also writes screenshots for visual review.
 @(test)
 gs_viewport :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "gs_viewport" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
-	dir, err := os.make_directory_temp("", "wn-search-viewport-*", context.temp_allocator)
-	if !testing.expect_value(t, err, nil) {return}
-	defer os.remove_all(dir)
-	deployment: ^marmot.Deployment
-	if !testing.expect_value(
-		t,
-		marmot.deployment_white_noise(&deployment),
-		marmot.Status.OK,
-	) {return}
-	defer marmot.deployment_free(deployment)
-	client: ^marmot.Client
-	if !testing.expect_value(
-		t,
-		marmot.client_new(
-			strings.clone_to_cstring(dir, context.temp_allocator),
-			nil,
-			0,
-			deployment,
-			&client,
-		),
-		marmot.Status.OK,
-	) {return}
-	defer marmot.client_free(client)
+	client, _ := temp_test_client(t)
+	if client == nil {return}
 
 	rl.InitWindow(740, 700, "Global search")
 	defer rl.CloseWindow()
@@ -565,7 +598,7 @@ gs_viewport :: proc(t: ^testing.T) {
 
 @(test)
 gs_virtual_results :: proc(t: ^testing.T) {
-	if !test_isolated("gs_virtual_results") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(900, 800, "Global search results")
 	defer rl.CloseWindow()
@@ -668,9 +701,12 @@ gs_virtual_results :: proc(t: ^testing.T) {
 	clear(&ui.gs_input) // A filter-only click does not write search history.
 	last := nendo.element(last_id).rect
 	nendo.set_pointer({last.x + last.width / 2, last.y + last.height / 2}, .Up)
+	ui.focus = .GSearch
+	rl.PushKey(.UP, true)
 	forced_release = true
 	handle_gsearch(&ui, nil)
 	forced_release = false
+	rl.PushKey(.UP, false)
 	testing.expect(t, !ui.gs_open && ui.gs_jump_pending)
 	testing.expect_value(t, ui.jump_id, "message-239")
 
@@ -709,6 +745,289 @@ gs_virtual_results :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, match_bytes, len(query))
 	testing.expect(t, found_tail)
+}
+
+@(test)
+gs_keyboard_results :: proc(t: ^testing.T) {
+	if !test_isolated() {return}
+	context.allocator = runtime.default_context().allocator
+	rl.InitWindow(390, 470, "Keyboard search")
+	defer rl.CloseWindow()
+	UI_ZOOM, UI_SCALE = 1, 1
+	init_fonts(); load_themes(); apply_theme(0, 0)
+	previous := nendo.current_context()
+	memory: []u8
+	init_layout(&memory, 32768, {390, 470})
+	defer {nendo.set_context(previous); delete(memory)}
+	ui := Ui_State {
+		focus            = .GSearch,
+		gs_open          = true,
+		gs_filters_open  = true,
+		gs_group         = "group",
+		selected         = -1,
+		timeline_loading = true,
+	}
+	ui.prefs.reduce_motion = true
+	append(&ui.chats, Chat_Row_Ui{group_id = "group"})
+	for i in 0 ..< 12 {
+		append(
+			&ui.gs_hits,
+			Gs_Hit {
+				group = strings.clone("group"),
+				msg_id = fmt.aprintf("%d", i),
+				title = strings.clone("History"),
+			},
+		)
+	}
+	g_ui, g_prefs = &ui, &ui.prefs
+	defer {
+		g_ui, g_prefs = nil, nil
+		gs_clear_hits(&ui); delete(ui.gs_hits); gs_layout_free(&ui.gs_layout)
+		delete(ui.chats); delete(ui.jump_id); delete(ui.prefs.last_chat); delete(ui.unread_mark_id)
+	}
+	press :: proc(ui: ^Ui_State, key: rl.KeyboardKey) {
+		rl.PushKey(key, true)
+		handle_gsearch(ui, nil)
+		rl.PushKey(key, false)
+	}
+	gs_test_frame(&ui)
+	last_id := nendo.id("GsHit", 11)
+	testing.expect(t, !nendo.element(last_id).found)
+	press(&ui, .UP)
+	commands := gs_test_frame(&ui)
+	last := nendo.element(last_id)
+	body := nendo.element(nendo.id("GsBody")).rect
+	testing.expect(
+		t,
+		last.found &&
+		last.rect.y >= body.y &&
+		last.rect.y + last.rect.height <= body.y + body.height + 0.01,
+	)
+	highlighted := false
+	for cmd in commands {
+		highlighted ||=
+			cmd.id == last_id.id && cmd.kind == .Rectangle && cmd.rectangle.color == SELECTED
+	}
+	testing.expect(t, highlighted, "The selected result needs a visible highlight")
+
+	ui.gs_picker = 2
+	press(&ui, .UP); press(&ui, .ENTER)
+	testing.expect(t, ui.gs_open && ui.gs_result == 12, "The sender picker owns its keys")
+	ui.gs_picker, ui.focus = 0, .GSearch_Sender
+	press(&ui, .UP); press(&ui, .ENTER)
+	testing.expect(t, ui.gs_open && ui.focus == .GSearch_Since && ui.gs_result == 12)
+	ui.focus = .GSearch
+	event: sdl.Event
+	event.type, event.edit.text = .TEXT_EDITING, "検索"
+	if !testing.expect(t, sdl.PushEvent(&event)) {return}
+	rl.WindowShouldClose()
+	press(&ui, .UP); press(&ui, .ENTER)
+	testing.expect(
+		t,
+		ui.gs_open && ui.gs_result == 12,
+		"An IME owns navigation keys while composing",
+	)
+	key_event: sdl.Event
+	key_event.type = .KEY_DOWN
+	for key in ([]sdl.Scancode{.ESCAPE, .UP, .RETURN}) {
+		key_event.key.scancode = key
+		if !testing.expect(t, sdl.PushEvent(&key_event)) {return}
+	}
+	event.edit.text = ""
+	if !testing.expect(t, sdl.PushEvent(&event)) {return}
+	rl.WindowShouldClose()
+	handle_gsearch(&ui, nil)
+	testing.expect(
+		t,
+		ui.gs_open && ui.gs_result == 12,
+		"Keys from composition survive a same-poll clear",
+	)
+	rl.ClearFrameInput()
+
+	view := nendo.scroll(nendo.id("GsList"))
+	view.position.y = 0
+	gs_test_frame(&ui)
+	testing.expect(t, !nendo.element(last_id).found)
+	press(&ui, .ENTER)
+	testing.expect(t, ui.gs_open, "Enter reveals a hidden selection instead of opening it")
+	gs_test_frame(&ui)
+	testing.expect(t, gs_result_visible(11))
+
+	press(&ui, .UP)
+	testing.expect_value(t, ui.gs_result, 11)
+	gs_test_frame(&ui)
+	key_event.key.scancode, key_event.key.repeat = .DOWN, true
+	if !testing.expect(t, sdl.PushEvent(&key_event)) {return}
+	rl.WindowShouldClose()
+	press(&ui, .ENTER)
+	testing.expect_value(t, ui.jump_id, "10")
+	rl.ClearFrameInput()
+
+	ui.gs_open, ui.focus = true, .GSearch
+	gs_refresh(&ui, nil)
+	append(&ui.gs_hits, Gs_Hit{group = strings.clone("group"), msg_id = strings.clone("new top")})
+	gs_test_frame(&ui)
+	press(&ui, .ENTER)
+	testing.expect_value(t, ui.jump_id, "new top")
+}
+
+@(test)
+gs_reopens_sender_filter :: proc(t: ^testing.T) {
+	if !test_isolated() {return}
+	context.allocator = runtime.default_context().allocator
+	memory: []u8
+	previous := nendo.current_context()
+	init_layout(&memory, 512, {390, 470})
+	defer {nendo.set_context(previous); delete(memory)}
+	ui := Ui_State {
+		account_ref = "own",
+		gs_account = strings.clone("own"),
+		gs_catalog_revision = search_revision,
+		profile = {name = "Alice"},
+		gs_sender = strings.clone("own"),
+		gs_cursor_id = strings.clone("old page"),
+		gs_more = true,
+		gs_append = true,
+	}
+	append(&ui.gs_chats, Chat_Row_Ui{group_id = "group"})
+	append(&ui.gs_sender_input, "Alice")
+	append(&ui.gs_hits, Gs_Hit{msg_id = strings.clone("an old result")})
+	append(&ui.contacts, Contact_Ui{id_hex = "other", name = "Alice"})
+	defer {
+		delete(ui.gs_account); delete(ui.gs_chats); delete(ui.contacts); delete(ui.gs_sender)
+		delete(ui.gs_sender_input); delete(ui.gs_error); delete(ui.gs_cursor_id)
+		for id in ui.gs_senders {delete(id)}
+		delete(ui.gs_senders)
+		gs_clear_hits(&ui); delete(ui.gs_hits)
+	}
+	gs_open_modal(&ui)
+	handle_gsearch(&ui, nil)
+	testing.expect(t, ui.gs_error != "" && len(ui.gs_hits) == 0 && ui.gs_sender == "")
+	testing.expect(t, ui.gs_cursor_id == "" && !ui.gs_append && !ui.gs_more && !ui.gs_loading)
+
+	gs_close(&ui)
+	clear(&ui.contacts)
+	gs_open_modal(&ui)
+	handle_gsearch(&ui, nil)
+	testing.expect_value(t, ui.gs_error, "")
+	testing.expect_value(t, ui.gs_sender, "own")
+
+	defer profile_session_clear()
+	profile_adopt_name(&ui, "own", strings.clone("New Alice"), time.tick_now())
+	testing.expect(t, gs_recheck_sender(&ui, nil))
+	testing.expect_value(t, ui.gs_sender_match, Gs_Sender_Match.Unmatched)
+	gs_close(&ui)
+	clear(&ui.gs_sender_input); append(&ui.gs_sender_input, "New Alice")
+	gs_open_modal(&ui)
+	handle_gsearch(&ui, nil)
+	testing.expect_value(t, ui.gs_sender, "own")
+
+	contacts: [dynamic]Contact_Ui
+	append(
+		&contacts,
+		Contact_Ui{id_hex = strings.clone("new contact"), name = strings.clone("New Alice")},
+	)
+	contacts_replace(&ui, &contacts)
+	defer nc_contacts_free(&ui.contacts)
+	testing.expect_value(t, ui.gs_sender_match, Gs_Sender_Match.Ambiguous)
+	testing.expect(t, ui.gs_error != "" && ui.gs_sender == "")
+	testing.expect(t, slice.contains(ui.gs_senders[:], "new contact"))
+}
+
+@(test)
+gs_reloads_stale_sender_catalog :: proc(t: ^testing.T) {
+	if !test_isolated() {return}
+	context.allocator = runtime.default_context().allocator
+	client, _ := temp_test_client(t)
+	if client == nil {return}
+	defer search_stop()
+
+	memory: []u8
+	previous := nendo.current_context()
+	init_layout(&memory, 512, {390, 470})
+	defer {nendo.set_context(previous); delete(memory)}
+	ui := Ui_State {
+		account_ref         = "account",
+		gs_account          = strings.clone("account"),
+		gs_open             = true,
+		gs_catalog_revision = search_revision,
+	}
+	append(&ui.gs_chats, Chat_Row_Ui{group_id = "existing"})
+	append(&ui.gs_sender_input, "Unknown sender")
+	defer {
+		delete(ui.gs_account); delete(ui.gs_chats); delete(ui.gs_sender_input); delete(ui.gs_error)
+	}
+	gs_refresh(&ui, client)
+	testing.expect(t, ui.gs_error != "" && !ui.gs_loading)
+
+	search_revision += 1
+	search_drain(&ui, client)
+	testing.expect(t, ui.gs_error != "" && ui.gs_loading && len(ui.gs_hits) == 0)
+	search_stop()
+	ui.gs_loading = false
+
+	gs_close(&ui)
+	gs_open_modal(&ui, client)
+	handle_gsearch(&ui, client)
+	testing.expect(t, ui.gs_error != "" && ui.gs_loading && len(ui.gs_hits) == 0)
+}
+
+@(test)
+gs_fresh_roster_name_blocks_ambiguous_sender :: proc(t: ^testing.T) {
+	if !test_isolated() {return}
+	context.allocator = runtime.default_context().allocator
+	defer profile_session_clear()
+	ui := Ui_State {
+		account_ref = "own",
+		profile = {name = "Alice"},
+	}
+	defer {delete(ui.gs_sender_input); delete(ui.gs_senders)}
+	append(&ui.gs_sender_input, "Alice")
+	append(&ui.gs_senders, "peer")
+	old := time.tick_now()
+	profile_info(nil, "peer")
+	update_profile(
+		&ui,
+		"peer",
+		{name = strings.clone("Original"), name_at = old, pic_url = strings.clone("picture")},
+	)
+	profile_adopt_name(&ui, "peer", strings.clone("Alice"), time.tick_add(old, time.Millisecond))
+	_, match := gs_sender_key(&ui)
+	testing.expect_value(t, match, Gs_Sender_Match.Ambiguous)
+	testing.expect_value(t, profile_cached("peer").pic_url, "picture")
+
+	update_profile(
+		&ui,
+		"peer",
+		{name = strings.clone("Original"), name_at = old, pic_url = strings.clone("new picture")},
+	)
+	_, match = gs_sender_key(&ui)
+	testing.expect_value(t, match, Gs_Sender_Match.Ambiguous)
+	testing.expect_value(t, profile_cached("peer").pic_url, "new picture")
+}
+
+@(test)
+gs_catalog_failure :: proc(t: ^testing.T) {
+	if !test_isolated() {return}
+	for error in ([]string{"", "The sender name is ambiguous."}) {
+		ui := Ui_State {
+			account_ref = "account",
+			gs_open     = true,
+			gs_loading  = true,
+		}
+		ui.gs_error = strings.clone(error)
+		job := new(Search_Job)
+		job.account, job.err = strings.clone(ui.account_ref), strings.clone("Store read failed")
+		job.kind, job.revision, job.ready, job.catalog.only = .Global, search_revision, true, true
+		search_active[.Global] = job
+		search_drain(&ui, nil)
+		testing.expect(t, !ui.gs_loading && len(ui.gs_hits) == 0)
+		expected := error == "" ? tr("Couldn't load chats and senders. Please try again.") : error
+		testing.expect_value(t, ui.gs_error, expected)
+		testing.expect(t, search_pending[.Global] == nil, "A failure must wait for retry")
+		search_stop()
+		delete(ui.gs_error)
+	}
 }
 
 @(private)

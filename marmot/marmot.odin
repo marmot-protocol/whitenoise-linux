@@ -6,6 +6,13 @@
 // only with their matching *_free; input strings/arrays are borrowed.
 package marmot
 
+import "base:runtime"
+import "core:debug/trace"
+import "core:fmt"
+import "core:hash"
+import "core:slice"
+import "core:sync"
+
 @(private = "file")
 MARMOT_ARCHIVE ::
 	"../vendor/mdk/crates/marmot-c/output/lib/libmarmot_c.a" when #config(WN_TARGET, "") ==
@@ -159,6 +166,13 @@ Status :: enum i32 {
 	LEAVE_NOT_BLOCKED                            = 129,
 	CREATED_GROUP_MEMBER_REPORT_UNAVAILABLE      = 130,
 	GROUP_COMMIT_PENDING                         = 131,
+	REACTION_NOT_FOUND                           = 132,
+	NO_USABLE_RELAY                              = 133,
+	INCOMPATIBLE_KEY_PACKAGE                     = 134,
+	RELAY_CHECK_RUNNING                          = 135,
+	RATCHET_TREE_BLOB_UPLOAD_FAILED              = 136,
+	EXTERNAL_SIGNER_UNANSWERED                   = 137,
+	PEER_PQ_KEY_UNCONFIRMED                      = 138,
 }
 
 // Opaque runtime handle.
@@ -166,6 +180,24 @@ Client :: struct {}
 Nip46_Session :: struct {}
 Deployment :: struct {}
 Chat_List_Draft_Version :: struct {}
+
+// A NIP-5F signer daemon on this machine (Din's nostrd, Amber Desktop).
+// The strings are borrowed for the call; secret is nil unless the signer
+// issued one at an earlier approval.
+Local_Signer_Config :: struct {
+	socket_path: cstring,
+	client_name: cstring,
+	secret:      cstring,
+}
+#assert(size_of(Local_Signer_Config) == 24)
+
+// The account a local signer approved. secret is nil unless the signer
+// issued a new one. Free with local_signer_identity_free.
+Local_Signer_Identity :: struct {
+	public_key_hex: cstring,
+	secret:         cstring,
+}
+#assert(size_of(Local_Signer_Identity) == 16)
 
 // Host-supplied storage for account signing keys, passed to
 // Client_Options.store instead of letting marmot use the
@@ -221,9 +253,16 @@ Secret_Store :: struct {
 	destroy:                   proc "c" (user_data: rawptr),
 }
 
+// C ABI: MarmotRelayPolicy. ALLOW_LOOPBACK still uses MDK's dial safety policy.
+Relay_Policy :: enum u32 {
+	PUBLIC_ONLY,
+	ALLOW_LOOPBACK,
+	ALLOW_LOOPBACK_RELAYS_AND_BLOBS,
+}
+
 // Borrowed during construction; zero fields preserve MDK's native defaults.
 Client_Options :: struct {
-	relay_policy:                      u32,
+	relay_policy:                      Relay_Policy,
 	cursor_persistence:                u32,
 	client_name:                       cstring,
 	store:                             ^Secret_Store,
@@ -259,6 +298,7 @@ Runtime_Event_Tag :: enum i32 {
 	Key_Package_Refresh_Overdue_Changed,
 	Unrecognized_Sign_Ins_Changed,
 	Compromise_Warning_Changed,
+	Peer_Pq_Key_Alerts_Changed,
 	Device_Link_Changed,
 	Recovery_Status_Changed,
 	Device_Unlinked,
@@ -304,6 +344,7 @@ Group_Lifecycle_State :: enum i32 {
 	RECOVERING,
 	UNRECOVERABLE,
 	DISBANDED,
+	REINITIALIZED,
 }
 
 Chat_Conversation_Kind :: enum i32 {
@@ -462,6 +503,20 @@ Chat_List_Row :: struct {
 	leave_requested_at_ms:       u64,
 	leave_blocked:               bool,
 }
+
+// Full mirror of MarmotChatNotificationSettings: a conversation's mute,
+// which MDK syncs to the account's linked devices.
+Chat_Notification_Settings :: struct {
+	account_ref:        cstring,
+	account_id_hex:     cstring,
+	group_id_hex:       cstring,
+	muted:              bool,
+	has_muted_until_ms: bool, // unset means muted indefinitely
+	muted_until_ms:     i64,
+	updated_at_ms:      i64,
+}
+
+#assert(size_of(Chat_Notification_Settings) == 48)
 
 // Selected names and avatars from the runtime, including unnamed DMs.
 Presentation_Text :: struct {
@@ -666,12 +721,48 @@ Markdown_Children :: struct {
 	children_len: uint,
 }
 
+Markdown_Link_Verdict_Tag :: enum i32 {
+	INERT,
+	IN_APP,
+	EXTERNAL,
+}
+
+Markdown_Link_Confirmation_Reason :: enum i32 {
+	LABEL_NOT_URL,
+	LABEL_HIDDEN_CHARACTERS,
+	INTERNATIONALIZED_HOST,
+	IP_ADDRESS_HOST,
+	NON_PUBLIC_HOST,
+	USERINFO,
+	NON_DEFAULT_PORT,
+}
+
+Markdown_Link_Display_Host :: struct {
+	ascii, unicode: cstring,
+}
+
+Markdown_Link_Verdict :: struct {
+	tag:  Markdown_Link_Verdict_Tag,
+	body: struct #raw_union {
+		in_app:   struct {
+			url: cstring,
+		},
+		external: struct {
+			url:                      cstring,
+			display_host:             ^Markdown_Link_Display_Host,
+			confirmation_reasons:     [^]Markdown_Link_Confirmation_Reason,
+			confirmation_reasons_len: uint,
+		},
+	},
+}
+
 Markdown_Link_Body :: struct {
 	dest:           cstring,
 	title:          cstring, // nullable
 	children:       [^]Markdown_Inline,
 	children_len:   uint,
 	classification: i32,
+	verdict:        ^Markdown_Link_Verdict,
 }
 
 Markdown_Nostr_Entity :: struct {
@@ -703,6 +794,7 @@ Markdown_Inline :: struct {
 			url:            cstring,
 			kind:           i32,
 			classification: i32,
+			verdict:        ^Markdown_Link_Verdict,
 		},
 		math:          struct {
 			content: cstring,
@@ -900,6 +992,28 @@ Account_Relay_Lists :: struct {
 #assert(offset_of(Account_Relay_Lists, inbox) == 80)
 #assert(size_of(Account_Relay_Lists) == 104)
 
+Relay_Endpoint_Policy :: enum i32 {
+	Allowed,
+	Retired,
+	Invalid,
+	Unsafe,
+}
+
+Relay_Endpoint_Classification :: struct {
+	endpoint:            cstring,
+	normalized_endpoint: cstring,
+	policy:              Relay_Endpoint_Policy,
+}
+
+Relay_Endpoint_Classification_List :: struct {
+	items: [^]Relay_Endpoint_Classification,
+	len:   uint,
+}
+
+#assert(offset_of(Relay_Endpoint_Classification, normalized_endpoint) == 8)
+#assert(offset_of(Relay_Endpoint_Classification, policy) == 16)
+#assert(size_of(Relay_Endpoint_Classification_List) == 16)
+
 // Aggregate relay-pool counters (no per-relay identities).
 Relay_Health :: struct {
 	sdk_backed:                                  bool,
@@ -1095,7 +1209,10 @@ Timeline_Message_Query :: struct {
 // system row (member/admin/rename/avatar/retention change). Reached by
 // pointer only; freed by timeline_page_free.
 Group_System_Event :: struct {
-	provenance:                               i32,
+	provenance:                               enum i32 {
+		Authenticated_Group_State,
+		Member_Authored,
+	},
 	actor_display_name, subject_display_name: cstring,
 	system_type:                              cstring,
 	text:                                     cstring, // human-readable fallback
@@ -1231,6 +1348,7 @@ Media_Attachment_Reference :: struct {
 	source_epoch_identity: cstring,
 	dim:                   cstring,
 	thumbhash:             cstring,
+	display_name:          cstring, // output only; use for display, not file_name
 }
 
 Media_Rejection_Kind :: enum i32 {
@@ -1292,12 +1410,80 @@ Media_Upload_Result :: struct {
 	sent:            ^Send_Summary,
 }
 
+Attachment_Kind :: enum i32 {
+	JPEG,
+	PNG,
+	GIF,
+	WEBP,
+	HEIC,
+	AVIF,
+	MP4,
+	M4A,
+	MP3,
+	OGG,
+	WAVE,
+	PDF,
+	PLAIN_TEXT,
+	ZIP,
+	APK,
+	EXECUTABLE,
+	UNKNOWN,
+}
+
+Attachment_Declared_Match :: enum i32 {
+	MATCHES,
+	DIFFERS,
+	UNRECOGNIZED,
+}
+
+Attachment_Open_Class :: enum i32 {
+	MEDIA,
+	DOCUMENT,
+	ARCHIVE,
+	RUNS_CODE,
+}
+
+Attachment_Verification :: struct {
+	kind:                Attachment_Kind,
+	declared_media_type: cstring,
+	declared_match:      Attachment_Declared_Match,
+	open_class:          Attachment_Open_Class,
+	file_name:           cstring,
+}
+
+Attachment_Local_Target :: struct {
+	message_id_hex:        cstring,
+	source_message_id_hex: cstring,
+	attachment_index:      u32,
+}
+
+Attachment_Local_Asset :: struct {
+	reference:    cstring,
+	byte_count:   u64,
+	verification: ^Attachment_Verification,
+}
+
+Attachment_Local_Asset_List :: struct {
+	items: [^]Attachment_Local_Asset,
+	len:   uint,
+}
+
+Attachment_Handoff :: struct {
+	lease:        cstring,
+	path:         cstring,
+	byte_count:   u64,
+	media_type:   cstring,
+	file_name:    cstring,
+	verification: Attachment_Verification,
+}
+
 Media_Download_Result :: struct {
 	plaintext:     [^]u8,
 	plaintext_len: uint,
 	file_name:     cstring,
 	media_type:    cstring,
 	size_bytes:    u64,
+	verification:  Attachment_Verification,
 }
 
 // One attachment marmot parsed from a stored event's imeta, any kind.
@@ -1364,20 +1550,36 @@ Timeline_Page :: struct {
 #assert(size_of(Chat_List_Row) == 216)
 #assert(size_of(Markdown_Document) == 40)
 #assert(size_of(Markdown_Block) == 56)
-#assert(size_of(Markdown_Inline) == 48)
+#assert(size_of(Markdown_Inline) == 56)
+#assert(offset_of(Markdown_Link_Body, verdict) == 40)
+#assert(size_of(Markdown_Link_Verdict) == 40)
+#assert(offset_of(Markdown_Link_Verdict, body) == 8)
 #assert(size_of(Markdown_List_Item) == 40)
 #assert(size_of(Markdown_List_Kind) == 24)
-#assert(size_of(Media_Attachment_Reference) == 96)
-#assert(size_of(Media_Attachment_Outcome) == 112)
+#assert(size_of(Media_Attachment_Reference) == 104)
+#assert(offset_of(Media_Attachment_Reference, display_name) == 96)
+#assert(size_of(Media_Attachment_Outcome) == 120)
 #assert(offset_of(Media_Attachment_Outcome, body) == 8)
 #assert(size_of(Media_Upload_Request) == 56)
 #assert(size_of(Media_Upload_Attachment_Request) == 48)
 #assert(size_of(Media_Upload_Result) == 24)
-#assert(size_of(Media_Upload_Attachment_Result) == 104)
-#assert(size_of(Media_Download_Result) == 40)
-#assert(size_of(Media_Record) == 160)
+#assert(size_of(Media_Upload_Attachment_Result) == 112)
+#assert(size_of(Attachment_Verification) == 32)
+#assert(offset_of(Attachment_Verification, declared_media_type) == 8)
+#assert(offset_of(Attachment_Verification, open_class) == 20)
+#assert(offset_of(Attachment_Verification, file_name) == 24)
+#assert(size_of(Attachment_Local_Target) == 24)
+#assert(offset_of(Attachment_Local_Target, attachment_index) == 16)
+#assert(size_of(Attachment_Local_Asset) == 24)
+#assert(offset_of(Attachment_Local_Asset, verification) == 16)
+#assert(size_of(Attachment_Local_Asset_List) == 16)
+#assert(size_of(Attachment_Handoff) == 72)
+#assert(offset_of(Attachment_Handoff, verification) == 40)
+#assert(size_of(Media_Download_Result) == 72)
+#assert(offset_of(Media_Download_Result, verification) == 40)
+#assert(size_of(Media_Record) == 168)
 #assert(offset_of(Media_Record, reference) == 40)
-#assert(offset_of(Media_Record, caption) == 136)
+#assert(offset_of(Media_Record, caption) == 144)
 
 String_List :: struct {
 	items: [^]cstring,
@@ -1415,6 +1617,19 @@ Account_Key_Package_List :: struct {
 	len:   uint,
 }
 
+Account_Key_Package_Relay_Event :: struct {
+	account_id_hex, key_package_id, key_package_ref_hex, event_id_hex: cstring,
+	created_at, key_package_bytes:                                     u64,
+	source_relays:                                                     [^]cstring,
+	source_relays_len:                                                 uint,
+	is_current:                                                        bool,
+}
+
+Account_Key_Package_Relay_Event_List :: struct {
+	items: [^]Account_Key_Package_Relay_Event,
+	len:   uint,
+}
+
 Group_Member_Record :: struct {
 	member_id_hex: cstring,
 	account:       cstring, // nullable: local account label
@@ -1435,7 +1650,7 @@ Group_Member_Details :: struct {
 
 // Leading fields of the embedded MarmotAppGroupRecord, mirrored far
 // enough to read the group's profile (name/description/avatar_url);
-// the rest is padded to the record's 264-byte size.
+// the rest is padded to the record's 280-byte size.
 Group_Record_Head :: struct {
 	group_id_hex:              cstring,
 	protocol_profile:          i32,
@@ -1451,7 +1666,7 @@ Group_Record_Head :: struct {
 	avatar_url:                cstring, // nullable; wins over the Blossom image
 	_mid:                      [88]u8, // avatar_dim .. encrypted_media
 	disappearing_message_secs: u64, // 0 = messages never expire
-	_tail:                     [72]u8, // archived .. leave_blocked
+	_tail:                     [88]u8, // archived .. leave_blocked
 }
 
 // Prefix of MarmotGroupDetails. Reached by pointer only; group_details_free owns it.
@@ -1466,10 +1681,10 @@ Group_Details :: struct {
 #assert(offset_of(Group_Record_Head, description) == 40)
 #assert(offset_of(Group_Record_Head, avatar_url) == 88)
 #assert(offset_of(Group_Record_Head, disappearing_message_secs) == 184)
-#assert(size_of(Group_Record_Head) == 264)
-#assert(offset_of(Group_Details, members) == 264)
-#assert(offset_of(Group_Details, members_len) == 272)
-#assert(offset_of(Group_Details, mls_state) == 280)
+#assert(size_of(Group_Record_Head) == 280)
+#assert(offset_of(Group_Details, members) == 280)
+#assert(offset_of(Group_Details, members_len) == 288)
+#assert(offset_of(Group_Details, mls_state) == 296)
 
 // Prefix of MarmotAppGroupMlsState, also embedded at the end of Group_Details.
 Group_Mls_State_Head :: struct {
@@ -1616,6 +1831,7 @@ Unrecognized_Sign_In :: struct {
 	state:                         Unrecognized_Sign_In_State,
 	linked_by_slot_id_hex:         cstring,
 	previously_linked_here:        bool,
+	other_pq_key:                  bool,
 }
 
 Unrecognized_Sign_In_List :: struct {
@@ -1639,6 +1855,29 @@ Compromise_Warning_Item_List :: struct {
 	len:   uint,
 }
 
+Peer_Pq_Key_Alert_Source :: enum u32 {
+	KEY_PACKAGE,
+	WELCOME,
+	COMMIT,
+}
+
+Peer_Pq_Key_Alert :: struct {
+	account_id_hex, observed_pq_key_hash_hex, pinned_pq_key_hash_hex, group_id_hex: cstring,
+	has_leaf_index:                                                                 bool,
+	leaf_index:                                                                     u32,
+	source:                                                                         Peer_Pq_Key_Alert_Source,
+	first_seen_at:                                                                  u64,
+}
+
+Peer_Pq_Key_Alert_List :: struct {
+	items: [^]Peer_Pq_Key_Alert,
+	len:   uint,
+}
+
+#assert(offset_of(Peer_Pq_Key_Alert, leaf_index) == 36)
+#assert(offset_of(Peer_Pq_Key_Alert, first_seen_at) == 48)
+#assert(size_of(Peer_Pq_Key_Alert) == 56)
+
 Device_Link_Emoji :: struct {
 	emoji, description: cstring,
 }
@@ -1653,6 +1892,7 @@ Device_Link_End_Reason :: enum i32 {
 	CANNOT_LINK,
 	REJECTED,
 	LINK_FAILED,
+	UPDATE_OTHER_DEVICE,
 }
 
 Device_Link_Code :: struct {
@@ -1689,6 +1929,8 @@ Device_Link_Prompt_State :: struct {
 		LINKED,
 		ADDED_ELSEWHERE,
 		ENDED,
+		UPDATE_NEW_DEVICE,
+		UPDATE_THIS_DEVICE,
 	},
 	body: struct #raw_union {
 		comparing:       Device_Link_Code,
@@ -1879,12 +2121,15 @@ Audit_Otlp_Config_V5 :: struct {
 foreign lib {
 	deployment_white_noise :: proc(out: ^^Deployment) -> Status ---
 	deployment_free :: proc(deployment: ^Deployment) ---
+	deployment_set_discovery_indexer_relays :: proc(deployment: ^Deployment, relays: [^]cstring, relays_len: uint) -> Status ---
 	client_new_with_configuration :: proc(root_path: cstring, relay_urls: [^]cstring, relay_urls_len: uint, options: ^Client_Options, deployment: ^Deployment, out_client: ^^Client) -> Status ---
 	client_new :: proc(root_path: cstring, relay_urls: [^]cstring, relay_urls_len: uint, deployment: ^Deployment, out_client: ^^Client) -> Status ---
-	client_new_with_secret_store :: proc(root_path: cstring, relay_urls: [^]cstring, relay_urls_len: uint, store: ^Secret_Store, deployment: ^Deployment, out_client: ^^Client) -> Status ---
 	client_start :: proc(client: ^Client) -> Status ---
 	client_shutdown :: proc(client: ^Client) -> Status ---
 	client_free :: proc(client: ^Client) ---
+	// Called on the caller's thread at the start of every call that takes
+	// a client; nil removes it. See strict_ui_begin.
+	set_client_call_observer :: proc(observer: proc "c" ()) ---
 	nip46_new :: proc(client: ^Client, config_json: cstring, out: ^^Nip46_Session) -> Status ---
 	// Every session needs its permission grants reviewed, then approved
 	// with the exact reviewed list, before pairing or connecting.
@@ -1898,10 +2143,27 @@ foreign lib {
 	// MDK persists login/register credentials and restores them during
 	// client_start; resume returns a handle to that restored session.
 	nip46_resume :: proc(client: ^Client, account_ref: cstring, out: ^^Nip46_Session) -> Status ---
+	// Detaches the account-scoped NIP-46 session and erases its MDK-owned
+	// credentials so a replacement session can bind to the same account.
+	nip46_remove :: proc(client: ^Client, account_ref: cstring) -> Status ---
 	nip46_state :: proc(session: ^Nip46_Session, out_json: ^cstring) -> Status ---
 	nip46_cancel :: proc(session: ^Nip46_Session) ---
 	nip46_logout :: proc(session: ^Nip46_Session) -> Status ---
 	nip46_free :: proc(session: ^Nip46_Session) ---
+	// Local signer accounts keep their key in a signer daemon on this
+	// machine. probe reads its handshake only (2 s at most, never prompts).
+	local_signer_probe :: proc(socket_path: cstring, out_name: ^cstring) -> Status ---
+	// Blocks until the signer's prompt is answered; cancel_all ends it.
+	local_signer_public_key :: proc(config: ^Local_Signer_Config, out: ^^Local_Signer_Identity) -> Status ---
+	local_signer_identity_free :: proc(value: ^Local_Signer_Identity) ---
+	local_signer_login :: proc(client: ^Client, config: ^Local_Signer_Config, public_key: cstring, default_relays: [^]cstring, default_len: uint, bootstrap_relays: [^]cstring, bootstrap_len: uint, inbox_relays: [^]cstring, inbox_len: uint, out: ^^Account_Summary) -> Status ---
+	// Attaches the signer after a restart, without contacting it.
+	local_signer_register :: proc(client: ^Client, config: ^Local_Signer_Config, public_key: cstring) -> Status ---
+	// Logs this client out of an account at the signer. Never prompts;
+	// gives up after 2 s.
+	local_signer_disconnect :: proc(config: ^Local_Signer_Config, public_key: cstring) -> Status ---
+	// Ends every local signer request in flight in this process.
+	local_signer_cancel_all :: proc() ---
 
 	// Thread-local detail for the most recent failure; free with string_free.
 	last_error_message :: proc() -> cstring ---
@@ -1947,6 +2209,9 @@ foreign lib {
 	compromise_warning :: proc(client: ^Client, account_ref: cstring, out: ^^Compromise_Warning_Item_List) -> Status ---
 	compromise_warning_item_list_free :: proc(list: ^Compromise_Warning_Item_List) ---
 	dismiss_compromise_warning :: proc(client: ^Client, account_ref: cstring) -> Status ---
+	peer_pq_key_alerts :: proc(client: ^Client, account_ref: cstring, out: ^^Peer_Pq_Key_Alert_List) -> Status ---
+	confirm_peer_pq_key :: proc(client: ^Client, account_ref, peer_account_id_hex, observed_pq_key_hash_hex: cstring) -> Status ---
+	peer_pq_key_alert_list_free :: proc(list: ^Peer_Pq_Key_Alert_List) ---
 	chat_history_imports :: proc(client: ^Client, account_ref: cstring, out: ^^Chat_History_Import_List) -> Status ---
 	chat_history_import_list_free :: proc(list: ^Chat_History_Import_List) ---
 
@@ -1962,6 +2227,9 @@ foreign lib {
 	set_account_inbox_relays :: proc(client: ^Client, account_ref: cstring, relays: [^]cstring, relays_len: uint, bootstrap_relays: [^]cstring, bootstrap_relays_len: uint, out: ^^Account_Relay_Lists) -> Status ---
 	publish_relay_lists :: proc(client: ^Client, account_ref: cstring, default_relays: [^]cstring, default_relays_len: uint, bootstrap_relays: [^]cstring, bootstrap_relays_len: uint, inbox_relays: [^]cstring, inbox_relays_len: uint) -> Status ---
 	account_relay_lists_free :: proc(ptr: ^Account_Relay_Lists) ---
+
+	classify_relay_endpoints :: proc(client: ^Client, endpoints: [^]cstring, endpoints_len: uint, out: ^^Relay_Endpoint_Classification_List) -> Status ---
+	relay_endpoint_classification_list_free :: proc(list: ^Relay_Endpoint_Classification_List) ---
 
 	relay_health :: proc(client: ^Client, out: ^^Relay_Health) -> Status ---
 	relay_health_free :: proc(ptr: ^Relay_Health) ---
@@ -2039,6 +2307,10 @@ foreign lib {
 	// count; republish reuses the cached package, publish_new mints one.
 	account_key_packages :: proc(client: ^Client, account_ref: cstring, bootstrap_relays: [^]cstring, bootstrap_relays_len: uint, out: ^^Account_Key_Package_List) -> Status ---
 	account_key_package_list_free :: proc(list: ^Account_Key_Package_List) ---
+	account_key_package_relay_events :: proc(client: ^Client, account_ref: cstring, bootstrap_relays: [^]cstring, bootstrap_relays_len: uint, out: ^^Account_Key_Package_Relay_Event_List) -> Status ---
+	account_key_package_relay_event_list_free :: proc(list: ^Account_Key_Package_Relay_Event_List) ---
+	verify_public_nostr_event_json :: proc(event_json: cstring, out: ^u8) -> Status ---
+	delete_account_key_package :: proc(client: ^Client, account_ref, event_id_hex: cstring, relays: [^]cstring, relays_len: uint, out: ^u64) -> Status ---
 	publish_new_key_package :: proc(client: ^Client, account_ref: cstring, out: ^u64) -> Status ---
 	republish_key_package :: proc(client: ^Client, account_ref: cstring, out: ^u64) -> Status ---
 
@@ -2114,6 +2386,10 @@ foreign lib {
 	reply_to_message :: proc(client: ^Client, account_ref: cstring, group_id_hex: cstring, target_message_id: cstring, text: cstring, out: ^^Send_Summary) -> Status ---
 
 	set_group_archived :: proc(client: ^Client, account_ref: cstring, group_id_hex: cstring, archived: bool, out: ^^App_Group_Record) -> Status ---
+	// Timed when has_muted_until_ms is set; otherwise indefinite.
+	set_chat_muted :: proc(client: ^Client, account_ref, group_id_hex: cstring, has_muted_until_ms: u8, muted_until_ms: i64, out: ^^Chat_Notification_Settings) -> Status ---
+	clear_chat_muted :: proc(client: ^Client, account_ref, group_id_hex: cstring, out: ^^Chat_Notification_Settings) -> Status ---
+	chat_notification_settings_free :: proc(ptr: ^Chat_Notification_Settings) ---
 	leave_group :: proc(client: ^Client, account_ref: cstring, group_id_hex: cstring, out: ^^Send_Summary) -> Status ---
 	forget_solo_group_local :: proc(client: ^Client, account_ref: cstring, group_id_hex: cstring, out_forgotten: ^bool) -> Status ---
 	accept_group_invite :: proc(client: ^Client, account_ref: cstring, group_id_hex: cstring, out: ^^App_Group_Record) -> Status ---
@@ -2142,8 +2418,10 @@ foreign lib {
 	upload_media :: proc(client: ^Client, account_ref: cstring, group_id_hex: cstring, request: ^Media_Upload_Request, out: ^^Media_Upload_Result) -> Status ---
 	upload_profile_image :: proc(client: ^Client, account_ref: cstring, data: [^]u8, data_len: uint, media_type: cstring, blossom_server: cstring, out: ^cstring) -> Status ---
 	media_upload_result_free :: proc(ptr: ^Media_Upload_Result) ---
-	download_media :: proc(client: ^Client, account_ref: cstring, group_id_hex: cstring, reference: ^Media_Attachment_Reference, out: ^^Media_Download_Result) -> Status ---
+	download_media :: proc(client: ^Client, account_ref, group_id_hex, message_id_hex: cstring, reference: ^Media_Attachment_Reference, out: ^^Media_Download_Result) -> Status ---
 	media_download_result_free :: proc(ptr: ^Media_Download_Result) ---
+	attachment_local_assets :: proc(client: ^Client, account_ref, group_id_hex: cstring, targets: ^Attachment_Local_Target, targets_len: uint, out: ^^Attachment_Local_Asset_List) -> Status ---
+	attachment_local_asset_list_free :: proc(ptr: ^Attachment_Local_Asset_List) ---
 	// Every stored imeta attachment in the group; has_limit 0 = all.
 	list_media :: proc(client: ^Client, account_ref, group_id_hex: cstring, has_limit: u8, limit: u32, out: ^^Media_Record_List) -> Status ---
 	media_record_list_free :: proc(ptr: ^Media_Record_List) ---
@@ -2347,8 +2625,21 @@ foreign lib {
 	performance_snapshot :: proc(client: ^Client, out: ^^Performance_Snapshot) -> Status ---
 	@(link_name = "marmot_app_performance_snapshot_free")
 	performance_snapshot_free :: proc(snapshot: ^Performance_Snapshot) ---
-	@(link_name = "marmot_record_host_performance")
-	record_host_performance :: proc(client: ^Client, operation: Host_Performance, duration_ms: u64, outcome: Performance_Outcome) -> Status ---
+	@(private = "file", link_name = "marmot_record_host_performance")
+	record_host_performance_c :: proc(client: ^Client, operation: Host_Performance, duration_ms: u64, outcome: Performance_Outcome) -> Status ---
+}
+
+// An in-memory counter update, made from the frame loop by design, so
+// strict_observe lets it through.
+record_host_performance :: proc(
+	client: ^Client,
+	operation: Host_Performance,
+	duration_ms: u64,
+	outcome: Performance_Outcome,
+) -> Status {
+	strict_quiet = true
+	defer strict_quiet = false
+	return record_host_performance_c(client, operation, duration_ms, outcome)
 }
 
 // Combined diagnostics consent supersedes the legacy telemetry setter.
@@ -2458,4 +2749,59 @@ foreign lib {
 	message_edit_history :: proc(client: ^Client, account, group, target: cstring, has_before: u8, before: u64, before_id: cstring, limit: u32, out: ^^Timeline_Edit_Page) -> Status ---
 	@(link_name = "marmot_timeline_edit_history_page_free")
 	edit_history_free :: proc(page: ^Timeline_Edit_Page) ---
+}
+
+// StrictMode for the UI thread. strict_ui_begin binds the client-call
+// observer to the calling thread: from then on, each distinct stack that
+// reaches the runtime from that thread is printed once, so a call that
+// blocks the frame shows up with its caller:
+//
+//   strict: marmot call on the UI thread
+//       #0 marmot.strict_observe ...
+//       #2 marmot_presented_chat_list ...
+//       #3 main.load_chat_list ...
+//
+// Calls from other threads only pay a thread-id compare. The runtime
+// library outlives an app reload, so strict_ui_end must run before the
+// observer's code unloads.
+@(private = "file")
+strict_thread: int // 0 while unbound
+@(private = "file")
+strict_allocator: runtime.Allocator
+@(private = "file")
+strict_seen: map[u64]struct{}
+// Set around a call known not to block, on the calling thread only.
+@(private = "file", thread_local)
+strict_quiet: bool
+
+strict_ui_begin :: proc() {
+	strict_allocator = context.allocator
+	sync.atomic_store(&strict_thread, sync.current_thread_id())
+	set_client_call_observer(strict_observe)
+}
+
+strict_ui_end :: proc() {
+	set_client_call_observer(nil)
+	sync.atomic_store(&strict_thread, 0)
+	delete(strict_seen)
+	strict_seen = nil
+}
+
+@(private = "file")
+strict_observe :: proc "c" () {
+	if strict_quiet || sync.atomic_load(&strict_thread) != sync.current_thread_id() {return}
+	context = runtime.default_context()
+	context.allocator = strict_allocator
+	bt := trace.capture()
+	key := hash.fnv64a(slice.to_bytes(bt.trace[:bt.len]))
+	if key in strict_seen {return}
+	strict_seen[key] = {}
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	fmt.eprintln("strict: marmot call on the UI thread")
+	lines, err := trace.resolve(bt, context.temp_allocator, context.temp_allocator)
+	if err != nil {
+		fmt.eprintfln("\tno backtrace: %s", trace.resolve_err_string(err))
+		return
+	}
+	trace.print(lines)
 }

@@ -26,24 +26,78 @@ just translations      # merge new strings into the catalogs, on a translation b
 
 `just dev [data-dir]` and `just run [data-dir]` accept an optional data directory. The shell implementations live under `scripts/`; CI and packaging call them directly.
 
+## Test against your own relay and signer
+
+The app reads these overrides once per process, or once per library reload
+under `just dev`. Leave both unset for White Noise's default endpoints and
+public-only relay policy.
+
+- `WN_RELAYS` replaces the default and onboarding relay lists and directs
+  discovery to those relays. Supply comma-separated `ws://` or `wss://`
+  URLs with plain ASCII hostnames or IP literals, without credentials or
+  internationalized names. An empty value keeps defaults. A malformed
+  entry stops runtime startup and reports its position in the list. Saved
+  Settings → Network lists and media endpoints do not change.
+- Set `WN_ALLOW_LOOPBACK_RELAYS` to exactly `1` or `true` to allow loopback
+  endpoints such as `ws://localhost:10547` and `ws://127.0.0.1:10547`. This
+  does not allow LAN, other private, link-local, CGNAT, or plaintext public
+  relay connections.
+
+### Run the signer walkthrough on Linux
+
+Use a separate data directory and `XDG_CONFIG_HOME` so the app does not open
+your usual vault or settings. Generate a throwaway signer key with
+`nak key generate` and use the hex key it prints. A successful bunker
+sign-in saves the signer session in the temporary profile.
+
+Run the relay, signer, and app in separate terminals:
+
+```sh
+# Terminal 1: start the local relay.
+nak serve --port 10547
+
+# Terminal 2: start the signer.
+nak bunker --sec <signer-key> ws://localhost:10547
+
+# Terminal 3: start the app with a temporary profile.
+d=$(mktemp -d)
+XDG_CONFIG_HOME="$d/config" WN_ALLOW_LOOPBACK_RELAYS=1 WN_RELAYS=ws://localhost:10547 just run "$d/data"
+```
+
+Paste the `bunker://` URI from terminal 2 into the app. A bunker's
+`switch_relays` response is subject to the same relay policy.
+
 ## What `just dev` keeps across a reload
 
-`just dev` keeps the SDL window and vault unlock across code reloads. It rebuilds the UI and runtime from saved settings and drafts, so transient dialogs and playback reset.
+On Linux x86-64, `just dev` can replace procedure bodies across the app between frames. You can keep an edit open, leave a video playing, or change several files in one save. The terminal prints `dev: switched 1 procedure` when the new code is ready. Calls already in progress finish in the old code. The next call uses the new body.
 
-On Linux, `just dev` uses LLD when available. Set `WN_DEV_OPT='-o:minimal -linker:default'` to use the system linker instead. The unused-import check reports warnings after the new module is ready to load; it does not hold up the reload.
+The first run builds a pinned development compiler with LLVM 17 through 22, `ld.lld`, `patch` and a C++ compiler. The Nix shell includes these tools. Set `LLVM_CONFIG` if your distribution uses a versioned name such as `llvm-config-21`. If LLVM lacks the targets Odin needs, `llvm-config` or `ld.lld` is missing, or you set `WN_DEV_OPT`, `just dev` uses stock Odin. Only the layout pass and motion curves can reload independently in that mode.
+
+Changes to types, signatures, imports, globals or startup code rebuild the app library. So do changes that need new runtime type information, and edits to procedures with static locals, local types or `::` declarations. A full reload keeps the window and vault unlock and restores saved settings and drafts, but resets transient dialogs and playback. It also releases earlier versions of procedures kept in memory for active calls and callbacks.
+
+`just dev` and local `just build` compile the app with `-o:none`. To measure runtime performance, run `scripts/build.sh` instead of `just build`. It writes an optimized binary to `build/app`.
+
+On Linux, `just build` and `just dev` reuse dependencies from the last local build. Changes to project dependency inputs or missing helpers trigger staging. After changing the system toolchain, SDK, or files under `vendor/` directly, run `just stage` and restart `just dev`.
+
+On Linux, `just dev` uses LLD when available. Set `WN_DEV_OPT='-o:none -thread-count:6 -linker:default'` to use the system linker instead. The unused-import check reports warnings after the new module is ready to load; it does not hold up the reload.
 
 The watcher skips existing build and vendor trees at startup. If a packaging command creates a new tree such as `.flatpak-builder` during the session, its events are ignored, but it can still consume watches. Restart `just dev` to prune it.
 
-- **Reload waits for you.** It holds for active writes and file pickers, and until you send or clear staged attachments and finish message edits.
+- **Full reload waits for you.** It holds for active writes and until you send or clear staged attachments and finish message edits. All reloads wait for file pickers to close.
 - **Failed builds change nothing.** The current app keeps running.
 - **Native changes restart the host.** Editing the small C window host or the Rust library restarts the host; the vault stays unlocked for the `just dev` session.
+- **A lost X display restarts the host.** Restarting the compositor (and Xwayland with it) ends the host; `just dev` starts a new one once the display accepts connections again, with the vault still unlocked.
 - **Release builds ignore the dev unlock cache.** Normal release builds do not accept it.
 
 ## Tests run the same checks as CI
 
 All tests live under `tests/`; `just test` runs the same checks as CI. For a focused Odin run, use `tests/odin.sh app [odin test flags]` or `tests/odin.sh app/sdlrl`. The runner assembles a temporary package so tests retain access to private symbols.
 
-`tests/odin.sh app` runs the shared suite. `tests/odin.sh app --isolated` adds every test that opens with `test_isolated`, each in a fresh process, up to `WN_BUILD_JOBS` at a time (one per CPU by default). On Linux the test executable links with LLD when the Clang that Odin uses provides it. Pass `-linker=default` for the system linker.
+`tests/odin.sh app` runs the shared suite. `tests/odin.sh app --isolated` also runs each `if !test_isolated() {return}` case in a fresh process, up to `WN_BUILD_JOBS` at a time. Visual, benchmark and live checks use `.Visual`, `.Benchmark` or `.Live` inside that call. They run only by name, for example `tests/odin.sh app -- -tests:gs_viewport`. Comma-separated names each get a fresh process.
+
+The runner writes tab-separated test name, scope and outcome to `build/odin-app.tsv` or `build/odin-app-sdlrl.tsv`. Set `WN_TEST_MANIFEST` to choose another path. A skipped case did not run its body. A focused run fails if the name is unknown or the test is unavailable.
+
+On Linux the test executable links with LLD when the Clang that Odin uses provides it. Pass `-linker=default` for the system linker.
 
 End-to-end testing (a QEMU VM harness, a headless control daemon, and multi-VM messaging scenarios) lives in the separate [`darkmatter-automated-testing`](https://github.com/marmot-protocol/darkmatter-automated-testing) repo, which builds this checkout.
 
@@ -95,7 +149,7 @@ The build applies the patches listed in `scripts/build.sh`.
 - **MDK places thread messages.** `marmot_send_thread_message` builds the NIP-22 tags from the selected parent. The thread pane groups rows by the projected parent, so nested replies stay under the message they answer.
 - **Polls are native.** Poll creation, voting, and tallies use MDK's native poll APIs and timeline projection. `marmot_create_tagged_poll` preserves thread and issue context through native creation. MDK supports poll creation in direct and group conversations, and a multiple-choice vote must retain at least one selection. Poll cards stay compact in wide chats and wrap option labels in narrow panes; checkmarks identify your selections.
 
-MDK migrates account databases to schema 219. Older builds cannot open a migrated database.
+MDK migrates account databases to schema 257. Older builds cannot open a migrated database.
 
 <details>
 <summary><b>Staging and validating the patch series</b></summary>
@@ -125,7 +179,7 @@ Keep `build/cargo/native` and `build/cross/<target>/cargo` between builds. Cargo
 - **C/C++ helpers and Odin outputs.** Native and cross builds cache these by input contents, compiler, target, and flags. Output manifests detect missing or corrupted files and reject dangling links.
 - **SDK symlinks.** Dangling SDK symlinks contribute their link metadata to input keys; resolving or retargeting them invalidates the cache.
 - **SDK headers.** The build streams header paths through the fingerprint check. It still hashes file contents, so an edit invalidates its key even if the modification time stays the same.
-- **Native Linux app.** Odin compiles separate LLVM modules at `-o:speed` and links them with LLD. The cache stores the executable. A change to the Marmot archive rebuilds the app, even if no Odin source changed.
+- **Native Linux app.** Odin compiles separate LLVM modules and links them with LLD. CI and packaging use `-o:speed`. Switching optimization modes or changing the Marmot archive invalidates the cached executable.
 - **Odin objects.** Native Linux helpers, OpenBSD builds, and cross builds cache Odin objects separately from linking.
 - **Packages.** Linux and Windows package caches cover bundled runtime libraries and archives; release downloads, signing, and update feeds still run when requested.
 
@@ -149,17 +203,20 @@ explicitly for daily work. Omit the target for a release PR to the default
 `master` branch. If ngit CI cannot resolve the target or check out the exact
 proposal head, it runs the full build.
 
-To use the static lane, sign every commit the proposal introduces with an
-OpenPGP key trusted by that policy. Each introduced commit needs
-exactly one nonempty `Local-Checks:` trailer listing the checks you ran and
-one nonempty `Local-Review:` trailer naming the review you received. CI
-checks the trailers, not whether the checks or review happened. Missing,
-empty, or duplicate trailers fail the gate on an otherwise eligible proposal.
-Pre-commit and maintainer review still apply.
+The static lane requires a proposal based on the current target tip.
+Sign each new commit with an OpenPGP key trusted by the gate. Dispatch runs
+`bash scripts/native-check.sh` with the same profile as PR CI and writes
+`Local-Checks: native-v1 base=<parent SHA> tree=<tree SHA>` alongside one
+`Local-Review:` trailer naming the review. CI checks the signed assertions
+against each commit. It cannot verify that the author ran the checks.
+Missing, empty or duplicate trailers fail the gate on an otherwise eligible
+proposal. Older profiles, merges and mismatched revisions take the full
+build path. Pre-commit and maintainer review still apply.
 
 Unsigned commits, untrusted signatures, missing policy, and incomplete
 history take the full build path. Changes to `.github/workflows/`, `.ngit/`,
-`.githooks/`, `scripts/pr-gate.sh`, or `packaging/ci/` also take that path,
+`.githooks/`, `scripts/pr-gate.sh`, `scripts/native-check.sh`, `scripts/dispatch.sh`,
+`tests/pr-gate-test.sh` or `packaging/ci/` also take that path,
 even if a later commit reverts them. The
 [GitHub build matrix](building.md#where-ci-builds-run)
 runs the native C and Odin suite, the Linux and Windows package boots,

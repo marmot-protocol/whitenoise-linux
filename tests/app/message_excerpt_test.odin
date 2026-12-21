@@ -8,10 +8,10 @@ import "core:time"
 import "nendo"
 import rl "sdlrl"
 
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=message_excerpt_layout
+// SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:message_excerpt_layout
 @(test)
 message_excerpt_layout :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "message_excerpt_layout" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(900, 700, "Message excerpt")
 	defer rl.CloseWindow()

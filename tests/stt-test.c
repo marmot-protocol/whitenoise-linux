@@ -9,6 +9,16 @@
 #include <unistd.h>
 
 int main(int argc, char **argv) {
+    char path[] = "/tmp/wn-model-XXXXXX";
+    int fd = mkstemp(path);
+    assert(fd >= 0 && write(fd, "abc", 3) == 3 && !close(fd));
+    ModelFile model = {"sample", 3,
+                       "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"};
+    assert(valid_file(path, &model));
+    assert(g_file_set_contents(path, "abd", 3, NULL));
+    assert(!valid_file(path, &model));
+    assert(!unlink(path));
+
     assert(transcribe(NULL, NULL, 0) == RECOGNIZE_ERROR);
     assert(transcribe(NULL, NULL, MAX_AUDIO_SAMPLES + 1) == RECOGNIZE_ERROR);
     assert(!select_model("../../unknown"));

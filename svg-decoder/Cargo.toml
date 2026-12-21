@@ -1,0 +1,25 @@
+# resvg rasterizes SVG attachments inside the wn-image helper (app/image.c).
+# Built as a static library and linked only into that helper.
+[package]
+name = "wn-svg"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "lib.rs"
+crate-type = ["staticlib"]
+
+[dependencies]
+# No system-fonts: text uses the embedded Liberation faces and never reads
+# font files at runtime. raster-images decodes data: URL images only.
+resvg = { version = "0.50", default-features = false, features = ["text", "raster-images"] }
+
+[profile.release]
+# A panic in untrusted input must end the one-shot helper, never unwind into C.
+panic = "abort"
+codegen-units = 1
+lto = true
+
+# Not part of any enclosing workspace.
+[workspace]

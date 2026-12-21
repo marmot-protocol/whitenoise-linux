@@ -392,7 +392,7 @@ sticker_send :: proc(ui: ^Ui_State, client: ^marmot.Client, item: Sticker_Item) 
 	if item.ref.pack == "" {
 		job := sticker_job_add(.Send, ui.account_ref)
 		job.item = sticker_item_clone(item)
-		job.group = strings.clone(ui.chats[ui.selected].group_id)
+		job.group = strings.clone(composer_message_group(ui))
 		job.root = strings.clone(root)
 		job.reply = strings.clone(ui.replying)
 		job.effect = ui.fx_armed
@@ -405,7 +405,7 @@ sticker_send :: proc(ui: ^Ui_State, client: ^marmot.Client, item: Sticker_Item) 
 				ticket = send_ticket,
 				visible_since = time.tick_now(),
 				account_ref = strings.clone(ui.account_ref),
-				group_id = strings.clone(ui.chats[ui.selected].group_id),
+				group_id = strings.clone(composer_message_group(ui)),
 				sender = strings.clone(info.name != "" ? info.name : "you"),
 				sticker = sticker_ref_clone(item.ref),
 				effect = ui.fx_armed,
@@ -415,7 +415,7 @@ sticker_send :: proc(ui: ^Ui_State, client: ^marmot.Client, item: Sticker_Item) 
 		spawn_send(ui, client, &ui.pending[len(ui.pending) - 1])
 		ui.scroll_pending = true
 	}
-	ui.replying = ""
+	clear_reply(ui)
 	ui.fx_armed = 0
 	close_picker(ui)
 	for sha, i in ui.sticker_recent {if sha == item.ref.sha {delete(sha); ordered_remove(&ui.sticker_recent, i); break}}

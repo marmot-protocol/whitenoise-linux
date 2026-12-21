@@ -17,6 +17,12 @@ Search_Kind :: enum {
 	Mentions,
 }
 @(private)
+Search_Catalog :: struct {
+	profiles:    map[string]Profile_Info, // keys borrow the roster
+	ready, only: bool,
+}
+
+@(private)
 Search_Job :: struct {
 	worker:         ^thread.Thread,
 	client:         ^marmot.Client,
@@ -42,6 +48,7 @@ Search_Job :: struct {
 	chats:          ^marmot.Presented_Chat_List,
 	members:        map[string][]string, // current rosters for legacy conversation classification
 	read_chats:     bool,
+	catalog:        Search_Catalog,
 	err:            string,
 	ready:          bool,
 }
@@ -51,6 +58,12 @@ search_active: [Search_Kind]^Search_Job
 search_pending: [Search_Kind]^Search_Job
 @(private)
 search_revision: u64
+
+@(private)
+gs_catalog_stale :: proc(ui: ^Ui_State) -> bool {
+	revision, loaded := ui.gs_catalog_revision.?
+	return ui.gs_account != ui.account_ref || !loaded || revision != search_revision
+}
 
 @(private)
 search_free :: proc(job: ^Search_Job) {
@@ -64,6 +77,8 @@ search_free :: proc(job: ^Search_Job) {
 	for page in job.pages {marmot.timeline_page_free(page)}
 	delete(job.pages)
 	if job.chats != nil {marmot.presented_chat_list_free(job.chats)}
+	for _, info in job.catalog.profiles {profile_info_free(info)}
+	delete(job.catalog.profiles)
 	chat_members_free(&job.members)
 	delete(job.account); delete(job.input); delete(job.err)
 	delete(job.group); delete(job.sender); delete(job.cursor_id); delete(job.next_id)
@@ -74,12 +89,17 @@ search_free :: proc(job: ^Search_Job) {
 // One active job and one replacement per surface. Typing never starts an
 // unbounded set of threads, and replacing a queued query discards it outright.
 @(private)
-search_request :: proc(ui: ^Ui_State, client: ^marmot.Client, kind: Search_Kind) {
+search_request :: proc(
+	ui: ^Ui_State,
+	client: ^marmot.Client,
+	kind: Search_Kind,
+	catalog_only := false,
+) {
 	if kind == .Global {gs_check_account(ui)}
 	input :=
 		kind == .Mentions ? "" : kind == .Global ? string(ui.gs_input[:]) : string(ui.sidebar_filter[:])
 	since, until: u64
-	if kind == .Global {
+	if kind == .Global && !catalog_only {
 		valid: bool
 		since, until, valid = gs_dates(ui)
 		if !valid {
@@ -94,16 +114,21 @@ search_request :: proc(ui: ^Ui_State, client: ^marmot.Client, kind: Search_Kind)
 		if job != nil &&
 		   !sync.atomic_load(&job.cancel) &&
 		   job.account == ui.account_ref &&
-		   job.input == input &&
-		   (kind != .Global || search_filters_match(job, ui, since, until)) &&
 		   job.revision == search_revision &&
 		   (kind == .Sidebar || job.worker != nil || job == search_pending[kind]) {
+			if catalog_only {
+				if !job.catalog.only {continue}
+			} else if job.catalog.only ||
+			   job.input != input ||
+			   (kind == .Global && !search_filters_match(job, ui, since, until)) {continue}
+			if kind == .Global {ui.gs_loading = true}
 			if job.worker == nil {job.ready = true}
 			return
 		}
 	}
-	if active := search_active[kind]; active != nil {sync.atomic_store(&active.cancel, true)}
-	search_free(search_pending[kind])
+	active, pending := search_active[kind], search_pending[kind]
+	if active != nil {sync.atomic_store(&active.cancel, true)}
+	search_free(pending)
 	search_pending[kind] = nil
 	if client == nil || (kind == .Sidebar && strings.trim_space(input) == "") {
 		if kind == .Global {ui.gs_loading = false}
@@ -111,25 +136,35 @@ search_request :: proc(ui: ^Ui_State, client: ^marmot.Client, kind: Search_Kind)
 	}
 	job := new(Search_Job)
 	job.client, job.kind, job.revision = client, kind, search_revision
-	job.account, job.input = strings.clone(ui.account_ref), strings.clone(input)
+	job.account = strings.clone(ui.account_ref)
+	if catalog_only {
+		job.catalog.only, job.read_chats = true, true
+		ui.gs_loading = true
+		search_pending[kind] = job
+		return
+	}
+	job.input = strings.clone(input)
 	if kind == .Global {
 		job.group, job.sender = strings.clone(ui.gs_group), strings.clone(ui.gs_sender)
+		if notes_have_group(ui, job.group) && len(ui.notes_groups) > 1 {
+			for group in ui.notes_groups {append(&job.groups, strings.clone(group))}
+		}
 		job.since, job.until, job.attachment = since, until, ui.gs_attachment
 		job.append_page = ui.gs_append
 		job.cursor_at, job.cursor_id = ui.gs_cursor_at, strings.clone(ui.gs_cursor_id)
 		job.cursor_group = strings.clone(ui.gs_cursor_group)
-		active := search_active[kind]
-		job.read_chats =
-			len(ui.gs_chats) == 0 ||
-			active == nil ||
-			active.account != ui.account_ref ||
-			active.revision != search_revision
+		job.read_chats = gs_catalog_stale(ui)
 		ui.gs_loading = true
 	}
 	for chat in ui.chats {
 		if kind == .Global {break}
 		if kind != .Sidebar && chat.pending {continue}
 		append(&job.groups, strings.clone(chat.group_id))
+	}
+	if kind != .Global && ui.notes_primary != "" {
+		for group in ui.notes_groups {
+			if group != ui.notes_primary {append(&job.groups, strings.clone(group))}
+		}
 	}
 	for id, hidden in ui.hidden {
 		if hidden {job.hidden[strings.clone(id)] = true}
@@ -253,7 +288,7 @@ search_hit :: proc(
 	ok: bool,
 ) {
 	id := string(record.message_id_hex)
-	if record.deleted || id == "" || job.hidden[id] {return}
+	if record.deleted || id == "" || message_hidden(job.hidden, group, id) {return}
 	plaintext := string(record.plaintext)
 	switch timeline_record_class(record, plaintext) {
 	case .System:
@@ -264,7 +299,7 @@ search_hit :: proc(
 		// An attachment without a caption reads as its file name.
 		for &outcome in record.media[:record.media_len] {
 			if text != "" || outcome.tag != .ACCEPTED {continue}
-			text = string(outcome.body.accepted.reference.file_name)
+			text = string(outcome.body.accepted.reference.display_name)
 			if text == "" {text = tr("Attachment")}
 		}
 		at := 0
@@ -319,7 +354,7 @@ search_mentions_page :: proc(job: ^Search_Job, group: string, page: ^marmot.Time
 		raw := string(record.plaintext)
 		if record.deleted ||
 		   id == "" ||
-		   job.hidden[id] ||
+		   message_hidden(job.hidden, group, id) ||
 		   message_is_mine(record.direction, record.sender, job.account) ||
 		   record_class(record.kind, raw) != .Message ||
 		   !text_mentions_me(raw, job.account) {continue}
@@ -363,13 +398,25 @@ search_global_page :: proc(job: ^Search_Job, account: cstring) {
 			marmot.app_group_member_record_list_free(list)
 			job.members[strings.clone(group)] = ids
 		}
+		own, _ := read_profile(job.client, job.account, name_only = true)
+		job.catalog.profiles[job.account] = own
+		for _, ids in job.members {
+			for id in ids {
+				if sync.atomic_load(&job.cancel) {return}
+				if id in job.catalog.profiles {continue}
+				info, _ := read_profile(job.client, id, name_only = true)
+				job.catalog.profiles[id] = info
+			}
+		}
+		job.catalog.ready = true
 	}
-	if job.input == "" &&
-	   job.group == "" &&
-	   job.sender == "" &&
-	   job.since == 0 &&
-	   job.until == 0 &&
-	   job.attachment == 0 {return}
+	if job.catalog.only ||
+	   (job.input == "" &&
+			   job.group == "" &&
+			   job.sender == "" &&
+			   job.since == 0 &&
+			   job.until == 0 &&
+			   job.attachment == 0) {return}
 	query := marmot.Timeline_Message_Query {
 		search            = strings.clone_to_cstring(job.input, context.temp_allocator),
 		has_limit         = true,
@@ -391,30 +438,49 @@ search_global_page :: proc(job: ^Search_Job, account: cstring) {
 		query.before_message_id = strings.clone_to_cstring(job.cursor_id, context.temp_allocator)
 		query.cursor_group_id = strings.clone_to_cstring(job.cursor_group, context.temp_allocator)
 	}
+	groups := make([]cstring, len(job.groups), context.temp_allocator)
+	for id, i in job.groups {groups[i] = strings.clone_to_cstring(id, context.temp_allocator)}
+	pages := make([]^marmot.Timeline_Page, max(1, len(groups)), context.temp_allocator)
 	for {
 		if sync.atomic_load(&job.cancel) {return}
 		query.limit = u32(GS_HITS_MAX - len(job.hits))
-		page: ^marmot.Timeline_Page
-		if marmot.timeline_messages(job.client, account, &query, &page) != .OK {
-			job.err = marmot.last_error()
-			return
+		for &page, i in pages {
+			page = nil
+			group_query := query
+			scratch: [66]u8
+			if len(groups) > 0 {group_query = notes_timeline_query(query, groups[i], &scratch)}
+			if marmot.timeline_messages(job.client, account, &group_query, &page) != .OK {
+				job.err = marmot.last_error()
+				for loaded in pages[:i + 1] {if loaded != nil {marmot.timeline_page_free(loaded)}}
+				return
+			}
 		}
-		job.more = page.has_more_before && page.messages_len > 0
-		if page.messages_len > 0 {
-			job.next_at = page.messages[0].timeline_at
+		head := pages[0]
+		records: []^marmot.Timeline_Message_Record
+		count := int(head.messages_len)
+		job.more = head.has_more_before && count > 0
+		if len(groups) > 0 {
+			records, job.more = notes_timeline_merge(pages, .None, int(query.limit))
+			count = len(records)
+		}
+		if count > 0 {
+			oldest := len(groups) > 0 ? records[0] : &head.messages[0]
+			job.next_at = oldest.timeline_at
 			delete(job.next_id)
-			job.next_id = strings.clone(string(page.messages[0].message_id_hex))
+			job.next_id = strings.clone(string(oldest.message_id_hex))
 			delete(job.next_group)
-			job.next_group = strings.clone(string(page.messages[0].group_id_hex))
+			job.next_group = strings.clone(string(oldest.group_id_hex))
 		}
 		pending := false
-		for i := int(page.messages_len) - 1; i >= 0; i -= 1 {
-			record := &page.messages[i]
+		for i := count - 1; i >= 0; i -= 1 {
+			record := len(groups) > 0 ? records[i] : &head.messages[i]
 			hit := search_hit(job, string(record.group_id_hex), record) or_continue
 			append(&job.hits, hit)
 			pending ||= hit.system != nil
 		}
-		if pending {append(&job.pages, page)} else {marmot.timeline_page_free(page)}
+		for page in pages {
+			if pending {append(&job.pages, page)} else {marmot.timeline_page_free(page)}
+		}
 		if !job.more || len(job.hits) == GS_HITS_MAX {return}
 		query.has_before = true
 		query.before = job.next_at
@@ -428,6 +494,7 @@ search_current :: proc(job: ^Search_Job, ui: ^Ui_State) -> bool {
 	input :=
 		job.kind == .Mentions ? "" : job.kind == .Global ? string(ui.gs_input[:]) : string(ui.sidebar_filter[:])
 	if job.kind == .Global {
+		if job.catalog.only {return false}
 		since, until, valid := gs_dates(ui)
 		if !valid ||
 		   ui.gs_error != "" ||
@@ -447,12 +514,18 @@ search_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	for kind in Search_Kind {
 		job := search_active[kind]
 		if job != nil && kind == .Global && !ui.gs_open {sync.atomic_store(&job.cancel, true)}
-		if job != nil &&
-		   (job.account != ui.account_ref ||
-				   (kind != .Mentions && job.revision != search_revision)) &&
-		   (kind != .Global || ui.gs_open) &&
-		   search_pending[kind] == nil {
-			if kind == .Global {gs_refresh(ui, client)} else {search_request(ui, client, kind)}
+		if search_pending[kind] == nil {
+			obsolete :=
+				job != nil &&
+				(job.account != ui.account_ref ||
+						(kind != .Mentions && job.revision != search_revision))
+			if kind == .Global {
+				if ui.gs_open && (obsolete || (job == nil && gs_catalog_stale(ui))) {
+					gs_refresh(ui, client)
+				}
+			} else if obsolete {
+				search_request(ui, client, kind)
+			}
 		}
 		if job != nil && job.worker != nil && thread.is_done(job.worker) {
 			thread.join(job.worker); thread.destroy(job.worker)
@@ -461,6 +534,38 @@ search_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		}
 		if job != nil && job.worker == nil && job.ready {
 			job.ready = false
+			catalog_current :=
+				kind == .Global &&
+				ui.gs_open &&
+				job.account == ui.account_ref &&
+				job.revision == search_revision &&
+				!sync.atomic_load(&job.cancel)
+			if catalog_current && job.catalog.only {
+				ui.gs_loading = false
+				if job.err != "" && ui.gs_error == "" {
+					ui.gs_error = strings.clone(
+						tr("Couldn't load chats and senders. Please try again."),
+					)
+				}
+			}
+			if catalog_current && job.catalog.ready {
+				job.catalog.ready = false
+				for id, info in job.catalog.profiles {
+					profile_info(client, id)
+					profile_adopt_name(ui, id, info.name, info.name_at)
+					gs_add_sender(ui, id)
+				}
+				delete(job.catalog.profiles); job.catalog.profiles = nil
+				fresh := make([dynamic]Chat_Row_Ui, 0, int(job.chats.rows_len))
+				for &row in job.chats.rows[:job.chats.rows_len] {
+					group := string(row.row.group_id_hex)
+					if notes_destination(ui, group) != group {continue}
+					append(&fresh, row_to_ui(client, &row, ui.account_ref, members = job.members))
+				}
+				chats_replace(&ui.gs_chats, fresh)
+				ui.gs_catalog_revision = job.revision
+				if gs_recheck_sender(ui, client) {continue}
+			}
 			if search_current(job, ui) {
 				if job.err != "" {
 					if kind == .Global {
@@ -484,17 +589,6 @@ search_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 					if kind != .Sidebar {
 						if kind == .Global {
 							if !job.append_page {gs_clear_hits(ui)}
-							if job.chats != nil {
-								fresh := make([dynamic]Chat_Row_Ui, 0, int(job.chats.rows_len))
-								for i in 0 ..< job.chats.rows_len {append(&fresh, row_to_ui(client, &job.chats.rows[i], ui.account_ref, members = job.members))}
-								chats_replace(&ui.gs_chats, fresh)
-								for _, ids in job.members {
-									for id in ids {
-										profile_label(client, id)
-										gs_add_sender(ui, id)
-									}
-								}
-							}
 							for chat in ui.gs_chats {titles[chat.group_id] = chat.title}
 							ui.gs_loading, ui.gs_more = false, job.more
 							ui.gs_cursor_at = job.next_at
@@ -506,12 +600,14 @@ search_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 						for &hit in job.hits {
 							// Mentions by someone you blocked never reach the bell.
 							if kind == .Mentions &&
-							   (ui.hidden[hit.msg_id] || ui.blocked[hit.sender]) {continue}
-							i, ok := indices[hit.group]
+							   (message_hidden(ui.hidden, hit.group, hit.msg_id) ||
+									   ui.blocked[hit.sender]) {continue}
+							group := notes_destination(ui, hit.group)
+							i, ok := indices[group]
 							if kind == .Global || ok {
 								hit.chat = ok ? i : -1
-								title := ok ? ui.chats[i].title : short_hex(hit.group)
-								if stored_title, found := titles[hit.group];
+								title := ok ? ui.chats[i].title : short_hex(group)
+								if stored_title, found := titles[group];
 								   found {title = stored_title}
 								hit.title = strings.clone(title)
 								if kind == .Global {gs_add_sender(ui, hit.sender)}
@@ -552,7 +648,8 @@ search_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 						// A chat's hits run newest first; the first one left after
 						// phrasing is its match.
 						for hit in job.hits {
-							if i, ok := indices[hit.group]; ok && !ui.filter_hits[i] {
+							if i, ok := indices[notes_destination(ui, hit.group)];
+							   ok && !ui.filter_hits[i] {
 								ui.filter_hits[i] = true
 								ui.filter_previews[i] = strings.clone(hit.snippet)
 							}

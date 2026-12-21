@@ -4,6 +4,7 @@ import marmot "../marmot"
 import "base:runtime"
 import "core:encoding/hex"
 import "core:fmt"
+import "core:strings"
 import "core:testing"
 import "core:text/edit"
 import "nendo"
@@ -12,7 +13,7 @@ import sdl "vendor:sdl3"
 
 @(test)
 reaction_details_dispatch :: proc(t: ^testing.T) {
-	if !test_isolated("reaction_details_dispatch") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1024, 700, "Reaction details")
 	defer rl.CloseWindow()
@@ -39,7 +40,7 @@ reaction_details_dispatch :: proc(t: ^testing.T) {
 		forced_press, forced_release, long_pressed, menu_press = false, false, false, {}
 		close_msg_menu(&ui)
 		delete(ui.ctx_items)
-		delete(ui.reply_hint)
+		clear_reply(&ui)
 		edit.destroy(&ui.ed)
 		delete(ui.compose); delete(ui.accounts); delete(ui.chats)
 		delete(ui.messages_account); delete(ui.messages_group)
@@ -121,7 +122,8 @@ reaction_details_dispatch :: proc(t: ^testing.T) {
 	}
 	layout(&ui)
 	key(&ui, &client, .TAB)
-	more := message_more_id("trailhead")
+	more := message_more_id("trailhead", "test")
+	seed := message_seed("trailhead", "test")
 	if !testing.expect_value(t, ui.timeline_focus.id.id, more.id) {return}
 	commands := layout(&ui)
 	testing.expect(t, shows(commands, "⋯"), "the focused message exposes More actions")
@@ -175,7 +177,7 @@ reaction_details_dispatch :: proc(t: ^testing.T) {
 	key(&ui, &client, .ENTER)
 	if !testing.expect_value(t, ui.replying, "trailhead") {return}
 	testing.expect_value(t, string(ui.compose[:]), "Unsent draft")
-	ui.replying = ""
+	clear_reply(&ui)
 	page.messages, page.messages_len = &record, 1
 	timeline_apply(nil, &ui, &page)
 	layout(&ui)
@@ -184,14 +186,135 @@ reaction_details_dispatch :: proc(t: ^testing.T) {
 	key(&ui, &client, .TAB)
 	commands = layout(&ui)
 	testing.expect(t, !shows(commands, first_name), "the roster starts hidden")
-	chip := nendo.element(reaction_chip_id(nendo.id("trailhead").id, "👍"))
+	chip := nendo.element(reaction_chip_id(seed, "👍"))
 	if !testing.expect(t, chip.found) {return}
 	nendo.set_pointer({chip.rect.x + chip.rect.width / 2, chip.rect.y + chip.rect.height / 2}, .Up)
 	commands = layout(&ui)
 	testing.expect(t, shows(commands, first_name), "hover works while More actions has focus")
 	testing.expect(t, shows_portrait(commands, portrait), "hover shows the sender's profile photo")
-	testing.expect(t, shows(commands, "+21 more"), "large rosters have a bounded preview")
+	testing.expect(t, shows(commands, "+19 more"), "large rosters have a bounded preview")
 	testing.expect(t, !shows(commands, last_name), "the other emoji's sender is not previewed")
+	testing.expect(t, shows(commands, "24 reactions"), "the card counts the emoji's reactors")
+
+	// The card takes the pointer: crossing the gap from the chip and
+	// resting on a reactor keeps it open, and its rows are clickable.
+	peek := nendo.element(nendo.id("ReactionPeek")).rect
+	bridge_y := peek.y < chip.rect.y ? chip.rect.y - 2 : chip.rect.y + chip.rect.height + 2
+	nendo.set_pointer({chip.rect.x + chip.rect.width / 2, bridge_y}, .Up)
+	testing.expect(t, shows(layout(&ui), first_name), "the gap to the chip keeps the card open")
+	reactor := nendo.element(nendo.id("ReactionPeekSender", 0)).rect
+	nendo.set_pointer({reactor.x + reactor.width / 2, reactor.y + reactor.height / 2}, .Up)
+	testing.expect(t, shows(layout(&ui), first_name), "the card stays open under the pointer")
+	append(&ui.contacts, Contact_Ui{}) // the peer popup skips its contact load
+	defer delete(ui.contacts)
+	focus := ui.timeline_focus
+	forced_release = true
+	handle_reaction_peek_click(&ui, &client)
+	forced_release = false
+	testing.expect(t, ui.peer_open, "clicking a reactor opens their profile")
+	testing.expect_value(t, ui.peer_hex, string(people[0]))
+	ui.peer_open = false
+	delete(ui.peer_hex); delete(ui.peer_name); delete(ui.peer_pic); delete(ui.peer_npub)
+	ui.peer_hex, ui.peer_name, ui.peer_pic, ui.peer_npub = "", "", "", ""
+	layout(&ui)
+	all := nendo.element(nendo.id("ReactionPeekMore")).rect
+	nendo.set_pointer({all.x + all.width / 2, all.y + all.height / 2}, .Up)
+	layout(&ui)
+	forced_release = true
+	handle_reaction_peek_click(&ui, &client)
+	forced_release = false
+	testing.expect_value(t, ui.reaction_details_id, "trailhead")
+	reaction_modal_close(&ui)
+	ui.timeline_focus = focus
+
+	// An imported set's emoji names its set, and the name opens it.
+	custom_emoji_scanned = true
+	append(&custom_emoji_names, strings.clone("vector_pixel.png"))
+	append(
+		&emoji_sources,
+		Emoji_Source {
+			name = strings.clone("vector_pixel.png"),
+			title = strings.clone("Vector Pixel Pack"),
+			coordinate = fmt.aprintf("30030:%s:pixels", key_hex),
+		},
+	)
+	pixel := [1]marmot.Timeline_Reaction_Emoji {
+		{emoji = ":vector_pixel:", count = 1, senders = raw_data(last[:]), senders_len = 1},
+	}
+	record.reactions = {
+		by_emoji     = raw_data(pixel[:]),
+		by_emoji_len = 1,
+	}
+	timeline_apply(nil, &ui, &page)
+	layout(&ui)
+	pixel_chip := nendo.element(reaction_chip_id(seed, ":vector_pixel:")).rect
+	nendo.set_pointer(
+		{pixel_chip.x + pixel_chip.width / 2, pixel_chip.y + pixel_chip.height / 2},
+		.Up,
+	)
+	testing.expect(t, shows(layout(&ui), "Vector Pixel Pack"), "the card names the emoji's set")
+	set_row := nendo.element(nendo.id("ReactionPeekSet")).rect
+	nendo.set_pointer({set_row.x + set_row.width / 2, set_row.y + set_row.height / 2}, .Up)
+	layout(&ui)
+	busy: Emoji_Set_Job
+	ui.emoji_sets_job = &busy // keeps the fetch off the network
+	forced_release = true
+	handle_reaction_peek_click(&ui, &client)
+	forced_release = false
+	ui.emoji_sets_job = nil
+	defer delete(ui.emoji_sets_query)
+	_, set_ref := nostr_at(string(ui.emoji_sets_query[:]), 0)
+	testing.expect(
+		t,
+		ui.page == .Settings && ui.settings_section == .Chats && ui.emoji_sets_open,
+		"the set name opens the emoji sets browser",
+	)
+	testing.expect(
+		t,
+		set_ref.kind == .Address &&
+		set_ref.event_kind == EMOJI_SET_KIND &&
+		set_ref.author == key_hex &&
+		set_ref.identifier == "pixels",
+		"the browser is addressed to the emoji's set",
+	)
+	ui.page, ui.emoji_sets_open = .Chats, false
+	clear(&ui.emoji_sets_query)
+	emoji_sources_clear()
+	for name in custom_emoji_names {delete(name)}
+	clear(&custom_emoji_names)
+	custom_emoji_scanned = false
+
+	// Without the emoji, the set the reaction named is offered for Add,
+	// and Add shows its progress while the import runs.
+	remote_emoji_sets[strings.clone("vector_pixel")] = fmt.aprintf("30030:%s:pixels", key_hex)
+	defer {
+		for code, set in remote_emoji_sets {delete(code); delete(set)}
+		clear(&remote_emoji_sets)
+	}
+	nendo.set_pointer(
+		{pixel_chip.x + pixel_chip.width / 2, pixel_chip.y + pixel_chip.height / 2},
+		.Up,
+	)
+	commands = layout(&ui)
+	testing.expect(t, shows(commands, "pixels"), "a received emoji names the set it came from")
+	testing.expect(t, shows(commands, "Add"), "a received emoji can be added")
+	adding := Emoji_Set_Job {
+		op   = .Add,
+		code = "vector_pixel",
+	}
+	ui.emoji_sets_job = &adding
+	commands = layout(&ui)
+	ui.emoji_sets_job = nil
+	testing.expect(t, shows(commands, "Adding…"), "Add shows its progress")
+	testing.expect(t, !shows(commands, "Add"), "a running Add can't start twice")
+	record.reactions = {
+		by_emoji     = raw_data(tallies[:]),
+		by_emoji_len = len(tallies),
+	}
+	timeline_apply(nil, &ui, &page)
+	layout(&ui)
+	nendo.set_pointer({chip.rect.x + chip.rect.width / 2, chip.rect.y + chip.rect.height / 2}, .Up)
+	layout(&ui)
 	nendo.set_pointer({-1, -1}, .Up)
 	commands = layout(&ui)
 	testing.expect(
@@ -203,6 +326,17 @@ reaction_details_dispatch :: proc(t: ^testing.T) {
 	key(&ui, &client, .TAB)
 	commands = layout(&ui)
 	testing.expect(t, shows(commands, first_name), "Tab previews the first chip without a pointer")
+	// A card opened by focus alone lets the pointer through: a click
+	// on one of its rows doesn't open that reactor's profile.
+	row_at := nendo.element(nendo.id("ReactionPeekSender", 0)).rect
+	nendo.set_pointer({row_at.x + row_at.width / 2, row_at.y + row_at.height / 2}, .Up)
+	layout(&ui)
+	forced_release = true
+	handle_reaction_peek_click(&ui, &client)
+	forced_release = false
+	testing.expect(t, !ui.peer_open, "a focus-opened card passes clicks through")
+	nendo.set_pointer({-1, -1}, .Up)
+	layout(&ui)
 	key(&ui, &client, .TAB)
 	commands = layout(&ui)
 	testing.expect(t, shows(commands, last_name), "Tab advances to the next chip's roster")
@@ -229,7 +363,7 @@ reaction_details_dispatch :: proc(t: ^testing.T) {
 	testing.expect_value(t, ui.reaction_details_id, "")
 	layout(&ui)
 
-	chip = nendo.element(reaction_chip_id(nendo.id("trailhead").id, "👍"))
+	chip = nendo.element(reaction_chip_id(seed, "👍"))
 	chip_point := nendo.Vector2 {
 		chip.rect.x + chip.rect.width / 2,
 		chip.rect.y + chip.rect.height / 2,
@@ -391,13 +525,13 @@ reaction_details_dispatch :: proc(t: ^testing.T) {
 	key(&ui, &client, .TAB)
 	key(&ui, &client, .TAB)
 	testing.expect(t, shows(layout(&ui), first_name), "the first chip is focused before scrolling")
-	strip := nendo.scroll(nendo.id("MsgReactions", nendo.id("trailhead").id))
+	strip := nendo.scroll(nendo.id("MsgReactions", seed))
 	if !testing.expect(t, strip.found && strip.content.width > strip.viewport.width + 20) {return}
 	for _ in 1 ..< len(wide) {
 		key(&ui, &client, .TAB)
 		layout(&ui)
 	}
-	last_chip := reaction_chip_id(nendo.id("trailhead").id, string(wide[len(wide) - 1].emoji))
+	last_chip := reaction_chip_id(seed, string(wide[len(wide) - 1].emoji))
 	testing.expect_value(t, ui.timeline_focus.id, last_chip)
 	testing.expect(
 		t,
@@ -417,7 +551,12 @@ reaction_details_dispatch :: proc(t: ^testing.T) {
 	)
 	append(
 		&ui.react_pending,
-		Pending_React{ticket = 1, msg_id = "trailhead", emoji = string(wide[len(wide) - 1].emoji)},
+		Pending_React {
+			ticket = 1,
+			msg_id = "trailhead",
+			group = "test",
+			emoji = string(wide[len(wide) - 1].emoji),
+		},
 	)
 	defer delete(ui.react_pending)
 	rows[1].reactions.by_emoji_len -= 1
@@ -436,7 +575,7 @@ reaction_details_dispatch :: proc(t: ^testing.T) {
 	strip.position.x = last_scroll
 	ui.timeline_focus = {
 		id    = last_chip,
-		strip = nendo.id("MsgReactions", nendo.id("trailhead").id),
+		strip = nendo.id("MsgReactions", seed),
 	}
 	layout(&ui)
 	strip.position.x = -20
@@ -538,7 +677,7 @@ reaction_details_dispatch :: proc(t: ^testing.T) {
 
 	// Notes use a small floating overflow control. On touch its hidden
 	// geometry must not intercept a swipe or the long-press timer.
-	ui.prefs.notes_group = "test"
+	ui.notes_primary = "test"
 	view.position.y = 0
 	layout(&ui)
 	box = nendo.element(more).rect

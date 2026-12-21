@@ -52,10 +52,10 @@ hn_links :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(wrapped_lines(text, 0, 14, .Compose)), 2)
 }
 
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=hn_layout
+// SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:hn_layout
 @(test)
 hn_layout :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "hn_layout" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(600, 600, "Hacker News cards")
 	defer rl.CloseWindow()

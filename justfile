@@ -4,13 +4,17 @@ set positional-arguments
 default:
     @just --list
 
-# Build the app and smoke executable.
+# Build the local app and smoke executable.
 build:
-    @scripts/build.sh
+    @scripts/build.sh local
 
 # Build and run the tests used by CI.
 test:
     @scripts/build.sh test
+
+# Replay search.keyboard or offline.send (WN_OFFLINE_SEED overrides the seed).
+verify feature:
+    @bash tests/verify.sh "$1"
 
 # Reload code in-process, preserving the window and vault unlock.
 dev *args:

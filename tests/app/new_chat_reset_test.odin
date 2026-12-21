@@ -1,10 +1,8 @@
 package main
 
+import marmot "../marmot"
 import "base:runtime"
 import "core:fmt"
-import "core:os"
-
-import marmot "../marmot"
 import "core:strings"
 import "core:testing"
 import "core:text/edit"
@@ -12,42 +10,15 @@ import "nendo"
 import rl "sdlrl"
 
 // Run separately: SDL_VIDEODRIVER=dummy tests/odin.sh app
-// -define:ODIN_TEST_NAMES=new_chat_reset_dispatch
+// -- -tests:new_chat_reset_dispatch
 @(test)
 new_chat_reset_dispatch :: proc(t: ^testing.T) {
-	if !test_isolated("new_chat_reset_dispatch") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
-	dir, err := os.make_directory_temp(
-		os.get_env("TMPDIR", context.temp_allocator),
-		"wn-new-chat-*",
-		context.temp_allocator,
-	)
-	if !testing.expect_value(t, err, nil) {return}
-	defer os.remove_all(dir)
+	client, dir := temp_test_client(t)
+	if client == nil {return}
 	settings_test_dir = dir
 	defer settings_test_dir = ""
-	deployment: ^marmot.Deployment
-	if !testing.expect_value(
-		t,
-		marmot.deployment_white_noise(&deployment),
-		marmot.Status.OK,
-	) {return}
-	defer marmot.deployment_free(deployment)
-	client: ^marmot.Client
-	store := vault_secret_store()
-	if !testing.expect_value(
-		t,
-		marmot.client_new_with_secret_store(
-			strings.clone_to_cstring(dir, context.temp_allocator),
-			nil,
-			0,
-			&store,
-			deployment,
-			&client,
-		),
-		marmot.Status.OK,
-	) {return}
-	defer marmot.client_free(client)
 	rl.InitWindow(1024, 700, "New chat reset")
 	defer rl.CloseWindow()
 	defer profile_session_clear()
@@ -105,6 +76,87 @@ new_chat_reset_dispatch :: proc(t: ^testing.T) {
 		layout(ui)
 		click(t, ui, client, nendo.id("NCCancel"))
 	}
+	for width in ([2]i32{1024, 360}) {
+		narrow := width == 360
+		rl.SetWindowSize(width, 700)
+		UI_ZOOM = zoom_for_width(width)
+		refresh_ui_scale()
+		nendo.set_dimensions({f32(width) / UI_ZOOM, 700 / UI_ZOOM})
+		set_locale(narrow ? "fi" : "en")
+		selected := narrow ? -1 : 0
+		ui.selected = selected
+		if !narrow {append(&ui.compose, "Unsent draft")}
+		layout(&ui)
+		commands := build_layout(&ui, 0)
+		testing.expect_value(t, single_pane(), narrow)
+		entry := nendo.element(nendo.id("NewChatBtn"))
+		if !testing.expect(t, entry.found) {return}
+		button := entry.rect
+		rail := nendo.element(nendo.id("RailContent")).rect
+		testing.expect(
+			t,
+			button.width > 0 &&
+			button.x >= rail.x &&
+			button.x + button.width <= rail.x + rail.width + 0.1,
+		)
+		if narrow {testing.expect(t, button.height >= tap_min())}
+		for name in ([2]string{"ChatsMenuBtn", "GSearchBtn"}) {
+			control := nendo.element(nendo.id(name))
+			testing.expect(
+				t,
+				control.found && control.rect.y + control.rect.height <= button.y,
+				name,
+			)
+		}
+		filter := nendo.element(nendo.id("FilterBox"))
+		testing.expect(t, filter.found && button.y + button.height <= filter.rect.y)
+		label_visible := false
+		for cmd in commands {
+			if cmd.kind != .Text || cmd.data.text.text != tr("New chat") {continue}
+			box := cmd.rect
+			label_visible =
+				box.width > 0 &&
+				box.x >= button.x &&
+				box.y >= button.y &&
+				box.x + box.width <= button.x + button.width + 0.1 &&
+				box.y + box.height <= button.y + button.height + 0.1
+			if label_visible {break}
+		}
+		testing.expect(t, label_visible, "New chat renders inside its button without hover")
+		click(t, &ui, client, nendo.id("NewChatBtn"))
+		testing.expect(t, ui.new_chat_open && ui.nc_page == .Contacts && ui.focus == .NC_Search)
+		if testing.expect_value(t, len(account_jobs), 1) {
+			testing.expect_value(t, account_jobs[0].kind, Account_Operation.Read_Contacts)
+		}
+		layout(&ui)
+		testing.expect(t, nendo.element(nendo.id("NCSearch")).found)
+		testing.expect(t, nendo.element(nendo.id("NCNotes")).found)
+		click(t, &ui, client, nendo.id("NCGroup"))
+		if !testing.expect_value(t, ui.nc_page, Nc_Page.Group) {return}
+		layout(&ui)
+		back_out(t, &ui, client)
+		testing.expect(t, !ui.new_chat_open && ui.selected == selected)
+		if !narrow {testing.expect_value(t, string(ui.compose[:]), "Unsent draft")}
+		clear(&ui.compose)
+		layout(&ui)
+		testing.expect(t, nendo.element(nendo.id(narrow ? "ChatList" : "ChatPane")).found)
+		account_jobs_stop()
+	}
+	rl.SetWindowSize(1024, 700)
+	UI_ZOOM = 1
+	refresh_ui_scale()
+	nendo.set_dimensions({1024, 700})
+	set_locale("en")
+	ui.selected = 0
+	pal_open_modal(&ui)
+	for ch in "New chat" {rl.PushChar(ch)}
+	handle_palette(&ui, nil)
+	rl.PushKey(.ENTER, true)
+	handle_palette(&ui, nil)
+	rl.PushKey(.ENTER, false)
+	rl.WindowShouldClose()
+	testing.expect(t, !ui.pal_open && ui.new_chat_open && ui.focus == .NC_Search)
+	close_new_chat(&ui)
 	account := ui.account_ref
 	settings_open(&ui, nil, .Privacy)
 	layout(&ui)

@@ -20,7 +20,10 @@ media_outcome_slots :: proc(t: ^testing.T) {
 	defer message_free(msg)
 	outcomes: [8]marmot.Media_Attachment_Outcome
 	for &outcome, i in outcomes {
-		outcome.body.accepted = {u32(i), {file_name = "file.bin"}}
+		outcome.body.accepted = {
+			u32(i),
+			{file_name = "sender/file.bin", display_name = "file.bin"},
+		}
 		if i == 2 || i == 5 {
 			outcome = {
 				tag = .REJECTED,
@@ -86,6 +89,7 @@ media_outcome_slots :: proc(t: ^testing.T) {
 	}
 	outcomes[4].body.accepted.reference = {
 		file_name        = "reply.png",
+		display_name     = "reply.png",
 		media_type       = "image/png",
 		plaintext_sha256 = "reply-test-image",
 	}
@@ -146,10 +150,10 @@ media_slots_mixed :: proc(t: ^testing.T) {
 	defer sync.unlock(&nendo_test_mutex)
 	old_jobs, old_inflight := media_jobs, media_inflight
 	old_textures, old_videos, old_txts := media_textures, video_views, txt_views
-	old_sizes, old_seen, old_bars := blob_sizes, msg_seen, video_bars
+	old_sizes, old_bars := blob_sizes, video_bars
 	media_jobs, media_inflight = {}, {}
 	media_textures, video_views, txt_views = {}, {}, {}
-	blob_sizes, msg_seen, video_bars = {}, {}, {}
+	blob_sizes, video_bars = {}, {}
 	defer {
 		for job in media_jobs {
 			thread.join(job.worker)
@@ -161,12 +165,11 @@ media_slots_mixed :: proc(t: ^testing.T) {
 		for key in video_views {delete(key.key)}
 		for key in txt_views {delete(key)}
 		for key in blob_sizes {delete(key)}
-		for key in msg_seen {delete(key)}
 		delete(media_textures); delete(video_views); delete(txt_views)
-		delete(blob_sizes); delete(msg_seen); delete(video_bars)
+		delete(blob_sizes); delete(video_bars)
 		media_jobs, media_inflight = old_jobs, old_inflight
 		media_textures, video_views, txt_views = old_textures, old_videos, old_txts
-		blob_sizes, msg_seen, video_bars = old_sizes, old_seen, old_bars
+		blob_sizes, video_bars = old_sizes, old_bars
 	}
 	tex := rl.Texture2D {
 		width  = 40,
@@ -193,9 +196,24 @@ media_slots_mixed :: proc(t: ^testing.T) {
 	testing.expect(t, player_seen && player == &audio)
 
 	ui: Ui_State
-	defer {for msg in ui.messages {message_free(msg)}; delete(ui.messages)}
-	append(&ui.messages, Msg_Ui{id = strings.clone("mixed"), sender = strings.clone("Alice")})
-	append(&ui.messages, Msg_Ui{id = strings.clone("other"), sender = strings.clone("Bob")})
+	append(&ui.chats, Chat_Row_Ui{group_id = "group"})
+	defer {for msg in ui.messages {message_free(msg)}; delete(ui.messages); delete(ui.chats)}
+	append(
+		&ui.messages,
+		Msg_Ui {
+			id = strings.clone("mixed"),
+			group = strings.clone("group"),
+			sender = strings.clone("Alice"),
+		},
+	)
+	append(
+		&ui.messages,
+		Msg_Ui {
+			id = strings.clone("other"),
+			group = strings.clone("group"),
+			sender = strings.clone("Bob"),
+		},
+	)
 	msg, other := &ui.messages[0], &ui.messages[1]
 	msg.reply_text = strings.clone("Original message")
 	msg.sticker.sha = strings.clone("stk")
@@ -206,6 +224,7 @@ media_slots_mixed :: proc(t: ^testing.T) {
 					u32(index),
 					{
 						file_name = strings.clone_to_cstring(name, context.temp_allocator),
+						display_name = strings.clone_to_cstring(name, context.temp_allocator),
 						plaintext_sha256 = strings.clone_to_cstring(key, context.temp_allocator),
 						media_type = strings.clone_to_cstring(mime, context.temp_allocator),
 					},
@@ -278,9 +297,10 @@ media_slots_mixed :: proc(t: ^testing.T) {
 		return {b.x + b.width / 2, b.y + b.height / 2}
 	}
 
-	// A loading slot splits the image run.
+	// The loading image already occupies its cell beside the ready one.
 	layout(msg^)
-	testing.expect(t, box("MsgAlbum", 1).found && box("MediaLoading", 2).found)
+	testing.expect(t, box("MsgAlbum", 1).found && box("ImageLoading", 2).found)
+	testing.expect_value(t, box("MsgImage", 2).rect.y, box("MsgImage", 1).rect.y)
 	testing.expect(t, box("MsgAlbum", 4).found && box("MediaLoading", 6).found)
 	quote := box("MsgReplyPrev", 0)
 	testing.expect(t, quote.found)
@@ -310,7 +330,7 @@ media_slots_mixed :: proc(t: ^testing.T) {
 		name: string,
 		att:  u32,
 	}
-	for element in ([]Element{{"MsgFile", 0}, {"MsgImage", 1}, {"MediaRejected", 3}, {"MsgImage", 4}, {"MsgAudio", 5}, {"MsgTxt", 6}, {"MediaLoading", 7}}) {
+	for element in ([]Element{{"MsgFile", 0}, {"MsgImage", 1}, {"MediaRejected", 3}, {"MsgImage", 4}, {"MsgAudio", 5}, {"MsgTxt", 6}, {"MsgImage", 7}}) {
 		data := box(element.name, element.att)
 		testing.expect(t, data.found, element.name)
 		testing.expect(t, data.rect.y >= last_bottom, element.name)
@@ -335,7 +355,7 @@ media_slots_mixed :: proc(t: ^testing.T) {
 	testing.expect_value(t, img_retry_hover, "img-b")
 
 	// The lightbox keeps the failed image in place between its siblings.
-	preview_show_slides(&ui, "mixed", 4)
+	preview_show_slides(&ui, "mixed", 4, "group")
 	defer preview_close()
 	testing.expect(t, len(preview.slides) >= 3)
 	if len(preview.slides) >= 3 {
@@ -367,8 +387,6 @@ media_ready_variants :: proc(t: ^testing.T) {
 			want = ^Video_View
 		case .Pdf:
 			want = ^Pdf_View
-		case .Xdc:
-			want = ^Xdc_View
 		case .Arc:
 			want = ^Arc_View
 		case .Torrent:

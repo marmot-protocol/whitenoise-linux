@@ -3,42 +3,18 @@ package main
 import marmot "../marmot"
 import "base:runtime"
 import "core:fmt"
-import "core:os"
 import "core:strings"
 import "core:testing"
 import "nendo"
 import rl "sdlrl"
 
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=markdown_layout
+// SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:markdown_layout
 @(test)
 markdown_layout :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "markdown_layout" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
-	dir, err := os.make_directory_temp("/tmp", "wn-markdown-*", context.temp_allocator)
-	if !testing.expect_value(t, err, nil) {return}
-	defer os.remove_all(dir)
-	deployment: ^marmot.Deployment
-	if !testing.expect_value(
-		t,
-		marmot.deployment_white_noise(&deployment),
-		marmot.Status.OK,
-	) {return}
-	defer marmot.deployment_free(deployment)
-	client: ^marmot.Client
-	store := vault_secret_store()
-	if !testing.expect_value(
-		t,
-		marmot.client_new_with_secret_store(
-			strings.clone_to_cstring(dir, context.temp_allocator),
-			nil,
-			0,
-			&store,
-			deployment,
-			&client,
-		),
-		marmot.Status.OK,
-	) {return}
-	defer marmot.client_free(client)
+	client, _ := temp_test_client(t)
+	if client == nil {return}
 	source :: #load("markdown_fixture.md", string)
 	doc: ^marmot.Markdown_Document
 	if !testing.expect_value(
@@ -142,6 +118,7 @@ markdown_layout :: proc(t: ^testing.T) {
 					numbers := 0
 					for cmd in commands {
 						if cmd.kind == .Text &&
+						   cmd.text.font == FONT_MONO &&
 						   cmd.text.size == 11 &&
 						   cmd.rect.y >= box.y &&
 						   cmd.rect.y < box.y + box.height {numbers += 1}

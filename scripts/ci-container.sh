@@ -26,7 +26,7 @@ case "${1:-}" in
         fi
         ;;
       flatpak)
-        image=ghcr.io/flathub-infra/flatpak-github-actions:gnome-50
+        image=ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08
         args+=(--privileged)
         ;;
       *)

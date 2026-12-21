@@ -78,13 +78,16 @@ build_backend() {
   (
     cd "$HERE/vendor/mdk"
     rustup target add "$TRIPLE"
-    env -u CC -u CXX -u AR -u RANLIB -u PKG_CONFIG_LIBDIR -u PKG_CONFIG_PATH -u PKG_CONFIG_SYSROOT_DIR \
-      "CC_$key=$CC" "CXX_$key=$CXX" "AR_$key=$AR" "RANLIB_$key=$RANLIB" \
-      "CARGO_TARGET_${upper}_LINKER=$CC" \
-      "CARGO_TARGET_${upper}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384" \
-      cargo build --locked --release --target "$TRIPLE" -p marmot-c --features otlp-export -j "${CARGO_BUILD_JOBS:-6}"
+    local -a cargo_env=(env -u CC -u CXX -u AR -u RANLIB -u PKG_CONFIG_LIBDIR -u PKG_CONFIG_PATH -u PKG_CONFIG_SYSROOT_DIR
+      "CC_$key=$CC" "CXX_$key=$CXX" "AR_$key=$AR" "RANLIB_$key=$RANLIB"
+      "CARGO_TARGET_${upper}_LINKER=$CC"
+      "CARGO_TARGET_${upper}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384")
+    "${cargo_env[@]}" cargo rustc --locked --release --target "$TRIPLE" -p marmot-c --lib --crate-type staticlib,lib --features otlp-export -j "${CARGO_BUILD_JOBS:-6}"
+    # resvg for wn-image (svg-decoder/lib.rs).
+    "${cargo_env[@]}" cargo build --locked --release --target "$TRIPLE" --manifest-path "$HERE/svg-decoder/Cargo.toml" -j "${CARGO_BUILD_JOBS:-6}"
   )
   ln -sf "$CARGO_TARGET_DIR/$TRIPLE/release/libmarmot_c.a" "$OUT/libmarmot_c.a"
+  ln -sf "$CARGO_TARGET_DIR/$TRIPLE/release/libwn_svg.a" "$OUT/libwn_svg.a"
 }
 
 prepare_odin() {
@@ -107,7 +110,7 @@ prepare_odin() {
     *) ln -s "$entry" "$root/vendor/$name" ;;
     esac
   done
-  for name in image image_write image_resize truetype rect_pack vorbis sprintf; do
+  for name in image image_write image_resize2 truetype rect_pack vorbis sprintf; do
     ln -s "$OUT/stb/stb_$name.a" "$root/vendor/stb/lib/stb_$name.a"
   done
   ln -s "$OUT/cgltf.a" "$root/vendor/cgltf/lib/cgltf.a"
@@ -139,16 +142,15 @@ build_native() {
   "$AR" rcs "$OUT/cgltf.a" "$OUT/cgltf.o"
   env -u WN_METRICS_WRITE_TOKEN -u WN_AUDIT_WRITE_TOKEN bash "$HERE/scripts/observability.sh"
   odin_object app app "${app_flags[@]}"
-  "$TOOLS/llvm-objcopy" --redefine-sym main=wn_odin_main "$OUT/app.o" "$OUT/android-app.o"
-  "$CC" "${CFLAGS[@]}" -shared "$OUT/android-app.o" "$HERE/packaging/android/native/main.c" \
+  "$CC" "${CFLAGS[@]}" -shared "$OUT/app.o" "$HERE/packaging/android/native/main.c" \
     "$OUT/libwnws.a" "$OUT/libwnipc.a" "$OUT/libwndecoder.a" "$OUT/libwntimestamp.a" \
     "$OUT/stb/stb.a" "$OUT/libmarmot_c.a" \
     "${LDFLAGS[@]}" -Wl,--exclude-libs=libmarmot_c.a -Wl,--no-undefined \
     -lSDL3 -lmpv -lcurl -llog -landroid -ldl -lm -o "$OUT/libmain.so"
 
   # These parsers retain their existing bounded, separate-process protocols.
-  "$CC" "${CFLAGS[@]}" "$HERE/app/image.c" -I"$ODIN_REAL/vendor/stb/src" \
-    "${LDFLAGS[@]}" -lwebp -lm -o "$OUT/wn-image"
+  "$CC" "${CFLAGS[@]}" "$HERE/app/image.c" -I"$ODIN_REAL/vendor/stb/src" "$OUT/libwn_svg.a" \
+    "${LDFLAGS[@]}" -lwebp -llog -ldl -lm -o "$OUT/wn-image"
   "$CC" "${CFLAGS[@]}" "$HERE/app/font.c" $(pkg-config --cflags --libs freetype2) \
     "${LDFLAGS[@]}" -lm -o "$OUT/wn-font"
   "$CC" "${CFLAGS[@]}" "$HERE/app/archive.c" "${LDFLAGS[@]}" -larchive -lm -o "$OUT/wn-archive"
@@ -187,7 +189,6 @@ package_apk() {
   for name in image font archive fbx mesh nes pdf math; do
     cp "$OUT/wn-$name" "$apk/lib/$ABI/libwn-$name.so"
   done
-  cp "$PREFIX/bin/curl" "$apk/lib/$ABI/libwn-curl.so"
   for library in "$apk/lib/$ABI/"*.so; do
     # Android extracts only lib*.so entries; keep every DT_NEEDED name in sync.
     name="${library##*/}"

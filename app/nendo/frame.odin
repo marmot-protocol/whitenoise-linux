@@ -39,7 +39,33 @@ set_pointer :: proc(position: Vector2, button: Pointer_Button) {
 		return
 	}
 	ctx.pointer_info.position = position
-	ctx.pointer_over_ids.length = 0
+	pointer_hits_at(ctx, position)
+
+	if button == .Down {
+		if ctx.pointer_info.state == .Pressed_This_Frame {
+			ctx.pointer_info.state = .Pressed
+		} else if ctx.pointer_info.state != .Pressed {
+			ctx.pointer_info.state = .Pressed_This_Frame
+		}
+	} else {
+		if ctx.pointer_info.state == .Released_This_Frame {
+			ctx.pointer_info.state = .Released
+		} else if ctx.pointer_info.state != .Released {
+			ctx.pointer_info.state = .Released_This_Frame
+		}
+	}
+}
+
+// Query an event position without changing the frame's pointer or hover.
+pointer_target_at :: proc(position: Vector2, targets: []Id) -> Id {
+	ctx := active_context
+	if ctx.warnings.max_elements_exceeded || len(targets) == 0 {return {}}
+	return pointer_hits_at(ctx, position, targets)
+}
+
+@(private = "file")
+pointer_hits_at :: proc(ctx: ^Context, position: Vector2, targets: []Id = nil) -> Id {
+	if targets == nil {ctx.pointer_over_ids.length = 0}
 	dfs_buffer := ctx.layout_element_children_buffer
 	for root_index := ctx.layout_element_tree_roots.length - 1; root_index >= 0; root_index -= 1 {
 		dfs_buffer.length = 0
@@ -104,8 +130,12 @@ set_pointer :: proc(position: Vector2, button: Pointer_Button) {
 				if (point_is_inside_rect(position, element_box)) &&
 				   (clip_element_id == 0 ||
 						   (point_is_inside_rect(position, clip_item.bounding_box))) {
-					if !skip_tree {
+					if targets == nil {
 						array_add(&ctx.pointer_over_ids, map_item.element_id)
+					} else {
+						for target in targets {
+							if map_item.element_id.id == target.id {return target}
+						}
 					}
 					found = true
 				}
@@ -134,20 +164,7 @@ set_pointer :: proc(position: Vector2, button: Pointer_Button) {
 			break
 		}
 	}
-
-	if button == .Down {
-		if ctx.pointer_info.state == .Pressed_This_Frame {
-			ctx.pointer_info.state = .Pressed
-		} else if ctx.pointer_info.state != .Pressed {
-			ctx.pointer_info.state = .Pressed_This_Frame
-		}
-	} else {
-		if ctx.pointer_info.state == .Released_This_Frame {
-			ctx.pointer_info.state = .Released
-		} else if ctx.pointer_info.state != .Released {
-			ctx.pointer_info.state = .Released_This_Frame
-		}
-	}
+	return {}
 }
 
 pointer :: proc() -> Pointer {
@@ -728,8 +745,19 @@ end :: proc(delta_time: f32) -> []Render_Command {
 		add_render_command(command)
 	} else {
 		if ctx.transition_datas.length > 0 {
-			calculate_final_layout(.Target)
+			// When every transition is already idle, emit render commands during
+			// the Target pass and skip the second Animated layout pass unless a
+			// transition actually starts on this frame.
+			had_active := false
+			for i: i32 = 0; i < ctx.transition_datas.length; i += 1 {
+				if array_get(&ctx.transition_datas, i).state != .Idle {
+					had_active = true
+					break
+				}
+			}
+			run_layout(.Target, !had_active)
 
+			needs_animated := had_active
 			for i: i32 = 0; i < ctx.transition_datas.length; i += 1 {
 				transition_data := array_get(&ctx.transition_datas, i)
 				current_element := transition_data.element_this_frame
@@ -765,6 +793,7 @@ end :: proc(delta_time: f32) -> []Render_Command {
 					   !(parent_map_item.appeared_this_frame &&
 							   current_element.config.transition.enter.trigger ==
 								   .Skip_On_First_Parent_Frame) {
+						needs_animated = true
 						transition_data.state = .Entering
 						transition_data.initial_state =
 							current_element.config.transition.enter.initial(
@@ -864,6 +893,7 @@ end :: proc(delta_time: f32) -> []Render_Command {
 						}
 
 						if new_active_properties != {} {
+							needs_animated = true
 							transition_data.elapsed_time = 0
 							transition_data.initial_state = transition_data.current_state
 							transition_data.state = .Transitioning
@@ -878,6 +908,7 @@ end :: proc(delta_time: f32) -> []Render_Command {
 						transition_data.target_state = target_state
 						transition_data.active_properties = {}
 					} else {
+						needs_animated = true
 						transition_complete := true
 						transition_complete = current_element.config.transition.handler(
 							Transition_Args {
@@ -915,14 +946,18 @@ end :: proc(delta_time: f32) -> []Render_Command {
 				}
 			}
 
-			calculate_final_layout(.Animated)
+			if needs_animated {
+				run_layout(.Animated)
+			}
 			clone_elements_with_exit_transition()
 		} else {
-			calculate_final_layout(.Static)
+			run_layout(.Static)
 		}
 	}
 
-	for i: i32 = 0; i < ctx.layout_elements_hash_map.capacity; i += 1 {
+	// Prune only occupied buckets (O(active elements) instead of O(max_element_count)).
+	for k: i32 = 0; k < ctx.layout_elements_hash_map_occupied.length; k += 1 {
+		i := array_get_value(&ctx.layout_elements_hash_map_occupied, k)
 		current_element_index := ctx.layout_elements_hash_map.items[i]
 		previous_element_index: i32 = -1
 		for current_element_index != -1 {
@@ -958,6 +993,10 @@ end :: proc(delta_time: f32) -> []Render_Command {
 				previous_element_index = current_element_index
 				current_element_index = next_index
 			}
+		}
+		if ctx.layout_elements_hash_map.items[i] == -1 {
+			array_remove_swapback(&ctx.layout_elements_hash_map_occupied, k)
+			k -= 1
 		}
 	}
 

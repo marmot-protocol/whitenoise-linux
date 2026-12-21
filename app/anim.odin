@@ -16,6 +16,7 @@ package main
 import "core:math"
 import "core:strings"
 
+import "motion"
 import "nendo"
 import rl "sdlrl"
 
@@ -41,6 +42,8 @@ anim_cols: map[u32]Anim_Color
 
 anim_frame: u32
 anim_dt: f32 = 1.0 / 60
+anim_step_default: f32
+anim_step_hover: f32
 anim_moving: int // values still settling this frame
 
 // One id, several animated properties: mix in a slot so a background
@@ -54,6 +57,8 @@ anim_key :: proc(id: u32, slot: u32) -> u32 {
 // forward rather than teleporting.
 anim_tick :: proc(dt: f32) {
 	anim_dt = clamp(dt, 0.001, 0.05)
+	anim_step_default = anim_drain(ANIM_RATE)
+	anim_step_hover = anim_drain(HOVER_RATE)
 	anim_frame += 1
 	anim_moving = 0
 
@@ -91,7 +96,7 @@ anim_to :: proc(key: u32, target: f32, rate: f32 = ANIM_RATE) -> f32 {
 		entry.v = target
 		entry.vel = 0
 	}
-	entry.v += (target - entry.v) * (1 - math.exp(-rate * anim_dt))
+	entry.v += (target - entry.v) * anim_drain(rate)
 	if abs(target - entry.v) < ANIM_EPS {
 		entry.v = target
 		entry.vel = 0
@@ -134,8 +139,7 @@ anim_pop :: proc(key: u32, target: f32, stiff: f32 = 260, damp: f32 = 18) -> f32
 		entry.v = target
 		entry.vel = 0
 	}
-	entry.vel += (stiff * (target - entry.v) - damp * entry.vel) * anim_dt
-	entry.v += entry.vel * anim_dt
+	entry.v, entry.vel = motion.pop(entry.v, entry.vel, target, stiff, damp, anim_dt)
 	if abs(target - entry.v) < ANIM_EPS && abs(entry.vel) < ANIM_EPS {
 		entry.v = target
 		entry.vel = 0
@@ -157,12 +161,33 @@ anim_kick :: proc(key: u32, velocity: f32) {
 }
 
 anim_color :: proc(key: u32, target: nendo.Color, rate: f32 = ANIM_RATE) -> nendo.Color {
-	entry, seen := anim_cols[key]
-	goal := [4]f32{target.r, target.g, target.b, target.a}
-	if !seen || !motion_on() {
-		entry.v = goal
+	if !motion_on() {
+		return target
 	}
-	step := 1 - math.exp(-rate * anim_dt)
+	goal := [4]f32{target.r, target.g, target.b, target.a}
+	entry, seen := &anim_cols[key]
+	if !seen {
+		anim_cols[key] = Anim_Color {
+			v     = goal,
+			frame = anim_frame,
+		}
+		return target
+	}
+	entry.frame = anim_frame
+	if entry.v == goal {
+		return target
+	}
+	step: f32
+	if rate == HOVER_RATE {
+		step = anim_step_hover
+	} else if rate == ANIM_RATE {
+		step = anim_step_default
+	} else {
+		step = anim_drain(rate)
+	}
+	if step == 0 {
+		step = anim_drain(rate)
+	}
 	settled := true
 	for i in 0 ..< 4 {
 		entry.v[i] += (goal[i] - entry.v[i]) * step
@@ -175,14 +200,12 @@ anim_color :: proc(key: u32, target: nendo.Color, rate: f32 = ANIM_RATE) -> nend
 	if !settled {
 		anim_moving += 1
 	}
-	entry.frame = anim_frame
-	anim_cols[key] = entry
 	return {entry.v[0], entry.v[1], entry.v[2], entry.v[3]}
 }
 
 // Fraction of a residual to spend this frame for a per-second rate.
 anim_drain :: proc(rate: f32) -> f32 {
-	return 1 - math.exp(-rate * anim_dt)
+	return motion.step(rate, anim_dt)
 }
 
 mix_color :: proc(a, b: nendo.Color, t: f32) -> nendo.Color {
@@ -199,31 +222,14 @@ fade :: proc(color: nendo.Color, alpha: f32) -> nendo.Color {
 	return {color.r, color.g, color.b, color.a * clamp(alpha, 0, 1)}
 }
 
-// 0 at t=0, 1 at t=1, flat at both ends.
-ease_out :: proc(t: f32) -> f32 {
-	k := 1 - clamp(t, 0, 1)
-	return 1 - k * k * k
-}
+ease_out :: motion.ease_out
+ease_in_out :: motion.ease_in_out
+ease_back :: motion.ease_back
 
 // Whether motion is allowed at all. With the Appearance toggle off,
-// every curve below snaps to its target and the one-shot effects
-// (flights, bursts, the theme reveal, shake) never start, so the app
-// still changes state, it just stops moving.
+// curves snap to their targets and one-shot effects stay static or are omitted.
 motion_on :: proc() -> bool {
 	return !reduce_motion_enabled(g_prefs)
-}
-
-// Slow at both ends: the curve for something crossing the screen.
-ease_in_out :: proc(t: f32) -> f32 {
-	k := clamp(t, 0, 1)
-	return k < 0.5 ? 4 * k * k * k : 1 - 4 * (1 - k) * (1 - k) * (1 - k)
-}
-
-// Overshoots past 1 and comes back: a landing, not an arrival.
-ease_back :: proc(t: f32) -> f32 {
-	OVERSHOOT :: f32(1.7)
-	k := clamp(t, 0, 1) - 1
-	return k * k * ((OVERSHOOT + 1) * k + OVERSHOOT) + 1
 }
 
 // The box nendo gave an element last frame, if it was laid out at all.
@@ -237,7 +243,6 @@ element_box :: proc(id: nendo.Id) -> (nendo.Rect, bool) {
 PAGE_SECS :: 0.22
 PAGE_SLIDE :: f32(10) // how far the new page rises into place
 PUSH_SECS :: 0.18
-PAGE_SETTLE :: 0.4 // grace after a switch: arrivals inside it are "already there"
 
 // What counts as a different view: the page, the selected chat, the
 // new-chat pane. Anything that swaps the whole main card.
@@ -434,46 +439,30 @@ layout_ease :: proc(args: nendo.Transition_Args) -> bool {
 	return t >= 1
 }
 
-// ── Message arrival ─────────────────────────────────────────────────
+IMPACT_HIT_SECS :: 0.075
+IMPACT_MARK_SECS :: 1.4
 
-MSG_FRESH_SECS :: 0.9
-MSG_SEEN_MAX :: 4000
+@(private)
+impact_level :: proc(at: f64, duration := IMPACT_MARK_SECS) -> f32 {
+	if at == 0 {return 0}
+	now := rl.GetTime()
+	if now >= at + duration {return 0}
+	if motion_on() && now < at + IMPACT_HIT_SECS {
+		frame_deadline = min(frame_deadline, at + IMPACT_HIT_SECS)
+		return 1
+	}
+	frame_deadline = min(frame_deadline, at + duration)
+	return 0.42
+}
 
-// First time each message id was laid out.
-msg_seen: map[string]f64
+@(private)
+impact_fill :: proc(base, ink: nendo.Color, level: f32) -> nendo.Color {
+	return mix_color(base, ink, level * 0.28)
+}
 
-// 1 the moment a message lands, 0 once it has settled, plus the edge:
-// `landed` is true only on the single frame the row first appeared.
-// Rows that were already there when the chat opened never light up.
-msg_fresh :: proc(id: string) -> (f32, bool) {
-	if len(id) == 0 {
-		return 0, false
-	}
-	first := false
-	at, ok := msg_seen[id]
-	if !ok {
-		at = rl.GetTime()
-		first = true
-		// ponytail: unbounded id set, dropped wholesale when it grows.
-		// A per-chat map keyed by the open chat is the upgrade.
-		if len(msg_seen) > MSG_SEEN_MAX {
-			for key in msg_seen {
-				delete(key)
-			}
-			clear(&msg_seen)
-		}
-		msg_seen[strings.clone(id)] = at
-	}
-	// Arrived with the view rather than into it: no glow, no sound.
-	if at - page_at < PAGE_SETTLE {
-		return 0, false
-	}
-	t := f32((rl.GetTime() - at) / MSG_FRESH_SECS)
-	if t >= 1 {
-		return 0, false
-	}
-	anim_moving += 1
-	return 1 - t, first
+@(private)
+impact_rule :: proc(ink: nendo.Color, level: f32) -> nendo.Border {
+	return {color = fade(ink, 0.60 + 0.40 * level), width = {left = 3}}
 }
 
 // ── Changed values ──────────────────────────────────────────────────
@@ -671,34 +660,4 @@ update_drag_scroll :: proc(ui: ^Ui_State, blocked: bool) {
 	if data.clip.y {data.position.y = clamp(data.position.y + step.y, -overflow.y, 0)} else {drag_vel.y = 0}
 	ui.scroll_pending = false // the user is driving; stop chasing the bottom
 	anim_moving += 1
-}
-
-// ── Screen shake ────────────────────────────────────────────────────
-
-// One global impulse, decayed per frame and applied as a render offset
-// (main.odin). Errors shake the window rather than only coloring a
-// label red: it is the one feedback nobody misses.
-shake_amount: f32
-
-SHAKE_DECAY :: f32(6)
-
-shake :: proc(strength: f32 = 7) {
-	if !motion_on() {
-		return
-	}
-	shake_amount = max(shake_amount, strength)
-}
-
-// Pixel offset for this frame, decaying toward rest.
-shake_offset :: proc() -> (dx, dy: f32) {
-	if shake_amount < 0.15 {
-		shake_amount = 0
-		return 0, 0
-	}
-	anim_moving += 1
-	t := f64(anim_frame)
-	dx = shake_amount * f32(math.sin(t * 1.7))
-	dy = shake_amount * 0.5 * f32(math.sin(t * 2.6 + 1.1))
-	shake_amount -= shake_amount * SHAKE_DECAY * anim_dt
-	return
 }

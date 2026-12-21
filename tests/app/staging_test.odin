@@ -1,8 +1,10 @@
 package main
 
 import "base:runtime"
+import "core:encoding/base64"
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -87,4 +89,23 @@ staged_file_read_outcomes :: proc(t: ^testing.T) {
 	stage_files_stop()
 	stage_files_tick(&ui)
 	testing.expect_value(t, len(ui.staged), 1)
+}
+
+@(test)
+pasted_image_cut_off :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_context().allocator
+	png, err := base64.decode(
+		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==",
+	)
+	if !testing.expect_value(t, err, nil) {return}
+	ui: Ui_State
+	defer {staged_files_free(ui.staged); delete(ui.client_status)}
+	// A clipboard source that stops at a full pipe hands over only the start.
+	stage_bytes(&ui, "pasted.png", slice.clone(png[:len(png) - 20]))
+	testing.expect_value(t, len(ui.staged), 0)
+	testing.expect_value(t, ui.client_status_kind, Status_Kind.Error)
+	stage_bytes(&ui, "pasted.png", png)
+	if testing.expect_value(t, len(ui.staged), 1) {
+		testing.expect_value(t, ui.staged[0].media_type, "image/png")
+	}
 }

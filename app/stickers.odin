@@ -138,9 +138,10 @@ sticker_pack_copy :: proc(
 @(private)
 sticker_event_valid :: proc(event: Sticker_Event) -> bool {
 	if !sticker_hex(event.id) || !sticker_hex(event.pubkey) || len(event.sig) != 128 {return false}
-	sig, ok := hex.decode(transmute([]u8)event.sig, context.temp_allocator)
-	if !ok {return false}
-	pk, _ := hex.decode(transmute([]u8)event.pubkey, context.temp_allocator)
+	sig, sig_err := hex.decode(transmute([]u8)event.sig, context.temp_allocator)
+	if sig_err != nil {return false}
+	pk, pk_err := hex.decode(transmute([]u8)event.pubkey, context.temp_allocator)
+	if pk_err != nil {return false}
 	tags, tags_err := json.marshal(event.tags, allocator = context.temp_allocator)
 	content, content_err := json.marshal(event.content, allocator = context.temp_allocator)
 	if tags_err != nil || content_err != nil {return false}

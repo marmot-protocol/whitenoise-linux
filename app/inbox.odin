@@ -27,6 +27,7 @@ Inbox_Row :: struct {
 	key:            string,
 	activity_at:    u64,
 	top:            f32, // relative to InboxRows, including folder headers
+	search_rank:    Search_Rank,
 	pinned, unread: bool,
 	archived:       bool,
 }
@@ -56,6 +57,7 @@ inbox_item :: proc(ui: ^Ui_State, chat: ^Chat_Row_Ui, index: int) -> Inbox_Row {
 
 @(private = "file")
 inbox_recent_compare :: proc(a, b: Inbox_Row) -> slice.Ordering {
+	if a.search_rank != b.search_rank {return a.search_rank > b.search_rank ? .Less : .Greater}
 	if a.pinned != b.pinned {return a.pinned ? .Less : .Greater}
 	if a.activity_at != b.activity_at {return a.activity_at > b.activity_at ? .Less : .Greater}
 	if a.archived != b.archived {return a.archived ? .Greater : .Less}
@@ -143,35 +145,52 @@ inbox_sections :: proc(
 }
 
 @(private)
-inbox_folder_rows :: proc(
+inbox_filter_rows :: proc(
 	ui: ^Ui_State,
-	indices: []int,
 	lookup: Folder_Lookup,
 ) -> (
-	[]Inbox_Row,
-	int,
+	rows: []Inbox_Row,
+	total: int,
 ) {
-	if ui.chat_folder == "" {return inbox_rows(ui, indices), 0}
+	query := local_search(string(ui.sidebar_filter[:]))
 	archive_limit := folder_needs_archive(ui.prefs, ui.chat_folder) ? len(ui.archived) : 0
-	rows := make([]Inbox_Row, len(indices) + archive_limit, context.temp_allocator)
-	for index, at in indices {rows[at] = inbox_item(ui, &ui.chats[index], index)}
-	count := len(indices)
+	rows = make([]Inbox_Row, len(ui.chats) + archive_limit, context.temp_allocator)
+	count := 0
+	for &chat, i in ui.chats {
+		if chat.archived || chat.search_only {continue}
+		total += 1
+		if ui.chat_folder != "" && !folder_member(ui, ui.chat_folder, &chat, lookup) {continue}
+		rank := Search_Rank.None
+		if query.phrase != "" {
+			rank = local_search_rank(local_search_fold(chat.title), query)
+			if i < len(ui.filter_hits) && ui.filter_hits[i] {rank = .Literal}
+			if rank == .None {continue}
+		}
+		rows[count] = inbox_item(ui, &chat, i)
+		rows[count].search_rank = rank
+		count += 1
+	}
 	if archive_limit > 0 {
-		filter := strings.to_lower(string(ui.sidebar_filter[:]), context.temp_allocator)
 		for &chat, i in ui.archived {
 			if !folder_member(ui, ui.chat_folder, &chat, lookup) {continue}
-			if filter != "" &&
-			   !strings.contains(strings.to_lower(chat.title, context.temp_allocator), filter) &&
-			   !strings.contains(
-					   strings.to_lower(chat.preview, context.temp_allocator),
-					   filter,
-				   ) {continue}
+			total += 1
+			rank := Search_Rank.None
+			if query.phrase != "" {
+				rank = local_search_rank(local_search_fold(chat.title), query)
+				if strings.contains(
+					local_search_fold(chat.preview),
+					query.phrase,
+				) {rank = .Literal}
+				if rank == .None {continue}
+			}
 			rows[count] = inbox_item(ui, &chat, i)
+			rows[count].search_rank = rank
 			count += 1
 		}
 	}
 	rows = rows[:count]
 	slice.sort_by_cmp(rows, inbox_recent_compare)
+	if query.phrase != "" || ui.chat_folder == "" {return}
 	start := 0
 	for start < len(rows) && rows[start].pinned {start += 1}
 	#partial switch ui.prefs.folder_sorts[ui.chat_folder] {
@@ -193,7 +212,7 @@ inbox_folder_rows :: proc(
 			return inbox_recent_compare(a, b)
 		})
 	}
-	return rows, count - len(indices)
+	return
 }
 
 @(private)
@@ -206,6 +225,7 @@ inbox_select_folder :: proc(ui: ^Ui_State, client: ^marmot.Client, name: string)
 		}
 	}
 	clear(&ui.rail_rows)
+	inbox_cursor_clear(ui)
 	if data := nendo.scroll(nendo.id("ChatList")); data.found {data.position.y = 0}
 	scroll_residual = {}
 	if client != nil && ui.account_ref != "" && folder_needs_archive(ui.prefs, ui.chat_folder) {
@@ -217,6 +237,7 @@ inbox_select_folder :: proc(ui: ^Ui_State, client: ^marmot.Client, name: string)
 inbox_draw_rows :: proc(ui: ^Ui_State, id: nendo.Id, rows: []Inbox_Row, height: f32) {
 	window := nendo.virtual_rows(id, len(rows), height, gap = INBOX_GAP)
 	for row in rows[window.first:window.end] {
+		focused := ui.selected < 0 && ui.focus == .Compose && ui.inbox_cursor == row.key
 		// Keyed by the chat rather than its slot: when activity reorders
 		// the inbox, each row glides to its new place instead of jumping.
 		// Filled like the rail beneath, so a row gliding past another
@@ -230,9 +251,15 @@ inbox_draw_rows :: proc(ui: ^Ui_State, id: nendo.Id, rows: []Inbox_Row, height: 
 		},
 		) {
 			if row.archived {
-				archived_row(u32(len(ui.chats) + row.index), ui.archived[row.index])
+				archived_row(u32(len(ui.chats) + row.index), ui.archived[row.index], focused)
 			} else {
-				chat_row(u32(row.index), ui.chats[row.index], row.index == ui.selected, .Archive)
+				chat_row(
+					u32(row.index),
+					ui.chats[row.index],
+					row.index == ui.selected,
+					.Archive,
+					focused,
+				)
 			}
 		}
 	}
@@ -250,6 +277,12 @@ inbox_cycle :: proc(ui: ^Ui_State, client: ^marmot.Client, step: int) {
 		}
 	}
 	row := ui.rail_rows[(at + len(ui.rail_rows)) %% len(ui.rail_rows)]
+	inbox_reveal(row)
+	inbox_open(ui, client, row)
+}
+
+@(private = "file")
+inbox_reveal :: proc(row: Inbox_Row) {
 	owner := nendo.id("ChatList")
 	view := nendo.scroll(owner)
 	if !view.found {
@@ -269,6 +302,10 @@ inbox_cycle :: proc(ui: ^Ui_State, client: ^marmot.Client, step: int) {
 		)
 		scroll_residual = {}
 	}
+}
+
+@(private = "file")
+inbox_open :: proc(ui: ^Ui_State, client: ^marmot.Client, row: Inbox_Row) {
 	ui.page = .Chats
 	if row.archived {
 		select_archived_chat(ui, client, row.index, from_folder = true)
@@ -292,4 +329,63 @@ inbox_shortcuts :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		if key_hit(.DOWN) {step = 1}
 	}
 	if step != 0 {inbox_cycle(ui, client, step)}
+}
+
+@(private)
+inbox_cursor_clear :: proc(ui: ^Ui_State) {
+	delete(ui.inbox_cursor)
+	ui.inbox_cursor = ""
+}
+
+@(private)
+inbox_cursor_pos :: proc(ui: ^Ui_State) -> int {
+	if ui.inbox_cursor != "" {
+		for row, i in ui.rail_rows {
+			if row.key == ui.inbox_cursor {return i}
+		}
+	}
+	return -1
+}
+
+@(private)
+inbox_overview_keys :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
+	if ui.page != .Chats ||
+	   ui.selected >= 0 ||
+	   ui.focus != .Compose ||
+	   ui.ctx_open ||
+	   ui.row_menu >= 0 ||
+	   ui.member_menu >= 0 ||
+	   ui.picker_open ||
+	   ui.folder_menu_open ||
+	   ui.folder_open ||
+	   ui.new_chat_open ||
+	   ui.add_account_open ||
+	   modal_open(ui) {
+		return false
+	}
+	enter := rl.IsPlainKeyPressed(.ENTER)
+	up := rl.IsPlainKeyPressed(.UP, repeat = true)
+	down := rl.IsPlainKeyPressed(.DOWN, repeat = true)
+	step := up ? -1 : down ? 1 : 0
+	if step == 0 && !enter {return false}
+	if len(ui.rail_rows) == 0 || !nendo.element(nendo.id("InboxRows")).found {return false}
+	at := inbox_cursor_pos(ui)
+	if enter && at >= 0 {
+		inbox_open(ui, client, ui.rail_rows[at])
+		return true
+	}
+	if step == 0 {return false}
+	last := len(ui.rail_rows) - 1
+	if at < 0 {
+		at = step > 0 ? 0 : last
+	} else {
+		at = clamp(at + step, 0, last)
+	}
+	row := ui.rail_rows[at]
+	if ui.inbox_cursor != row.key {
+		inbox_cursor_clear(ui)
+		ui.inbox_cursor = strings.clone(row.key)
+	}
+	inbox_reveal(row)
+	return true
 }

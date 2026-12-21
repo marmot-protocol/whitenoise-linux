@@ -1,11 +1,12 @@
 package main
 
 import "base:runtime"
-import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:testing"
 import "core:text/edit"
+import "core:thread"
+import "core:time"
 
 import marmot "../marmot"
 import "nendo"
@@ -31,26 +32,31 @@ devices_event_dispatch :: proc(t: ^testing.T) {
 	event.tag = .Linked_Devices_Changed
 	testing.expect(t, queue_live_event(&live, &event))
 	event.tag = .Recovery_Status_Changed
-	testing.expect(t, !queue_live_event(&live, &event))
+	testing.expect(t, queue_live_event(&live, &event))
 	event.tag = .Device_Unlinked
 	testing.expect(t, queue_live_event(&live, &event))
+	event.tag = .Peer_Pq_Key_Alerts_Changed
+	testing.expect(t, queue_live_event(&live, &event))
 
-	testing.expect_value(t, len(live.dirty_groups), 0)
+	if !testing.expect_value(t, len(live.dirty_groups), 1) {return}
+	testing.expect_value(t, live.dirty_groups[0].group, "")
+	testing.expect(t, live.dirty_groups[0].activation_signal)
 	testing.expect_value(t, len(live.dirty_devices), 1)
 	testing.expect_value(
 		t,
 		live.dirty_devices["account-a"],
-		Device_Parts{.Link, .Roster, .Started_Fresh, .Unlinked},
+		Device_Parts{.Link, .Roster, .Started_Fresh, .Unlinked, .Peer_Keys},
 	)
 
 	event.tag = .Group_Event
 	event.body.group.account = "account-a"
 	event.body.group.group = "older-dm"
 	testing.expect(t, queue_live_event(&live, &event))
-	testing.expect(t, live.dirty_groups[0].activation_signal)
+	testing.expect_value(t, live.dirty_groups[1].group, "older-dm")
+	testing.expect(t, live.dirty_groups[1].activation_signal)
 	event.tag = .Group_Change_Superseded
 	testing.expect(t, queue_live_event(&live, &event))
-	testing.expect(t, live.dirty_groups[1].activation_signal)
+	testing.expect(t, live.dirty_groups[2].activation_signal)
 }
 
 @(test)
@@ -147,7 +153,7 @@ device_test_frame :: proc(ui: ^Ui_State) -> string {
 
 @(test)
 devices_visibility :: proc(t: ^testing.T) {
-	if !test_isolated("devices_visibility") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	ui: Ui_State
 	memory: []u8
@@ -214,7 +220,7 @@ devices_visibility :: proc(t: ^testing.T) {
 
 @(test)
 devices_post_link_review :: proc(t: ^testing.T) {
-	if !test_isolated("devices_post_link_review") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	ui: Ui_State
 	memory: []u8
@@ -235,20 +241,26 @@ devices_post_link_review :: proc(t: ^testing.T) {
 	defer profile.view.link = nil
 	attempt.tag = .WAITING_FOR_ANSWER
 	devices_show(&ui, .New)
-	device_test_frame(&ui)
+	waiting := device_test_frame(&ui)
+	testing.expect(t, strings.contains(waiting, "Connect devices"))
+	testing.expect(t, strings.contains(waiting, "Waiting for the other device to answer."))
 	device_test_click(t, &ui, nil, "DeviceClose")
 	testing.expect_value(t, ui.devices.panel, Device_Panel.None)
 	attempt.tag = .LINKED
 	devices_show(&ui, .New)
-	device_test_frame(&ui)
-	testing.expect(t, nendo.element(nendo.id("DeviceHistoryCheck")).found)
+	checking := device_test_frame(&ui)
+	testing.expect(t, strings.contains(checking, "Checking for earlier messages…"))
+	testing.expect(t, nendo.element(nendo.id("DeviceHistorySteps")).found)
 	testing.expect(t, nendo.element(nendo.id("DeviceStart")).found)
 	profile.known += {.History}
 	profile.view.history_receiving = 2
+	profile.dirty += {.History}
 	append(&ui.chats, Chat_Row_Ui{group_id = "one", title = "Studio chat"})
 	text := device_test_frame(&ui)
 	testing.expect(t, strings.contains(text, "You can open the chats already on this device."))
 	testing.expect(t, strings.contains(text, "Earlier messages are still arriving in 2 chats."))
+	testing.expect(t, !strings.contains(text, "Checking for earlier messages…"))
+	testing.expect(t, strings.contains(text, "Receive history"))
 	device_test_click(t, &ui, nil, "DeviceOpenChats")
 	testing.expect_value(t, ui.page, Page.Chats)
 	testing.expect_value(t, ui.devices.panel, Device_Panel.None)
@@ -316,24 +328,8 @@ devices_post_link_review :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(text, "Only a chat admin"))
 	testing.expect(t, strings.contains(text, "Waiting for every device"))
 
-	dir, err := os.make_directory_temp("", "wn-device-review-*", context.temp_allocator)
-	if !testing.expect_value(t, err, nil) {return}
-	defer os.remove_all(dir)
-	deployment: ^marmot.Deployment
-	if !testing.expect_value(t, marmot.deployment_white_noise(&deployment), .OK) {return}
-	defer marmot.deployment_free(deployment)
-	client: ^marmot.Client
-	store := vault_secret_store()
-	status := marmot.client_new_with_secret_store(
-		strings.clone_to_cstring(dir, context.temp_allocator),
-		nil,
-		0,
-		&store,
-		deployment,
-		&client,
-	)
-	if !testing.expect_value(t, status, .OK) {return}
-	defer marmot.client_free(client)
+	client, _ := temp_test_client(t)
+	if client == nil {return}
 	defer {members_stop(); timeline_stop(); activation_stop(&ui)}
 	defer {
 		for chat in ui.chats[1:] {chat_free(chat)}
@@ -374,7 +370,7 @@ device_test_click :: proc(t: ^testing.T, ui: ^Ui_State, client: ^marmot.Client, 
 
 @(test)
 devices_pairing_projection :: proc(t: ^testing.T) {
-	if !test_isolated("devices_pairing_projection") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	ui: Ui_State
 	memory: []u8
@@ -404,6 +400,31 @@ devices_pairing_projection :: proc(t: ^testing.T) {
 	profile.view.link = &link
 	defer profile.view.link = nil
 	settings_open(&ui, nil, .Devices)
+	notices := [?]struct {
+		tag:  type_of(prompt.state.tag),
+		text: string,
+	} {
+		{.UPDATE_NEW_DEVICE, "Update White Noise on the new device and try again."},
+		{.UPDATE_THIS_DEVICE, "Update White Noise on this device and try again."},
+	}
+	for notice in notices {
+		prompt.state.tag = notice.tag
+		text := device_test_frame(&ui)
+		testing.expect(t, nendo.element(nendo.id("DeviceRequest", 0)).found)
+		testing.expect(t, strings.contains(text, notice.text))
+		devices_present(&ui, true)
+		testing.expect_value(t, ui.devices.panel, Device_Panel.Approve)
+		for _ in 0 ..< 2 {text = device_test_frame(&ui)}
+		testing.expect(t, strings.contains(text, notice.text))
+		testing.expect(t, !nendo.element(nendo.id("DeviceLink")).found)
+		testing.expect(t, !nendo.element(nendo.id("DeviceDecline")).found)
+		testing.expect(
+			t,
+			!device_command_current(profile, {kind = .Decline, prompt = "opaque-request"}),
+		)
+		devices_close(&ui)
+	}
+	prompt.state.tag = .COMPARING
 	device_test_frame(&ui)
 	request := nendo.element(nendo.id("DeviceRequest", 0))
 	roster := nendo.element(nendo.id("DevicesRoster"))
@@ -426,6 +447,7 @@ devices_pairing_projection :: proc(t: ^testing.T) {
 		after = after[at + len(label):]
 	}
 	testing.expect(t, strings.contains(text, "They match, link device"))
+	testing.expect(t, strings.contains(text, "Compare codes"))
 	testing.expect(t, ui.devices.add_to_all && ui.devices.bring_history)
 	device_test_click(t, &ui, nil, "DeviceBringHistory")
 	testing.expect(t, ui.devices.add_to_all && !ui.devices.bring_history)
@@ -441,6 +463,10 @@ devices_pairing_projection :: proc(t: ^testing.T) {
 	text = device_test_frame(&ui)
 	testing.expect(t, !strings.contains(text, "They match, link device"))
 	testing.expect(t, strings.contains(text, "Not now"))
+	prompt.state.tag = .LINKING
+	text = device_test_frame(&ui)
+	testing.expect(t, strings.contains(text, "Linking the other device…"))
+	testing.expect(t, nendo.element(nendo.id("DeviceLinkSteps")).found)
 	prompt.state.tag = .LINKED
 	text = device_test_frame(&ui)
 	testing.expect(t, strings.contains(text, "Device linked"))
@@ -448,9 +474,6 @@ devices_pairing_projection :: proc(t: ^testing.T) {
 	link.prompts_len = 0
 	text = device_test_frame(&ui)
 	testing.expect(t, strings.contains(text, "This request is no longer active."))
-	devices_show(&ui, .Other_Profile, "account-b", "request-b")
-	text = device_test_frame(&ui)
-	testing.expect(t, !strings.contains(text, "They match, link device"))
 
 	profile.dirty = {}
 	devices_show(&ui, .Add)
@@ -494,11 +517,137 @@ devices_pairing_projection :: proc(t: ^testing.T) {
 	text = device_test_frame(&ui)
 	testing.expect_value(t, ui.devices.panel, Device_Panel.Approve)
 	testing.expect(t, !strings.contains(text, "Waiting for a link request"))
+	devices_close(&ui)
+
+	append(&ui.accounts, Account_Row_Ui{id_hex = "account-b", name = "Profile B", local = true})
+	other := device_profile(&ui.devices, "account-b")
+	other.signed_in, other.known = true, {.Link, .Roster}
+	other_prompt := marmot.Device_Link_Prompt {
+		prompt_id = "request-b",
+		state = {tag = .UPDATE_THIS_DEVICE},
+	}
+	other_link := marmot.Device_Link_Snapshot {
+		prompts     = &other_prompt,
+		prompts_len = 1,
+	}
+	other.view.link = &other_link
+	defer other.view.link = nil
+	link.prompts_len = 0
+	text = device_test_frame(&ui)
+	testing.expect(t, nendo.element(nendo.id("DeviceRequest", 0)).found)
+	testing.expect(t, strings.contains(text, "Other profiles"))
+	devices_present(&ui, true)
+	testing.expect_value(t, ui.devices.panel, Device_Panel.Other_Profile)
+	testing.expect_value(t, ui.devices.panel_account, "account-b")
+	ui.account_ref = other.account
+	devices_review(&ui, nil)
+	devices_select(&ui)
+	refresh := Device_Job {
+		active     = true,
+		account    = other.account,
+		generation = ui.devices.generation,
+		reads      = {.Link},
+	}
+	device_finish(&ui, other, &refresh)
+	testing.expect_value(t, ui.devices.panel, Device_Panel.Approve)
+	for _ in 0 ..< 2 {text = device_test_frame(&ui)}
+	testing.expect(t, strings.contains(text, "Update White Noise on this device and try again."))
+	testing.expect(t, !nendo.element(nendo.id("DeviceDecline")).found)
+}
+
+@(test)
+devices_peer_key_invite_recovery :: proc(t: ^testing.T) {
+	if !test_isolated() {return}
+	context.allocator = runtime.default_context().allocator
+	ui: Ui_State
+	memory: []u8
+	old := device_test_ui(&ui, &memory)
+	defer device_test_finish(&ui, memory, old)
+	defer delete(ui.chats)
+	ui.page, ui.selected = .Chats, 0
+	append(
+		&ui.chats,
+		Chat_Row_Ui{group_id = "invite-group", title = "Pending group", pending = true},
+	)
+	invite := Account_Job {
+		kind          = .Accept,
+		account       = ui.account_ref,
+		group         = "invite-group",
+		accept_status = .PEER_PQ_KEY_UNCONFIRMED,
+	}
+	testing.expect(t, account_accept_key_unconfirmed(&ui, &invite))
+	testing.expect_value(t, ui.page, Page.Settings)
+	testing.expect_value(t, ui.settings_section, Settings_Section.Devices)
+	testing.expect_value(t, ui.settings_anchor, "DevicePeerKeys")
+	testing.expect(t, ui.chats[0].pending)
+	testing.expect(t, strings.contains(ui.client_status, "Invitation still pending."))
+
+	profile := device_current(&ui)
+	alert := marmot.Peer_Pq_Key_Alert {
+		account_id_hex           = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		observed_pq_key_hash_hex = "aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbbccccccccccccccccdddddddddddddddd",
+		pinned_pq_key_hash_hex   = "1111111111111111222222222222222233333333333333334444444444444444",
+		source                   = .WELCOME,
+	}
+	list := marmot.Peer_Pq_Key_Alert_List {
+		items = &alert,
+		len   = 1,
+	}
+	profile.view.peer_keys = &list
+	defer profile.view.peer_keys = nil
+	profile.dirty, profile.known = {}, DEVICE_READS
+	for _ in 0 ..< 2 {device_test_frame(&ui)}
+	row := nendo.element(nendo.id("DeviceReviewPeerKey0"))
+	if !testing.expect(t, row.found) {return}
+	r := row.rect
+	nendo.set_pointer({r.x + r.width / 2, r.y + r.height / 2}, .Up)
+	forced_release = true
+	testing.expect(t, handle_devices(&ui, nil))
+	forced_release = false
+
+	text: string
+	for _ in 0 ..< 2 {text = device_test_frame(&ui)}
+	testing.expect(t, strings.contains(text, "0123456789abcdef"))
+	testing.expect(t, strings.contains(text, "aaaaaaaaaaaaaaaa"))
+	testing.expect(t, strings.contains(text, "1111111111111111"))
+	confirm := nendo.element(nendo.id("DeviceConfirmPeerKey"))
+	if !testing.expect(t, confirm.found) {return}
+	r = confirm.rect
+
+	alert.observed_pq_key_hash_hex = "5555555555555555666666666666666677777777777777778888888888888888"
+	nendo.set_pointer({r.x + r.width / 2, r.y + r.height / 2}, .Up)
+	forced_release = true
+	handle_device_modal(&ui, nil)
+	forced_release = false
+	testing.expect_value(t, device_busy(profile), Device_Action.None)
+	text = device_test_frame(&ui)
+	testing.expect(t, strings.contains(text, "This alert is no longer current."))
+	testing.expect(t, !nendo.element(nendo.id("DeviceConfirmPeerKey")).found)
+
+	devices_close(&ui)
+	alert.observed_pq_key_hash_hex = nil
+	device_test_frame(&ui)
+	row = nendo.element(nendo.id("DeviceReviewPeerKey0"))
+	if !testing.expect(t, row.found) {return}
+	r = row.rect
+	nendo.set_pointer({r.x + r.width / 2, r.y + r.height / 2}, .Up)
+	forced_release = true
+	testing.expect(t, handle_devices(&ui, nil))
+	forced_release = false
+	for _ in 0 ..< 2 {text = device_test_frame(&ui)}
+	testing.expect(t, strings.contains(text, "No key presented"))
+	testing.expect(t, strings.contains(text, "Remove saved key"))
+	testing.expect(t, !strings.contains(text, "Trust observed key"))
+	device_test_click(t, &ui, nil, "DeviceConfirmPeerKey")
+	testing.expect_value(t, device_busy(profile), Device_Action.Confirm_Peer_Key)
+	alert.pinned_pq_key_hash_hex = "9999999999999999eeeeeeeeeeeeeeeeffffffffffffffff0000000000000000"
+	testing.expect(t, !device_command_current(profile, profile.queued))
+	testing.expect(t, ui.chats[0].pending)
 }
 
 @(test)
 devices_roster_repair :: proc(t: ^testing.T) {
-	if !test_isolated("devices_roster_repair") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	ui: Ui_State
 	memory: []u8
@@ -595,7 +744,7 @@ devices_roster_repair :: proc(t: ^testing.T) {
 
 @(test)
 devices_account_fence :: proc(t: ^testing.T) {
-	if !test_isolated("devices_account_fence") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	ui: Ui_State
 	memory: []u8
@@ -663,7 +812,7 @@ devices_account_fence :: proc(t: ^testing.T) {
 	testing.expect_value(t, ui.selected, 0)
 	testing.expect_value(t, string(ui.compose[:]), "a draft")
 	testing.expect(t, !pending_send_allowed(&ui, b))
-	finish_account_switch(&ui, nil, "account-b")
+	finish_account_switch(&ui, "account-b", nil)
 	testing.expect_value(t, ui.account_ref, "account-a")
 
 	profile_a := ui.devices.profiles["account-a"]
@@ -750,7 +899,7 @@ devices_account_fence :: proc(t: ^testing.T) {
 
 @(test)
 devices_sign_in_review :: proc(t: ^testing.T) {
-	if !test_isolated("devices_sign_in_review") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	ui: Ui_State
 	memory: []u8
@@ -880,7 +1029,7 @@ devices_sign_in_review :: proc(t: ^testing.T) {
 
 @(test)
 devices_chat_activation :: proc(t: ^testing.T) {
-	if !test_isolated("devices_chat_activation") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	ui: Ui_State
 	memory: []u8
@@ -992,11 +1141,70 @@ devices_chat_activation :: proc(t: ^testing.T) {
 	apply(&ui, .GROUP_CATCHING_UP)
 	activation_drain(&ui, nil)
 	testing.expect_value(t, ui.confirm.kind, Confirm_Kind.None)
+	key := a.key
+	if !testing.expect(t, key in a.pending) {return}
+	text := device_test_frame(&ui)
+	testing.expect(t, strings.contains(text, "Waiting for this chat to finish catching up"))
+	testing.expect(t, nendo.element(nendo.id("InfoLinkedDevicesProgress")).found)
+	cancel_wait := nendo.element(nendo.id("CancelAccountDevicesWait"))
+	if !testing.expect(t, cancel_wait.found) {return}
+	r = cancel_wait.rect
+	nendo.set_pointer({r.x + r.width / 2, r.y + r.height / 2}, .Up)
+	forced_release = true
+	handle_members(&ui, nil)
+	forced_release = false
+	testing.expect(t, key not_in a.pending)
+
+	apply(&ui, .GROUP_CATCHING_UP)
+	activation_live(&ui, {account = "another-account", activation_signal = true})
+	activation_live(&ui, {account = key.account, group = "new-dm", activation_signal = true})
+	testing.expect(t, !a.pending[key].retry)
+	ui.selected = 1
+	activation_drain(&ui, nil)
 	testing.expect_value(t, len(a.pending), 0)
-	testing.expect(
-		t,
-		strings.contains(device_test_frame(&ui), "finish catching up, then try again"),
+	ui.selected = 0
+	activation_refresh(&ui)
+
+	client, _ := temp_test_client(t)
+	if client == nil {return}
+	defer {
+		for worker in send_threads {thread.join(worker); thread.destroy(worker)}
+		delete(send_threads); send_threads = {}
+		ops_stop()
+		if a.read != nil {thread.join(a.read.worker); activation_drain(&ui, nil)}
+	}
+	apply(&ui, .GROUP_CATCHING_UP)
+	recovery := marmot.Runtime_Event {
+		tag = .Recovery_Status_Changed,
+	}
+	recovery.body.account.account = "account-a"
+	live: Live
+	defer delete(live.dirty_groups)
+	testing.expect(t, queue_live_event(&live, &recovery))
+	drain_live(&live, &ui, nil)
+	activation_drain(&ui, client)
+	activation_drain(&ui, client)
+	if !testing.expect_value(t, len(send_threads), 1) {return}
+	thread.join(send_threads[0])
+	if !testing.expect_value(t, len(ops_done), 1) {return}
+	testing.expect_value(t, ops_done[0].group, "older-dm")
+	testing.expect_value(t, ops_done[0].account, "account-a")
+	// A second refusal waits for another signal. The previous event is spent.
+	activation_complete(
+		&ui,
+		nil,
+		{
+			account = strings.clone("account-a"),
+			group = strings.clone("older-dm"),
+			ticket = ops_done[0].ticket,
+			activation = {status = .GROUP_CATCHING_UP},
+		},
 	)
+	activation_drain(&ui, client)
+	testing.expect_value(t, len(send_threads), 1)
+	activation_cancel_wait(&ui)
+	if a.read != nil {thread.join(a.read.worker); activation_drain(&ui, nil)}
+	read.revision = a.revision
 
 	apply(&ui, .GROUP_COMMIT_UNDELIVERED)
 	activation_drain(&ui, nil)
@@ -1023,7 +1231,7 @@ devices_chat_activation :: proc(t: ^testing.T) {
 	apply(&ui, .ACCOUNT_DEVICES_ACTIVATION_REFUSED)
 	read.eligibility = .MEMBERS_NEED_UPDATE
 	activation_apply_read(&ui, &read)
-	text := device_test_frame(&ui)
+	text = device_test_frame(&ui)
 	testing.expect(t, strings.contains(text, "has reported support for linked devices"))
 	testing.expect(t, strings.contains(text, "If everyone's app is up to date"))
 	testing.expect(t, !nendo.element(nendo.id("EnableAccountDevices")).found)
@@ -1038,7 +1246,7 @@ devices_chat_activation :: proc(t: ^testing.T) {
 		baseline[strings.clone("older-failure")] = true
 		activation_live(&ui, {group = key.group, account = key.account, activation_signal = true})
 		apply(&ui, .OK, .ACCEPTED_PENDING, baseline)
-		testing.expect(t, a.pending[key].settling)
+		testing.expect_value(t, a.pending[key].phase, Activation_Phase.Settling)
 		text := device_test_frame(&ui)
 		testing.expect(t, strings.contains(text, "Checking whether linked devices are on"))
 		a.dirty = false
@@ -1107,7 +1315,7 @@ devices_chat_activation :: proc(t: ^testing.T) {
 
 @(test)
 devices_chat_sync :: proc(t: ^testing.T) {
-	if !test_isolated("devices_chat_sync") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	ui: Ui_State
 	memory: []u8
@@ -1223,9 +1431,12 @@ devices_chat_sync :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(text, "off-route"))
 	testing.expect_value(t, strings.count(text, "Messages above were"), 1)
 	testing.expect(t, strings.contains(text, "Messages above were imported from Old name"))
-	marker := nendo.id("HistoryImportDivider", nendo.id("live").id)
+	marker := nendo.id("HistoryImportDivider", nendo.id("test-group:live").id)
 	testing.expect(t, nendo.element(marker).found)
-	baseline := nendo.element(nendo.id("MsgRow", 3)).rect.y
+	live_row := nendo.id("MsgRow", 3)
+	row := nendo.element(live_row)
+	if !testing.expect(t, row.found) {return}
+	baseline := row.rect.y
 	roster := marmot.Linked_Device {
 		slot_id_hex = "source",
 		label       = "Renamed device",
@@ -1238,7 +1449,8 @@ devices_chat_sync :: proc(t: ^testing.T) {
 	profile.view.roster_labels = device_roster_labels(&listed)
 	text = device_test_frame(&ui)
 	testing.expect(t, strings.contains(text, "Messages above were imported from Renamed device"))
-	testing.expect_value(t, nendo.element(nendo.id("MsgRow", 3)).rect.y, baseline)
+	row = nendo.element(live_row)
+	if testing.expect(t, row.found) {testing.expect_value(t, row.rect.y, baseline)}
 	clear(&profile.view.roster_labels)
 	text = device_test_frame(&ui)
 	testing.expect(t, strings.contains(text, "Messages above were imported from another device"))
@@ -1248,4 +1460,173 @@ devices_chat_sync :: proc(t: ^testing.T) {
 	text = device_test_frame(&ui)
 	testing.expect(t, strings.contains(text, "Messages above were restored from a backup"))
 	testing.expect_value(t, ui.messages[3].delivery, marmot.Delivery_State.FAILED)
+}
+
+@(test)
+impact_frames_on_live_changes :: proc(t: ^testing.T) {
+	if !test_isolated() {return}
+	context.allocator = runtime.default_context().allocator
+	ui: Ui_State
+	memory: []u8
+	old := device_test_ui(&ui, &memory)
+	defer device_test_finish(&ui, memory, old)
+	ui.prefs.motion_override = true
+	defer {
+		for msg in ui.messages {message_free(msg)}
+		messages_collect()
+		delete(ui.messages); delete(ui.messages_group); delete(ui.messages_account)
+		delete(ui.chats)
+		for &p in ui.pending {free_pending(&p)}
+		delete(ui.pending); delete(ui.client_status)
+	}
+
+	me :: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	me_npub := hex_npub(me)
+	defer delete(me_npub)
+	mention := strings.clone_to_cstring(me_npub, context.temp_allocator)
+	ui.page, ui.selected, ui.account_ref = .Chats, 0, me
+	devices_select(&ui)
+	append(&ui.chats, Chat_Row_Ui{group_id = "group", title = "Fixture"})
+	added := marmot.Group_System_Event {
+		system_type = "member_added",
+		text        = "New member",
+	}
+	removed := marmot.Group_System_Event {
+		system_type = "member_removed",
+		text        = "Member removed",
+	}
+	renamed := marmot.Group_System_Event {
+		system_type = "group_renamed",
+		name        = "New name",
+	}
+	rows := [?]marmot.Timeline_Message_Record {
+		{kind = 9, message_id_hex = "old-mention", plaintext = mention, timeline_at = 1},
+		{kind = 1210, message_id_hex = "old-member", group_system = &added, timeline_at = 2},
+		{kind = 9, message_id_hex = "new-message", plaintext = "Hello", timeline_at = 3},
+		{kind = 9, message_id_hex = "new-mention", plaintext = mention, timeline_at = 4},
+		{kind = 1210, message_id_hex = "new-member", group_system = &added, timeline_at = 5},
+		{kind = 1210, message_id_hex = "removed-member", group_system = &removed, timeline_at = 6},
+		{kind = 1210, message_id_hex = "renamed", group_system = &renamed, timeline_at = 7},
+	}
+	page := marmot.Timeline_Page {
+		messages     = raw_data(rows[:]),
+		messages_len = 2,
+	}
+	timeline_apply(nil, &ui, &page, cached = true)
+	page.messages_len = len(rows)
+	timeline_apply(nil, &ui, &page, live_at = time.tick_now())
+	if !testing.expect_value(t, len(ui.messages), len(rows)) {return}
+
+	frame :: proc(ui: ^Ui_State) -> []nendo.Render_Command {
+		nendo.set_pointer({-100, -100}, .Up)
+		anim_tick(1.0 / 60)
+		frame_deadline = rl.GetTime() + 1
+		banner_tick(ui)
+		commands := build_layout(ui, 0)
+		rl.BeginDrawing()
+		render_nendo(commands)
+		rl.EndDrawing()
+		return commands
+	}
+	ink :: proc(
+		commands: []nendo.Render_Command,
+		id: nendo.Id,
+		kind: nendo.Command_Kind,
+	) -> nendo.Color {
+		rect := nendo.element(id).rect
+		for cmd in commands {
+			if cmd.kind != kind {continue}
+			if kind == .Border ? cmd.rect != rect : cmd.id != id.id {continue}
+			return kind == .Border ? cmd.border.color : cmd.rectangle.color
+		}
+		return {}
+	}
+	commands := frame(&ui)
+	for id in ([]nendo.Id{nendo.id("MsgRow", 0), nendo.id("MsgRow", 2)}) {
+		testing.expect(t, nendo.element(id).found)
+		testing.expect_value(t, ink(commands, id, .Border), nendo.Color{})
+	}
+	for i in ([]u32{1, 6}) {
+		testing.expect_value(t, ink(commands, nendo.id("SysPill", i), .Border), FIELD_BORDER)
+	}
+	for i in ([]u32{4, 5}) {
+		border := ink(commands, nendo.id("SysPill", i), .Border)
+		testing.expect(t, border.a > 0 && border != FIELD_BORDER)
+	}
+	mention_id := nendo.id("MsgRow", 3)
+	steady := ink(commands, mention_id, .Border)
+	testing.expect(t, steady.a > 0, "Reduced motion still marks new mentions")
+	ui.messages[3].arrived_at = rl.GetTime() - IMPACT_MARK_SECS - 0.1
+	timeline_apply(nil, &ui, &page, live_at = time.tick_now())
+	testing.expect_value(t, ink(frame(&ui), mention_id, .Border), nendo.Color{})
+
+	profile := device_current(&ui)
+	if !testing.expect(t, profile != nil) {return}
+	devices := [2]marmot.Linked_Device {
+		{slot_id_hex = "local", is_this_device = true},
+		{slot_id_hex = "remote"},
+	}
+	roster := marmot.Linked_Device_List {
+		items = raw_data(devices[:]),
+		len   = 1,
+	}
+	updated := marmot.Linked_Device_List {
+		items = raw_data(devices[:]),
+		len   = 2,
+	}
+	defer profile.view.roster = nil
+	job := Device_Job {
+		account = profile.account,
+		generation = ui.devices.generation,
+		incarnation = profile.incarnation,
+		active = true,
+		reads = {.Roster},
+		data = {roster = &roster},
+	}
+	device_apply(&ui.devices, profile, &job)
+	linked := nendo.id("DeviceLinkedToast")
+	frame(&ui)
+	testing.expect(t, !nendo.element(linked).found, "Reading the initial roster is not a new link")
+	job.data.roster = &updated
+	device_apply(&ui.devices, profile, &job)
+	frame(&ui)
+	testing.expect(t, nendo.element(linked).found)
+	first_notice := profile.linked_at
+	job.data.roster = &updated
+	device_apply(&ui.devices, profile, &job)
+	testing.expect_value(t, profile.linked_at, first_notice)
+
+	append(
+		&ui.pending,
+		Pending_Send {
+			account_ref = strings.clone(ui.account_ref),
+			group_id = strings.clone("group"),
+			body = strings.clone("Unsent"),
+			ticket = 1,
+			attempts = MAX_SEND_ATTEMPTS - 2,
+		},
+	)
+	failed :: proc(ui: ^Ui_State) {
+		append(
+			&sends_done,
+			Send_Done{ticket = 1, status = .TIMEOUT, err = strings.clone("Offline")},
+		)
+		drain_sends(ui, nil)
+	}
+	failed(&ui)
+	testing.expect(t, ui.pending[0].queued && !ui.pending[0].failed)
+	frame(&ui)
+	banner := nendo.id("Banner")
+	testing.expect(t, !nendo.element(banner).found)
+	ui.pending[0].queued = false
+	failed(&ui)
+	testing.expect(t, ui.pending[0].failed)
+	failure_ink := ink(frame(&ui), banner, .Rectangle)
+	ui.send_failure_at = rl.GetTime() - IMPACT_MARK_SECS - 0.1
+	settled := ink(frame(&ui), banner, .Rectangle)
+	testing.expect(
+		t,
+		settled.a > 0 && failure_ink.a > settled.a,
+		"The failure banner stays after the cue",
+	)
 }

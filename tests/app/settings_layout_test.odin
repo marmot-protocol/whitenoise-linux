@@ -14,7 +14,7 @@ import rl "sdlrl"
 // Runs in its own headless process through scripts/build.sh test.
 @(test)
 settings_viewport :: proc(t: ^testing.T) {
-	if !test_isolated("settings_viewport") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	sync.lock(&test_home_lock)
 	defer sync.unlock(&test_home_lock)
@@ -533,6 +533,8 @@ settings_test_search_routes :: proc(t: ^testing.T, ui: ^Ui_State) {
 			control:      string,
 			editor_focus: Focus,
 		}{{"Mute a conversation", .Mute, "MuteHelp", "", .Compose}, {"Launch at login", .Advanced, "RowLaunch", "TgLaunch", .Compose}, {"developer mode", .Advanced, "RowDevMode", "TgDevMode", .Compose}, {"Center the conversation", .Appearance, "RowCentered", "TgCentered", .Compose}, {"Restore the last chat", .Advanced, "RowRestore", "TgRestore", .Compose}, {"Change your GM", .Chats, "RowGm", "GmBox", .Gm}, {"organize folders", .Folders, "SettingsFolderActions", "", .Compose}, {"Choose where events open", .Connection, "ClientBox", "ClientBox", .Client}, {"vault password", .Account, "RowVaultPw", "VaultPwBtn", .Compose}}) {
+		target := target
+		if target.anchor == "RowVaultPw" {target.query = "vualt password"}
 		when ODIN_OS == .OpenBSD || ODIN_PLATFORM_SUBTARGET == .Android {
 			if target.anchor == "RowLaunch" {continue}
 		}

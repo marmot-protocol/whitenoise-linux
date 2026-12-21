@@ -15,10 +15,8 @@ le32 :: proc(b: ^[dynamic]u8, v: u32) {
 	append(b, u8(v), u8(v >> 8), u8(v >> 16), u8(v >> 24))
 }
 
-@(test)
-archive_zip :: proc(t: ^testing.T) {
-	name := "hello.txt"
-	body := "hi there"
+@(private)
+archive_test_zip :: proc(name, body: string) -> []u8 {
 	crc := hash.crc32(transmute([]u8)body)
 
 	zip: [dynamic]u8
@@ -67,9 +65,18 @@ archive_zip :: proc(t: ^testing.T) {
 	le32(&zip, cd_off)
 	le16(&zip, 0)
 
-	view := arc_view_make(zip[:])
+	return zip[:]
+}
+
+@(test)
+archive_zip :: proc(t: ^testing.T) {
+	name := "hello.txt"
+	body := "hi there"
+	zip := archive_test_zip(name, body)
+	view := arc_view_make(zip)
 	testing.expect(t, view != nil)
 	if view == nil {
+		delete(zip)
 		return
 	}
 	defer arc_view_free(view)

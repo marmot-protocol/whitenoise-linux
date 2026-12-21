@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240">
+  <defs>
+    <radialGradient id="fea" cx=".42" cy=".3" r=".8">
+      <stop offset="0" stop-color="#7f8ca6"/>
+      <stop offset="1" stop-color="#46516a"/>
+    </radialGradient>
+  </defs>
+  <path d="M120 40 C166 40 200 72 202 118 C204 168 168 210 120 210 C72 210 36 168 38 118 C40 72 74 40 120 40 Z" fill="#f8f3ea"/>
+  <path d="M50 168 C80 196 160 196 190 168 C176 196 150 210 120 210 C90 210 64 196 50 168 Z" fill="#eadbc0"/>
+  <path d="M96 194 l3 5 M120 200 l3 5 M144 194 l-3 5" stroke="#8a7f88" stroke-width="3" stroke-linecap="round"/>
+  <path d="M38 118 C40 72 74 40 120 40 C166 40 200 72 202 118 C190 110 176 110 168 116 L140 128 L100 128 L72 116 C64 110 50 110 38 118 Z" fill="url(#fea)"/>
+  <path d="M70 112 C72 140 76 160 84 182 C92 166 98 150 102 126 Z M170 112 C168 140 164 160 156 182 C148 166 142 150 138 126 Z" fill="#363d52"/>
+  <path d="M66 70 Q120 44 174 70 Q120 58 66 70 Z" fill="#9aa6bc" fill-opacity=".5"/>
+  <circle cx="92" cy="110" r="15" fill="#f2c230"/>
+  <circle cx="148" cy="110" r="15" fill="#f2c230"/>
+  <circle cx="92" cy="110" r="11" fill="#241a2e"/>
+  <circle cx="88.6" cy="106.6" r="3.6" fill="#fff"/>
+  <circle cx="95.2" cy="113.2" r="1.7" fill="#fff" fill-opacity=".85"/>
+  <circle cx="148" cy="110" r="11" fill="#241a2e"/>
+  <circle cx="144.6" cy="106.6" r="3.6" fill="#fff"/>
+  <circle cx="151.2" cy="113.2" r="1.7" fill="#fff" fill-opacity=".85"/>
+  <path d="M72 98 Q92 86 114 100 Q92 94 72 104 Z M168 98 Q148 86 126 100 Q148 94 168 104 Z" fill="#2e3446"/>
+  <path d="M100 120 Q120 108 140 120 L138 134 L102 134 Z" fill="#f7c928"/>
+  <circle cx="111" cy="124" r="2.4" fill="#2e3446"/>
+  <circle cx="129" cy="124" r="2.4" fill="#2e3446"/>
+  <path d="M102 132 Q120 124 138 132 Q140 154 126 170 Q120 178 114 170 Q100 154 102 132 Z" fill="#596685"/>
+  <path d="M108 156 Q120 162 132 156 Q128 170 120 180 Q112 170 108 156 Z" fill="#232030"/>
+  <ellipse cx="111" cy="139" rx="4" ry="2.4" fill="#fff" fill-opacity=".55"/>
+</svg>

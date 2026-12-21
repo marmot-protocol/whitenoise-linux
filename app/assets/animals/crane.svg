@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240">
+  <defs>
+    <radialGradient id="fea" cx=".42" cy=".3" r=".8">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#dde1e9"/>
+    </radialGradient>
+  </defs>
+  <path d="M58 240 C58 196 62 162 74 134 L144 130 C140 172 146 208 168 240 Z" fill="#2a2532"/>
+  <path d="M58 240 C58 196 62 162 74 134 L102 132 C94 170 92 208 98 240 Z" fill="url(#fea)"/>
+  <ellipse cx="104" cy="102" rx="56" ry="50" fill="url(#fea)"/>
+  <path d="M140 64 C154 74 162 88 160 100 C158 118 150 134 140 144 C128 154 110 156 96 152 C110 140 118 126 122 110 C126 92 130 76 140 64 Z" fill="#2a2532"/>
+  <path d="M76 66 Q102 42 134 54 Q146 60 144 72 Q116 64 86 78 Z" fill="#d8283a"/>
+  <path d="M154 90 Q190 96 222 120 Q188 118 156 114 Z" fill="#97996f"/>
+  <path d="M156 114 Q188 118 222 120 Q188 126 154 124 Z" fill="#787a55"/>
+  <circle cx="138" cy="96" r="10" fill="#f4efe4"/>
+  <circle cx="138" cy="96" r="7.5" fill="#241a2e"/>
+  <circle cx="134.6" cy="92.6" r="3.6" fill="#fff"/>
+  <circle cx="141.2" cy="99.2" r="1.7" fill="#fff" fill-opacity=".85"/>
+</svg>

@@ -1,6 +1,8 @@
 package main
 
+import marmot "../marmot"
 import "base:runtime"
+import "core:os"
 import "core:strings"
 import "core:testing"
 import "core:text/edit"
@@ -10,7 +12,7 @@ import rl "sdlrl"
 // SDL and nendo own process globals. The canonical suite runs this alone.
 @(test)
 invite_input_dispatch :: proc(t: ^testing.T) {
-	if !test_isolated("invite_input_dispatch") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1024, 700, "Invite input")
 	defer rl.CloseWindow()
@@ -26,13 +28,14 @@ invite_input_dispatch :: proc(t: ^testing.T) {
 	init_layout(&memory, 32768, {1024, 700})
 	defer {nendo.set_context(previous); delete(memory)}
 	ui := Ui_State {
-		show_members     = true,
-		info_tab         = .Members,
-		row_menu         = -1,
-		member_menu      = -1,
-		member_nick      = -1,
-		selected_contact = -1,
-		audit_scanned    = true,
+		show_members        = true,
+		info_tab            = .Members,
+		row_menu            = -1,
+		member_menu         = -1,
+		member_nick         = -1,
+		selected_contact    = -1,
+		audit_scanned       = true,
+		group_relays_status = .Ready,
 	}
 	edit.init(&ui.ed, context.allocator, context.allocator)
 	ui.prefs = default_prefs()
@@ -156,5 +159,35 @@ invite_input_dispatch :: proc(t: ^testing.T) {
 		handle_members(&ui, nil)
 		rl.PushKey(.ENTER, false)
 		testing.expect_value(t, ui.client_status, "")
+	}
+
+	dir, err := os.make_directory_temp("", "wn-invite-input-*", context.temp_allocator)
+	if !testing.expect_value(t, err, nil) {return}
+	defer os.remove_all(dir)
+	client := test_client_open(t, dir)
+	if client == nil {return}
+	defer marmot.client_free(client)
+
+	for focus in ([]Focus{.Invite, .Rename}) {
+		ui.info_tab = focus == .Invite ? .Members : .Settings
+		ui.focus = focus
+		buf := active_buf(&ui)
+		ed_set(&ui, buf, "Saved draft")
+		ui.group_relays_status = .Loading
+		frame(&ui)
+		text_field_live = false
+		rl.PushChar('!')
+		handle_chat(&ui, client)
+		testing.expect_value(t, string(buf[:]), "Saved draft")
+		testing.expect(t, !text_field_live)
+		// The next SDL frame discards input that no field consumed.
+		for rl.GetCharPressed() != 0 {}
+
+		ui.group_relays_status = .Ready
+		frame(&ui)
+		rl.PushChar('?')
+		handle_chat(&ui, client)
+		testing.expect_value(t, string(buf[:]), "Saved draft?")
+		testing.expect(t, text_field_live)
 	}
 }

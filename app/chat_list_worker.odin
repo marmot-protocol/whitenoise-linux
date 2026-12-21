@@ -16,18 +16,33 @@ Chat_List_Work :: struct {
 	reading_previews: map[string]Chat_Preview, // keys borrow rows; preview text is owned
 	blocked:          map[string]bool, // owned copy of ui.blocked; the worker must not read Ui_State
 	members:          map[string][]string, // group id to member pubkey hex, read only when read_members
+	notes_known:      map[string]bool,
+	notes_rows:       [dynamic]^marmot.Chat_List_Row, // borrow rows, sorted by group ID
+	notes_shared:     [dynamic]string, // verified former Notes groups with another account
+	notes_complete:   bool,
+	notes_probes:     map[string]Notes_Probe,
 	read_members:     bool, // some folder rule looks at membership
 	failed_members:   bool,
 	folder_facts:     map[string]Folder_Async_Facts,
 	read_facts:       Folder_Async_Facts,
 	failed_facts:     Folder_Async_Facts,
 	include_archived: bool,
+	open_archive:     string,
 	err:              string,
 	revision:         u64,
 }
 
 @(private)
 chat_list_revision: u64
+
+// Asks for a fresh chat list. drain_live reads it on a worker, and reads
+// started before the request cannot replace it. The rail keeps its rows
+// until the read lands; an empty rail shows it loading.
+@(private)
+chat_list_request :: proc(ui: ^Ui_State) {
+	chat_list_revision += 1
+	ui.chat_list_stale, ui.chat_list_pending = true, true
+}
 
 @(private)
 folder_draft_reads :: proc(ui: ^Ui_State) -> (members: bool, facts: Folder_Async_Facts) {
@@ -89,7 +104,24 @@ folder_reads_missing :: proc(ui: ^Ui_State, members: bool, facts: Folder_Async_F
 // The job's own copies of UI state, taken on the UI thread.
 @(private)
 chat_list_snapshot :: proc(job: ^Chat_List_Work, ui: ^Ui_State) {
+	if ui.selected >= 0 && ui.selected < len(ui.chats) && ui.chats[ui.selected].archived {
+		job.open_archive = strings.clone(ui.chats[ui.selected].group_id)
+	}
 	for hex in ui.blocked {job.blocked[strings.clone(hex)] = true}
+	if len(ui.prefs.notes_known) > 0 {
+		prefix := draft_key(string(job.account), "")
+		for key, known in ui.prefs.notes_known {
+			if known && strings.has_prefix(key, prefix) {
+				job.notes_known[strings.clone(key[len(prefix):])] = true
+			}
+		}
+	}
+	if id := ui.prefs.notes_group; id != "" && !job.notes_known[id] {
+		job.notes_known[strings.clone(id)] = true
+	}
+	if job.account != nil && string(job.account) == ui.account_ref {
+		for id, probe in ui.notes_probes {job.notes_probes[strings.clone(id)] = probe}
+	}
 	members, facts := folder_draft_reads(ui)
 	job.read_members = members || folder_rules_need_members(ui.prefs)
 	job.read_facts = facts + folder_async_facts(ui.prefs)
@@ -99,8 +131,7 @@ chat_list_snapshot :: proc(job: ^Chat_List_Work, ui: ^Ui_State) {
 chat_list_read :: proc(job: ^Chat_List_Work) {
 	started := time.tick_now()
 	defer local_timing_end(.chat_list_load, started)
-	if marmot.presented_chat_list(job.client, job.account, job.include_archived, &job.rows) !=
-	   .OK {
+	if marmot.presented_chat_list(job.client, job.account, true, &job.rows) != .OK {
 		job.err = marmot.last_error()
 		job.failed_members = job.read_members
 		return
@@ -109,6 +140,7 @@ chat_list_read :: proc(job: ^Chat_List_Work) {
 		job.failed_members = chat_members_fetch(job.client, job.account, job.rows, &job.members)
 	}
 	chat_identity_members_fetch(job.client, job.account, job.rows, &job.members)
+	job.notes_rows, job.notes_complete = notes_find(job, job.rows)
 	for fact in Folder_Async_Fact {
 		if fact not_in job.read_facts {continue}
 		list: ^marmot.String_List
@@ -137,7 +169,13 @@ chat_list_read :: proc(job: ^Chat_List_Work) {
 		marmot.string_list_free(list)
 	}
 	for i in 0 ..< job.rows.rows_len {
-		chat_prepare_preview(job, job.client, string(job.account), &job.rows.rows[i].row)
+		row := &job.rows.rows[i].row
+		if row.archived && !job.include_archived && string(row.group_id_hex) != job.open_archive {
+			in_notes := false
+			for note in job.notes_rows {if note == row {in_notes = true; break}}
+			if !in_notes {continue}
+		}
+		chat_prepare_preview(job, job.client, string(job.account), row)
 	}
 }
 
@@ -218,9 +256,14 @@ chat_list_free :: proc(job: ^Chat_List_Work) {
 	delete(job.reading_previews)
 	for hex in job.blocked {delete(hex)}
 	delete(job.blocked)
+	for id in job.notes_known {delete(id)}
+	delete(job.notes_known)
+	notes_probes_free(&job.notes_probes)
+	delete(job.notes_rows)
+	delete(job.notes_shared)
 	chat_members_free(&job.members)
 	for id in job.folder_facts {delete(id)}
 	delete(job.folder_facts)
 	if job.rows != nil {marmot.presented_chat_list_free(job.rows)}
-	delete(job.account); delete(job.err)
+	delete(job.account); delete(job.err); delete(job.open_archive)
 }

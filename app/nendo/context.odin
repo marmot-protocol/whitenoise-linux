@@ -179,6 +179,7 @@ Measure_Text_Cache_Item :: struct {
 	unwrapped_dimensions:       Dimensions,
 	measured_words_start_index: i32,
 	min_width:                  f32,
+	space_width:                f32,
 	contains_newlines:          bool,
 	multiple_words:             bool,
 	// Hash map data
@@ -236,6 +237,7 @@ Context :: struct {
 	layout_element_tree_roots:                Array(Layout_Element_Tree_Root),
 	layout_elements_hash_map_internal:        Array(Layout_Element_Hash_Map_Item),
 	layout_elements_hash_map:                 Array(i32),
+	layout_elements_hash_map_occupied:        Array(i32),
 	layout_elements_hash_map_free_list:       Array(i32),
 	measure_text_hash_map_internal:           Array(Measure_Text_Cache_Item),
 	measure_text_hash_map_internal_free_list: Array(i32),
@@ -308,7 +310,7 @@ default_of :: proc "contextless" ($T: typeid) -> ^T {
 }
 
 @(private)
-range_check :: proc(index, length: i32) -> bool {
+range_check :: #force_inline proc(index, length: i32) -> bool {
 	if index < length && index >= 0 {
 		return true
 	}
@@ -320,7 +322,7 @@ range_check :: proc(index, length: i32) -> bool {
 }
 
 @(private)
-add_capacity_check :: proc(length, capacity: i32) -> bool {
+add_capacity_check :: #force_inline proc(length, capacity: i32) -> bool {
 	if length < capacity {
 		return true
 	}
@@ -352,22 +354,22 @@ array_allocate :: proc($T: typeid, capacity: i32, arena: ^Arena) -> Array(T) {
 }
 
 @(private)
-array_get :: proc(array: ^Array($T), index: i32) -> ^T {
+array_get :: #force_inline proc(array: ^Array($T), index: i32) -> ^T {
 	return range_check(index, array.length) ? &array.items[index] : default_of(T)
 }
 
 @(private)
-array_get_value :: proc(array: ^Array($T), index: i32) -> T {
+array_get_value :: #force_inline proc(array: ^Array($T), index: i32) -> T {
 	return range_check(index, array.length) ? array.items[index] : default_of(T)^
 }
 
 @(private)
-array_get_check_capacity :: proc(array: ^Array($T), index: i32) -> ^T {
+array_get_check_capacity :: #force_inline proc(array: ^Array($T), index: i32) -> ^T {
 	return range_check(index, array.capacity) ? &array.items[index] : default_of(T)
 }
 
 @(private)
-array_add :: proc(array: ^Array($T), item: T) -> ^T {
+array_add :: #force_inline proc(array: ^Array($T), item: T) -> ^T {
 	if add_capacity_check(array.length, array.capacity) {
 		array.items[array.length] = item
 		array.length += 1
@@ -377,12 +379,12 @@ array_add :: proc(array: ^Array($T), item: T) -> ^T {
 }
 
 @(private)
-slice_get :: proc(slice: ^Array_Slice($T), index: i32) -> ^T {
+slice_get :: #force_inline proc(slice: ^Array_Slice($T), index: i32) -> ^T {
 	return range_check(index, slice.length) ? &slice.items[index] : default_of(T)
 }
 
 @(private)
-array_remove_swapback :: proc(array: ^Array($T), index: i32) -> T {
+array_remove_swapback :: #force_inline proc(array: ^Array($T), index: i32) -> T {
 	if range_check(index, array.length) {
 		array.length -= 1
 		removed := array.items[index]
@@ -393,7 +395,7 @@ array_remove_swapback :: proc(array: ^Array($T), index: i32) -> T {
 }
 
 @(private)
-array_set :: proc(array: ^Array($T), index: i32, value: T) -> ^T {
+array_set :: #force_inline proc(array: ^Array($T), index: i32, value: T) -> ^T {
 	if range_check(index, array.capacity) {
 		array.items[index] = value
 		array.length = index < array.length ? array.length : index + 1
@@ -403,7 +405,7 @@ array_set :: proc(array: ^Array($T), index: i32, value: T) -> ^T {
 }
 
 @(private)
-array_set_keep_length :: proc(array: ^Array($T), index: i32, value: T) -> ^T {
+array_set_keep_length :: #force_inline proc(array: ^Array($T), index: i32, value: T) -> ^T {
 	if range_check(index, array.capacity) {
 		array.items[index] = value
 		return &array.items[index]
@@ -414,7 +416,7 @@ array_set_keep_length :: proc(array: ^Array($T), index: i32, value: T) -> ^T {
 // ── Open element stack ──────────────────────────────────────────────
 
 @(private)
-get_open_layout_element :: proc() -> ^Layout_Element {
+get_open_layout_element :: #force_inline proc() -> ^Layout_Element {
 	ctx := active_context
 	return array_get(
 		&ctx.layout_elements,
@@ -423,7 +425,7 @@ get_open_layout_element :: proc() -> ^Layout_Element {
 }
 
 @(private)
-get_parent_element :: proc() -> ^Layout_Element {
+get_parent_element :: #force_inline proc() -> ^Layout_Element {
 	ctx := active_context
 	return array_get(
 		&ctx.layout_elements,
@@ -493,6 +495,7 @@ initialize_persistent_memory :: proc(ctx: ^Context) {
 		arena,
 	)
 	ctx.layout_elements_hash_map = array_allocate(i32, max_element_count, arena)
+	ctx.layout_elements_hash_map_occupied = array_allocate(i32, max_element_count, arena)
 	ctx.layout_elements_hash_map_free_list = array_allocate(i32, max_element_count, arena)
 	ctx.measure_text_hash_map_internal = array_allocate(
 		Measure_Text_Cache_Item,

@@ -75,15 +75,29 @@ decor_images: [len(DECOR_IMAGES)]rl.Texture2D
 
 @(private)
 init_decor :: proc() {
-	// Preload before the event loop: hovering never decodes or uploads a wallpaper.
-	// SDL owns these textures and destroys them with the renderer, including reload.
-	for image, i in DECOR_IMAGES {
-		decoded := rl.LoadImageFromMemory(".png", raw_data(image.png), i32(len(image.png)))
-		assert(decoded.data != nil, "Couldn't decode bundled theme wallpaper")
-		decor_images[i] = rl.LoadTextureFromImage(decoded)
-		rl.UnloadImage(decoded)
-		assert(decor_images[i].tex != nil, "Couldn't upload bundled theme wallpaper")
-	}
+	// Decode wallpapers on demand instead of decoding all 21 bundled 1280x800
+	// PNGs at startup (~86 MB VRAM and ~380 ms boot time). Only the active
+	// theme's wallpaper (if any) is warmed here; Appearance tiles decode once
+	// when drawn.
+	decor_ensure(THEME_WALLPAPER)
+}
+
+@(private)
+decor_ensure :: proc(tex: ^rl.Texture2D) {
+	if tex == nil || tex.tex != nil {return}
+	base := uintptr(&decor_images[0])
+	ptr := uintptr(tex)
+	if ptr < base || ptr >= base + size_of(decor_images) {return}
+	if (ptr - base) % size_of(rl.Texture2D) != 0 {return}
+	idx := int((ptr - base) / size_of(rl.Texture2D))
+	decoded := rl.LoadImageFromMemory(
+		".png",
+		raw_data(DECOR_IMAGES[idx].png),
+		i32(len(DECOR_IMAGES[idx].png)),
+	)
+	if decoded.data == nil {return}
+	decor_images[idx] = rl.LoadTextureFromImage(decoded)
+	rl.UnloadImage(decoded)
 }
 
 @(private)
@@ -115,6 +129,8 @@ WASH_BANDS :: 32
 
 wash_draw :: proc(bounds: nendo.Rect) {
 	if THEME_WALLPAPER != nil {
+		decor_ensure(THEME_WALLPAPER)
+		if THEME_WALLPAPER.width <= 0 || THEME_WALLPAPER.height <= 0 {return}
 		// One wall, anchored to the window even inside a scrolled timeline.
 		// Cover with one scale factor; crop excess rather than stretch the artwork.
 		// ponytail: a 1280x800 raster scales with the window; regenerate at higher

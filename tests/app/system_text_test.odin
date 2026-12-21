@@ -69,10 +69,10 @@ system_text_participants :: proc(t: ^testing.T) {
 	testing.expect_value(t, system_text(nil, &ev), "")
 }
 
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=system_mentions_layout
+// SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:system_mentions_layout
 @(test)
 system_mentions_layout :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "system_mentions_layout" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(800, 320, "System mentions")
 	defer rl.CloseWindow()

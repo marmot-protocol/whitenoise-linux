@@ -35,6 +35,10 @@ output is already present, so only the first run is slow:
   STL, OBJ, GLB and G-code. Neither parser library is linked into the UI.
   `nes-decoder/` builds `build/wn-nes`, the NES emulator session behind
   the player modal (`app/nes.odin`).
+- `svg-decoder/`, a Rust crate around resvg with its own `Cargo.lock`,
+  builds `libwn_svg.a` with MDK's pinned toolchain. It is linked only into
+  `build/wn-image`, which draws SVG attachments with the Liberation faces
+  embedded from `vendor/fonts`, so fonts are staged before it builds.
 - `vendor/emoji/{noto,twemoji,openmoji}`, the three 128x128 PNG sets the user
   picks between in Appearance, come from the `emoji-bundle-file` pin.
   `scripts/build-emoji.sh` verifies and extracts the zstd archive, including
@@ -64,12 +68,11 @@ output is already present, so only the first run is slow:
   mesh helper needs cgltf), and always on OpenBSD. The overlay symlinks the
   real install and swaps in writable `vendor/stb` and `vendor/cgltf` copies it
   can run `build_stb.sh` and `build_cgltf.sh` in. On OpenBSD it also points
-  those bindings at the built archives, which they name for Linux only.
+  the cgltf binding at the built archive, which it names for Linux only.
   OpenBSD also builds the pinned SDL statically with `NO_SHARED_MEMORY`,
   points the SDL bindings at that archive, and patches Odin's executable
-  probe to use `access(X_OK)` rather than a read-opening `O_EXEC` substitute,
-  and its futex waits to treat `EAGAIN`, `EINTR` and `ECANCELED` as wakeups
-  instead of panicking.
+  probe to use `access(X_OK)` rather than a read-opening `O_EXEC` substitute.
+  Its futex waits read `errno` as a 32-bit C int.
 
 `DEPS_PIN` holds every third-party input, one per line: each git checkout as
 `<name>-commit = <sha>`, each download as `<name>-file = <sha256> <url>`.
@@ -90,7 +93,7 @@ Direct unprivileged `build/app` runs are rejected.
 The OpenBSD main process keeps networking, desktop access and the data,
 settings and Downloads roots, but no `exec` promise. Start both brokers
 before SDL or workers: `helper_broker.c` freezes helper paths/arguments and
-`tool_broker.c` confines curl, notifications and dialogs. Link OpenBSD app
+`tool_broker.c` confines file dialogs. Link OpenBSD app
 and package-private tests with `--wrap=execve` and
 `--exclude-libs=libmarmot_c.a`; the latter keeps bundled OpenSSL symbols out of
 system LibreSSL callers. Stop workers and SDL before the brokers, then remove
@@ -132,10 +135,13 @@ drive the app into a given state for screenshots and harness runs.
 | `WN_SHOT` / `WN_SHOT_FRAME` | Capture `wn-odin-shot.png` after N frames, then exit. |
 | `WN_TEST_*` | Drive a specific pane/action on boot; see `main.odin`. |
 | `WN_DEBUG_INPUT` | Log input events. |
+| `WN_STRICT_UI` | Print a backtrace for each distinct stack that calls the Marmot runtime from the UI thread during the frame loop. Build with `-debug` for symbolized frames. |
 | `WN_TEST_TOUCH` | Treat the display as a touch screen (headless phone runs). devctl's `ftap`, `fhold` and `fdrag` then drive real touch events. |
 | `WN_TEST_LINK` | Raise the external-link guard on a URL at frame 12. |
 | `WN_TEST_UPDATE_FEED` | Windows: point the Velopack updater at a local feed directory instead of GitHub releases (`updater.odin`). |
 | `WN_WS_DEBUG` | Log the websocket handshake behind nevent cards (`ws_shim.c`). |
+| `WN_RELAYS` | Dev/test: replace default, onboarding, and discovery indexer relays with a comma-separated list (`pages.odin`). Media endpoints keep the White Noise presets. |
+| `WN_ALLOW_LOOPBACK_RELAYS` | Dev/test: let the runtime dial loopback relays. LAN, private, link-local, CGNAT, and plaintext public hosts stay blocked. |
 
 The data dir is the app's first argument, defaulting to
 `~/.local/share/whitenoise`. It holds `vault.db`, the media cache, and
@@ -144,15 +150,15 @@ the offline queue. UI prefs are a separate JSON blob at
 
 ### System dependencies
 
-Odin dev-2026-10 (the upstream release binary, pinned in
-`packaging/ci/Containerfile`; MDK's Markdown parser requires `odin version`
-to report commit `84bc3fc`), a C and
-C++ compiler, CMake, a Rust toolchain for `marmot-c`, and `zstd` to stage
-the emoji bundle. `rsvg-convert` is only needed to regenerate that bundle.
+Odin dev-2026-12 (the upstream release binary, pinned in
+`packaging/ci/Containerfile`), a C and
+C++ compiler, CMake, a Rust toolchain for `marmot-c` and `svg-decoder`, and
+`zstd` to stage the emoji bundle. `rsvg-convert` is only needed to regenerate
+that bundle.
 Then SDL3 plus
 `libarchive` (`archive.c`), `libmpv` (`mpv.odin`), `poppler-glib` + `glib` +
 `gobject` + `fontconfig` (`pdf.c`), `cairo` (`pdf.c`, `math.odin`) and `libcurl`
-(`ws_shim.c`, the nevent card fetch). Archive and PDF parsing run in the
+(`ws_shim.c`, HTTP requests and Nostr WebSockets). Archive and PDF parsing run in the
 packaged `wn-archive` and `wn-pdf` helpers, not in the UI process.
 
 ## Architecture
@@ -233,6 +239,20 @@ Accounts.
 Choosing one runs `marmot_sign_in_account` on the account worker, so no nsec
 is needed. Remote-signer accounts are left out of that list. Their sign-out
 copy says to connect the signer again.
+
+A NIP-5F signer daemon on the same computer, such as nostrd or Amber
+Desktop, can sign for an account (`app/local_signer.odin`,
+`patches/mdk-local-signer.patch`). It listens at `$NOSTR_SIGNER_SOCKET`, else
+`~/.local/share/nostr/signer.sock`. While the login menu shows, a probe
+checks the socket every 5 s and offers "Use your <signer> account". Login
+is the signer's `get_public_key`: its user picks the account and sees the
+grants MDK's NIP-46 sessions ask for. Login then signs through it; the key
+never reaches the app. The vault keeps `local-signer:<hex>` (socket and
+name) and `local-signer-secret:<socket>`, the one secret a signer such as
+Amber issues White Noise for all its accounts. Boot attaches the signer
+again without contacting it. An account leaving the device sends
+`disconnect`. Back and session stop call `marmot_local_signer_cancel_all`,
+so an open prompt never holds up either.
 
 A finished file save, export or backup toast offers "Show in folder", which
 opens the folder through `open_external`. The toast stays up longer and
@@ -341,8 +361,7 @@ MDK RC pin on `develop`. See the [release guide](docs/building.md#publish-a-prod
 
 The Flatpak manifest is
 `packaging/flatpak/dev.ipf.whitenoise.yml`; it builds
-the app inside the GNOME 50 SDK (freedesktop 25.08 base, which is what
-ships webkit2gtk-4.1 for wn-webview; libmpv and poppler as modules,
+the app inside the Freedesktop 25.08 SDK (libmpv and poppler as modules,
 network on during the build for cargo and the pinned clones), so it is a
 self-published bundle, not a Flathub submission.
 

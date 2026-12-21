@@ -26,11 +26,13 @@ pin() {
   done < "$HERE/DEPS_PIN"
   printf 'Missing %s-commit pin\n' "$name" >&2; return 1
 }
+repositories=()
 checkout() {
   local name="$1" repo="$2" revision dir
   revision="$(pin "$name")"
   [[ "$revision" =~ ^[a-f0-9]{40}$ ]] || { printf 'Invalid %s pin\n' "$name" >&2; return 1; }
   dir="$SOURCE/$name"
+  repositories+=("$dir")
   if [[ ! -d "$dir/.git" ]]; then git init -q "$dir"; git -C "$dir" remote add origin "https://github.com/$repo.git"; fi
   if ! git -C "$dir" cat-file -e "$revision^{commit}" 2>/dev/null; then git -C "$dir" fetch --depth=1 origin "$revision"; fi
   git -C "$dir" checkout --detach "$revision"
@@ -40,15 +42,11 @@ checkout appimageupdate AppImageCommunity/AppImageUpdate
 checkout appimageupdate-zsync2 AppImageCommunity/zsync2
 checkout appimageupdate-libappimage AppImageCommunity/libappimage
 checkout appimageupdate-cpr libcpr/cpr
-checkout appimageupdate-args Taywee/args
 checkout appimageupdate-xdgutils AppImageCommunity/xdg-utils-cxx
 bash "$HERE/scripts/apply-mdk-patches.sh" "$SOURCE/appimageupdate" \
   "$HERE/scripts/appimage-updater/"{upstream-safety,gpg-context-lifetime,gpg-keyring-cleanup}.patch
-ZSYNC_PATCH="$HERE/scripts/appimage-updater/zsync-types.patch"
-if ! git -C "$SOURCE/appimageupdate-zsync2" apply --reverse --check "$ZSYNC_PATCH" 2>/dev/null; then
-  git -C "$SOURCE/appimageupdate-zsync2" apply --check "$ZSYNC_PATCH"
-  git -C "$SOURCE/appimageupdate-zsync2" apply "$ZSYNC_PATCH"
-fi
+bash "$HERE/scripts/apply-mdk-patches.sh" "$SOURCE/appimageupdate-zsync2" \
+  "$HERE/scripts/appimage-updater/"{zsync-types,zsync-library-only}.patch
 # libappimage otherwise downloads xdg-utils-cxx master. Install our pinned copy
 # to a private prefix and make the upstream build use that package instead.
 cmake -S "$SOURCE/appimageupdate-xdgutils" -B "$WORK/xdg" -G Ninja \
@@ -61,8 +59,7 @@ cmake -S "$HERE/scripts/appimage-updater" -B "$WORK/helper" -G Ninja \
   -DCMAKE_PREFIX_PATH="$PREFIX" -DWN_UPDATER_SOURCE="$SOURCE/appimageupdate" \
   -DFETCHCONTENT_SOURCE_DIR_ZSYNC2="$SOURCE/appimageupdate-zsync2" \
   -DFETCHCONTENT_SOURCE_DIR_LIBAPPIMAGE="$SOURCE/appimageupdate-libappimage" \
-  -DFETCHCONTENT_SOURCE_DIR_CPR="$SOURCE/appimageupdate-cpr" \
-  -DFETCHCONTENT_SOURCE_DIR_ARGS="$SOURCE/appimageupdate-args"
+  -DFETCHCONTENT_SOURCE_DIR_CPR="$SOURCE/appimageupdate-cpr"
 cmake --build "$WORK/helper" --target squashfuse-EXTERNAL --parallel "${JOBS:-2}"
 cmake --build "$WORK/helper" --target wn-appimage-update --parallel "${JOBS:-2}"
 LIBS="$OUT/appimage-update-lib"
@@ -72,7 +69,7 @@ updater="$WORK/helper/wn-appimage-update"
 gpg="$(command -v gpg)"
 cp "$updater" "$LIBS/wn-appimage-update.elf"
 cp -L "$gpg" "$LIBS/gpg.elf"
-for repository in "$SOURCE"/*; do
+for repository in "${repositories[@]}"; do
   for license in "$repository"/LICENSE* "$repository"/COPYING* "$repository"/Copyright* "$repository"/lib/*/LICENSE* "$repository"/lib/*/COPYING*; do
     [[ -f "$license" ]] || continue
     cp "$license" "$LIBS/LICENSE.$(basename "$repository").$(basename "$(dirname "$license")").$(basename "$license")"

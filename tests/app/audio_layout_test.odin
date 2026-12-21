@@ -8,7 +8,7 @@ import rl "sdlrl"
 
 @(test)
 audio_layout :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "audio_layout" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(720, 900, "Audio messages")
 	defer rl.CloseWindow()

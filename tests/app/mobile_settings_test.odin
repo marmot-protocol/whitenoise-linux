@@ -10,7 +10,7 @@ import rl "sdlrl"
 // Kept isolated like settings_viewport: fonts and nendo own process-global state.
 @(test)
 mobile_settings_viewport :: proc(t: ^testing.T) {
-	if !test_isolated("mobile_settings_viewport") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(320, 480, "Mobile settings")
 	defer rl.CloseWindow()
@@ -52,6 +52,7 @@ mobile_settings_viewport :: proc(t: ^testing.T) {
 				section: Settings_Section,
 				id:      string,
 			}{{.Advanced, "TgRestore"}, {.Language, "DateFmtCol"}, {.Chats, "QuickReset"}, {.Folders, "SettingsFolderNew"}, {.Language, "SttModel"}, {.Language, "TtsPreview0"}, {.Connection, "AddInboxBtn"}, {.Connection, "GitClientChoices"}, {.Account, "SettingsCopyNpub"}, {.Account, "KpRefresh"}, {.Account, "VaultPwBtn"}, {.Appearance, "ThemeEditBtn"}, {.Notifications, "NotifyTest"}, {.Privacy, "ImportBtn"}, {.Connection, "MapBrowserChoices"}, {.Advanced, "AuditRefresh"}, {.Advanced, "TgDevMode"}, {.Help, "AboutCredits"}, {.Help, "SupportChat"}, {.Agents, "AgentDocs"}, {.Debug, "DebugSnapshotGroup"}, {.KP, "KpMineRefresh"}}) {
+			if !TTS_AVAILABLE && target.id == "TtsPreview0" {continue}
 			ui.prefs.dev_mode = target.section == .Debug || target.section == .KP
 			settings_open(&ui, nil, target.section)
 			for _ in 0 ..< 3 {settings_test_frame(&ui)}
@@ -147,7 +148,12 @@ mobile_settings_viewport :: proc(t: ^testing.T) {
 		ui.profile.editing = false
 		for _ in 0 ..< 3 {mobile_settings_profile_frame(&ui)}
 		mobile_settings_inside(t, nendo.id("ProfileKvValue", 0), viewport, .Width)
-		mobile_settings_inside(t, nendo.id("SignOutBtn"), viewport, .Width)
+		mobile_settings_inside(
+			t,
+			nendo.id(single_pane() ? "ProfileAccounts" : "SignOutBtn"),
+			viewport,
+			.Width,
+		)
 		if single_pane() {
 			value := nendo.scroll(nendo.id("ProfileKvValue", 0))
 			testing.expect(

@@ -10,6 +10,7 @@
 package main
 
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 
 import "nendo"
@@ -56,6 +57,7 @@ Confirm :: struct {
 	name:    string, // what the copy names ("Ana", "wss://relay.example")
 	idx:     int, // relay index, retention seconds, or other-admin count
 	account: string, // owning account for account-scoped actions
+	group:   string,
 }
 
 // Title, body, and the danger button's label per kind.
@@ -66,7 +68,7 @@ confirm_copy :: proc(c: Confirm) -> (title, body, action: string) {
 	case .Delete_All:
 		return N_(
 			"Delete this message?",
-		), N_("It disappears for everyone in the chat. This can't be undone."), N_("Delete for everyone")
+		), N_("It disappears for everyone in the chat. Once deleted, it can't be restored."), N_("Delete for everyone")
 	case .Delete_Me:
 		return N_(
 			"Delete this message for you?",
@@ -151,12 +153,12 @@ confirm_copy :: proc(c: Confirm) -> (title, body, action: string) {
 	case .Wipe_Account:
 		if c.idx == 1 {
 			return N_(
-				"Sign out and wipe your profile?",
-			), N_("Your keys and chats are deleted from this device. Other linked devices keep their chats. Asking them to help with cleanup can take about 30 seconds. This can't be undone."), N_("Sign out and wipe")
+				"Remove account from this device?",
+			), N_("Your keys and chats are deleted from this device. Other linked devices keep their chats. Asking them to help with cleanup can take about 30 seconds. This can't be undone."), N_("Remove from this device")
 		}
 		return N_(
-			"Sign out and wipe your profile?",
-		), N_("This device tries to leave its chats, then deletes its local copy of the profile, including its keys and chats. This can't be undone."), N_("Sign out and wipe")
+			"Remove account from this device?",
+		), N_("This device tries to leave its chats, then deletes its local copy of the profile, including its keys and chats. This can't be undone."), N_("Remove from this device")
 	case .Wipe_Unlinked:
 		return N_(
 			"Remove this unlinked profile?",
@@ -210,17 +212,35 @@ msg_preview :: proc(msg: Msg_Ui) -> string {
 	return line
 }
 
+@(private)
+account_ask_sign_out :: proc(ui: ^Ui_State, wipe: bool = false) {
+	account := ui.account_ref
+	name := account_label(ui, account)
+	if !wipe {
+		confirm_ask(ui, .Sign_Out, account, name, account_local(ui) ? 0 : 1)
+		return
+	}
+	profile := device_current(ui)
+	linked :=
+		profile == nil ||
+		.Roster not_in profile.known ||
+		(profile.view.roster != nil && profile.view.roster.len != 0)
+	confirm_ask(ui, .Wipe_Account, account, name, int(linked))
+}
+
 confirm_ask :: proc(
 	ui: ^Ui_State,
 	kind: Confirm_Kind,
 	arg: string,
 	name: string = "",
 	idx: int = -1,
+	source_group: string = "",
 ) {
 	if kind == .Wipe_Unlinked && !account_revoked(ui, arg) {return}
 	// Frees the previous ask's payload, which confirm_close left alone.
 	delete(ui.confirm.arg)
 	delete(ui.confirm.name)
+	delete(ui.confirm.group)
 	delete(ui.confirm.account)
 	ui.confirm = Confirm {
 		kind = kind,
@@ -229,9 +249,18 @@ confirm_ask :: proc(
 		idx  = idx,
 	}
 	#partial switch kind {
-	case .Leave_Group,
-	     .Leave_Chat,
-	     .Delete_Group,
+	case .Delete_All, .Delete_Me:
+		ui.confirm.account = strings.clone(ui.account_ref)
+		ui.confirm.group = strings.clone(message_group(ui, source_group))
+	case .Leave_Group, .Leave_Chat:
+		ui.confirm.account = strings.clone(ui.account_ref)
+		ui.confirm.group = strings.clone(arg)
+	case .Remove_Member:
+		ui.confirm.account = strings.clone(ui.account_ref)
+		ui.confirm.group = strings.clone(message_group(ui))
+	case .Delete_Group,
+	     .Remove_Relay,
+	     .Remove_Inbox,
 	     .Reset_Devices,
 	     .Remove_Linked_Device,
 	     .Reject_Sign_In,
@@ -260,6 +289,8 @@ confirm_close :: proc(ui: ^Ui_State) {
 	// so its subject text has to outlive the close. The next ask frees
 	// it.
 	ui.confirm.kind = .None
+	delete(ui.confirm.group)
+	ui.confirm.group = ""
 }
 
 confirm_modal :: proc(ui: ^Ui_State) {
@@ -321,6 +352,12 @@ confirm_modal :: proc(ui: ^Ui_State) {
 			}
 		}
 		nendo.text(tr(body), {font = FONT_BODY, size = 12, color = TEXT_DIM})
+		if shown.kind in UNDO_KINDS {
+			nendo.text(
+				tr("You'll have a few seconds to undo this."),
+				{font = FONT_BODY, size = 12, color = TEXT_DIM},
+			)
+		}
 
 		if nendo.box(nendo.id("ConfirmActions"))(
 		{width = nendo.grow(), gap = 10, padding = {top = 6}},
@@ -399,23 +436,26 @@ run_confirm :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		   !ui.chats[ui.selected].archived {
 			gm_send(ui, client)
 		}
-	case .Delete_All, .Delete_Me:
-		if c.kind == .Delete_All {
-			message_op(ui, client, .Delete, c.arg, "")
-		}
-		ui.hidden[strings.clone(c.arg)] = true
+	case .Delete_All:
+		if c.account == ui.account_ref && timeline_group_matches(ui, c.group) {undo_queue(ui, c)}
+	case .Delete_Me:
+		if c.account != ui.account_ref || !timeline_group_matches(ui, c.group) {return}
+		message_hide(ui, c.group, c.arg)
 		save_hidden(ui)
 		load_timeline(client, ui)
 	case .Leave_Group, .Leave_Chat, .Delete_Group:
 		if c.account != ui.account_ref ||
 		   conversation_exit_kind(ui) != c.kind ||
 		   ui.chats[ui.selected].group_id != c.arg {return}
-		kind := c.kind == .Delete_Group ? Account_Operation.Delete_Conversation : .Leave
-		account_job_start(account_job_new(ui, client, kind))
+		if c.kind == .Delete_Group {
+			account_job_start(account_job_new(ui, client, .Delete_Conversation))
+		} else {
+			undo_queue(ui, c)
+		}
 	case .Block:
 		ui.blocked[strings.clone(c.arg)] = true
 		save_settings(ui)
-		refresh_after_action(ui, client) // re-phrase rail previews without them
+		chat_list_request(ui) // re-phrase rail previews without them
 	case .Delete_Theme:
 		delete_theme(ui, c.idx)
 	case .Discard_Theme_Edit:
@@ -434,17 +474,31 @@ run_confirm :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	case .Remove_Contact:
 		remove_contact(ui, client, c.arg)
 	case .Remove_Member:
-		admin_op(ui, client, "remove", c.arg)
+		if c.account != ui.account_ref ||
+		   c.group == "" ||
+		   c.group != message_group(ui) ||
+		   selected_chat_is_dm(ui) ||
+		   !self_is_admin(ui) {return}
+		for member in ui.members {
+			if member.id_hex == c.arg && !member.is_self {undo_queue(ui, c); break}
+		}
 	case .Promote:
 		admin_op(ui, client, "promote", c.arg)
 	case .Demote, .Step_Down:
 		admin_op(ui, client, "demote", c.arg)
 	case .Decline_Invite:
 		decline_invite(ui, client)
-	case .Remove_Relay:
-		set_relays(ui, client, relays_without(ui.profile.nip65[:], c.idx))
-	case .Remove_Inbox:
-		set_inbox_relays(ui, client, relays_without(ui.profile.inbox[:], c.idx))
+	case .Remove_Relay, .Remove_Inbox:
+		if c.account != ui.account_ref {return}
+		if ui.profile_pending {
+			set_status(ui, tr("Wait for your relay lists to load and try again."), .Info)
+			return
+		}
+		relays := c.kind == .Remove_Relay ? ui.profile.nip65[:] : ui.profile.inbox[:]
+		if !slice.contains(relays, c.arg) {return}
+		updated := relays_without(relays, c.arg)
+		if c.kind ==
+		   .Remove_Relay {set_relays(ui, client, updated)} else {set_inbox_relays(ui, client, updated)}
 	case .Sign_Out:
 		account_job_start(account_job_new(ui, client, .Sign_Out, c.arg))
 	case .Wipe_Account:
@@ -499,7 +553,12 @@ run_confirm :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			}
 		}
 		open := ui.selected >= 0 && ui.selected < len(ui.chats)
-		if known && open && len(c.arg) > 0 && ui.chats[ui.selected].group_id == c.arg {
+		if known &&
+		   open &&
+		   len(c.arg) > 0 &&
+		   ui.chats[ui.selected].group_id == c.arg &&
+		   !selected_chat_is_dm(ui) &&
+		   self_is_admin(ui, require_current = true) {
 			ui.group_retention = secs
 			spawn_op(ui, client, .Retention, "", "", secs)
 		} else {
@@ -513,10 +572,10 @@ run_confirm :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 }
 
 // The relay list minus one entry, as the cstrings the setters take.
-relays_without :: proc(relays: []string, skip: int) -> []cstring {
+relays_without :: proc(relays: []string, skip: string) -> []cstring {
 	out := make([dynamic]cstring, context.temp_allocator)
-	for relay, i in relays {
-		if i != skip {
+	for relay in relays {
+		if relay != skip {
 			append(&out, strings.clone_to_cstring(relay, context.temp_allocator))
 		}
 	}

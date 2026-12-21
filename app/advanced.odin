@@ -20,7 +20,7 @@ import rl "sdlrl"
 
 import marmot "../marmot"
 
-APP_VERSION :: "2026.12.1+2" // YYYY.M.D + increasing build revision
+APP_VERSION :: "2026.12.21+1" // YYYY.M.D + increasing build revision
 
 Audit_File :: struct {
 	path:  string,
@@ -35,10 +35,21 @@ settings_link_prefs :: proc(ui: ^Ui_State) {
 		if nendo.box(nendo.id("RowLinkPreviews"))({width = nendo.grow()}) {
 			settings_check(
 				"TgLinkPreviews",
-				!ui.prefs.disable_link_previews,
+				ui.prefs.link_previews,
 				tr("Link previews"),
 				tr(
-					"Automatically load previews of images and supported websites. Their hosts can see your IP address. Turning this off stops automatic link previews, not attachment downloads.",
+					"Automatically load previews of images and supported websites. Their hosts can see your IP address. Shared GIPHY links have a separate setting. Attachment downloads are not affected.",
+				),
+			)
+		}
+		settings_divider()
+		if nendo.box(nendo.id("RowAutoLoadGifs"))({width = nendo.grow()}) {
+			settings_check(
+				"TgAutoLoadGifs",
+				ui.prefs.auto_load_gifs,
+				tr("Automatically load shared GIFs"),
+				tr(
+					"Load shared GIPHY links without asking. GIPHY can see your IP address. When this is off, you can load each GIF in the chat.",
 				),
 			)
 		}
@@ -60,7 +71,7 @@ settings_link_prefs :: proc(ui: ^Ui_State) {
 				}
 			}
 			for site, i in ui.prefs.trusted_sites {
-				relay_row("TrustRow", "TrustRemove", u32(i), site)
+				relay_row("TrustRow", "", "TrustRemove", u32(i), site)
 			}
 			if len(ui.prefs.trusted_sites) > 0 {
 				if nendo.box(nendo.id("TrustActions"))(

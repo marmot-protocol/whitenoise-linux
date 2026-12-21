@@ -93,7 +93,7 @@ The [security model](docs/security.md) has the password policy, image limits and
 
 ## Build it yourself
 
-You need `just`, the [Odin dev-2026-10](https://github.com/odin-lang/Odin/releases/tag/dev-2026-10) release binary, a C and C++ compiler, CMake, Rust, SDL 3.4 or newer and a handful of media libraries. [Building from source](docs/building.md) lists the Debian and Arch packages, and the Nix flake that supplies all of them.
+You need `just`, the [Odin dev-2026-12](https://github.com/odin-lang/Odin/releases/tag/dev-2026-12) release binary, a C and C++ compiler, CMake, Rust, SDL 3.4 or newer and a handful of media libraries. [Building from source](docs/building.md) lists the Debian and Arch packages, and the Nix flake that supplies all of them.
 
 ```sh
 git clone https://relay.ngit.dev/npub1ven4zk8xxw873876gx8y9g9l9fazkye9qnwnglcptgvfwxmygscqsxddfh/darkmatter-linux.git

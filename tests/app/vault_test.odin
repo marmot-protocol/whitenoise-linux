@@ -22,7 +22,7 @@ test_home_lock: sync.Mutex
 VAULT_TEST_HOME :: "/tmp/wn-odin-vault-test"
 
 // Run both configurations: tests/odin.sh app -define:WN_DEV=true
-// -define:ODIN_TEST_NAMES=vault_dev_session (and without WN_DEV).
+// -- -tests:vault_dev_session (and without WN_DEV).
 @(test)
 vault_dev_session :: proc(t: ^testing.T) {
 	sync.lock(&test_home_lock)
@@ -473,8 +473,15 @@ vault_reset_removes_stores :: proc(t: ^testing.T) {
 	testing.expect(t, os.exists(fmt.tprintf("%s/gifs/library.bin", data_home)))
 	testing.expect(t, os.exists(fmt.tprintf("%s/gifs/item.bin", data_home)))
 	testing.expect(t, os.exists(offline_path()))
+	for dir in ([]string{"accounts", "key-packages"}) {
+		path := fmt.tprintf("%s/%s", data_home, dir)
+		os.make_directory(path)
+		testing.expect(t, os.write_entire_file(fmt.tprintf("%s/x", path), []u8{1}) == nil)
+	}
 
 	vault_delete()
+	testing.expect(t, !os.exists(fmt.tprintf("%s/accounts", data_home)))
+	testing.expect(t, !os.exists(fmt.tprintf("%s/key-packages", data_home)))
 	testing.expect(t, !vault_exists())
 	testing.expect(t, !os.exists(offline_path()))
 	testing.expect(t, !os.exists(media_cache_dir()))

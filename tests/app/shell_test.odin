@@ -3,8 +3,10 @@ package main
 import "base:runtime"
 import "core:fmt"
 import "core:os"
+import "core:strings"
 import "core:sync"
 import "core:testing"
+import "core:text/edit"
 
 import marmot "../marmot"
 import "nendo"
@@ -92,10 +94,10 @@ test_initial_relay_state :: proc(t: ^testing.T) {
 
 // Exercise the shell consumer, not just its fit calculation: after unlocking
 // and opening a chat the default window must contain both the list and chat.
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=rail_default_window
+// SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:rail_default_window
 @(test)
 rail_default_window :: proc(t: ^testing.T) {
-	if !test_isolated("rail_default_window") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	dir, err := os.make_directory_temp("/tmp", "wn-rail-default-*", context.temp_allocator)
 	if !testing.expect_value(t, err, nil) {return}
@@ -179,6 +181,32 @@ rail_default_window :: proc(t: ^testing.T) {
 			}
 		}
 	}
+	press_escape :: proc(ui: ^Ui_State) -> bool {
+		rl.PushKey(.ESCAPE, true)
+		defer rl.PushKey(.ESCAPE, false)
+		return handle_shell_back(ui, false, false)
+	}
+	testing.expect(t, !single_pane(), "the default window is two-pane")
+	testing.expect(t, press_escape(&ui))
+	anim_tick(1.0 / 60)
+	build_layout(&ui, 0)
+	testing.expect(t, nendo.element(nendo.id("ChatList")).found)
+	testing.expect(t, !nendo.element(nendo.id("ChatPane")).found)
+	testing.expect_value(t, ui.selected, -1)
+	testing.expect(t, !press_escape(&ui), "Escape stops at the overview")
+	ui.selected = 0
+	testing.expect(
+		t,
+		nendo.element(nendo.id("RailNotes")).found,
+		"Notes can be opened before it has a chat",
+	)
+	ui.notes_primary = "test"
+	build_layout(&ui, 0)
+	testing.expect(
+		t,
+		!nendo.element(nendo.id("RailNotes")).found,
+		"The existing Notes row replaces the shortcut",
+	)
 	toggle_rail(&ui)
 	anim_tick(1.0 / 60)
 	build_layout(&ui, 0)
@@ -210,6 +238,31 @@ rail_default_window :: proc(t: ^testing.T) {
 	clear(&ui.sidebar_filter)
 	ui.page, ui.focus = .Chats, .Compose
 
+	rl.SetWindowSize(900, ui.prefs.window_h)
+	nendo.set_dimensions({900 / UI_ZOOM, f32(ui.prefs.window_h) / UI_ZOOM})
+	anim_tick(1.0 / 60)
+	build_layout(&ui, 0)
+	testing.expect(t, !single_pane() && !nendo.element(nendo.id("ChatList")).found)
+	rail_w, rail_collapsed := ui.prefs.rail_w, ui.prefs.rail_collapsed
+	testing.expect(t, press_escape(&ui))
+	anim_tick(1.0 / 60)
+	build_layout(&ui, 0)
+	testing.expect(
+		t,
+		nendo.element(nendo.id("ChatRow", 0)).found,
+		"the narrow overview shows chat rows",
+	)
+	testing.expect_value(t, ui.prefs.rail_w, rail_w)
+	testing.expect_value(t, ui.prefs.rail_collapsed, rail_collapsed)
+	ui.selected = 0
+	anim_tick(1.0 / 60)
+	build_layout(&ui, 0)
+	testing.expect(
+		t,
+		!nendo.element(nendo.id("ChatList")).found,
+		"reopening a chat restores its space",
+	)
+
 	rl.SetWindowSize(720, ui.prefs.window_h)
 	UI_ZOOM = zoom_for_width(720) * f32(ui.prefs.zoom_pct) / 100
 	refresh_ui_scale()
@@ -224,7 +277,8 @@ rail_default_window :: proc(t: ^testing.T) {
 		nendo.element(nendo.id("ChatPane")).found,
 		"small windows show the open chat",
 	)
-	ui.selected = -1
+	testing.expect(t, single_pane())
+	testing.expect(t, press_escape(&ui))
 	for _ in 0 ..< 3 {
 		anim_tick(1.0 / 60)
 		build_layout(&ui, 0)
@@ -239,7 +293,7 @@ rail_default_window :: proc(t: ^testing.T) {
 
 @(test)
 status_bar_viewports :: proc(t: ^testing.T) {
-	if !test_isolated("status_bar_viewports") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	dir, err := os.make_directory_temp("", "wn-status-viewport-*", context.temp_allocator)
 	if !testing.expect_value(t, err, nil) {return}
@@ -258,6 +312,8 @@ status_bar_viewports :: proc(t: ^testing.T) {
 		member_menu = -1,
 		prefs       = default_prefs(),
 	}
+	edit.init(&ui.ed, context.allocator, context.allocator)
+	defer edit.destroy(&ui.ed)
 	ui.prefs.reduce_motion = true
 	ui.account_ref = "viewport"
 	append(&ui.accounts, Account_Row_Ui{id_hex = "viewport", name = "Viewport"})
@@ -368,6 +424,23 @@ status_bar_viewports :: proc(t: ^testing.T) {
 						)
 					}
 					if page == .Profile {
+						scroll := nendo.scroll(viewport)
+						track := nendo.element(nendo.id("ScrollTrack", viewport.id))
+						thumb := nendo.element(nendo.id("ScrollThumb", viewport.id))
+						overflow := scroll.content.height > scroll.viewport.height
+						testing.expect(t, scroll.found && (size[1] != 480 || overflow))
+						testing.expect_value(t, track.found, overflow)
+						if overflow {
+							testing.expect(
+								t,
+								thumb.found &&
+								thumb.rect.width >= 10 &&
+								thumb.rect.height < track.rect.height &&
+								abs(track.rect.y - box.y) < 0.1 &&
+								abs(track.rect.y + track.rect.height - box.y - box.height) < 0.1,
+								"Profile must show a scrollbar gutter with room to scroll above the status bar",
+							)
+						}
 						avatar := nendo.element(nendo.id("ProfileAvatarPick")).rect
 						y := status.y + status.height - 2
 						if avatar.y <= y && avatar.y + avatar.height > y {
@@ -399,7 +472,10 @@ status_bar_viewports :: proc(t: ^testing.T) {
 							rl.UnloadImage(image)
 						}
 					}
-					target := nendo.id(page == .Profile ? "SignOutBtn" : "ZoomMinus")
+					target := nendo.id("ZoomMinus")
+					if page == .Profile {
+						target = nendo.id(single_pane() ? "ProfileAccounts" : "SignOutBtn")
+					}
 					if page == .Settings && section == .Folders {
 						board := nendo.id("FolderBoard")
 						if data := nendo.scroll(viewport); data.found {
@@ -479,7 +555,94 @@ status_bar_viewports :: proc(t: ^testing.T) {
 			}
 		}
 	}
+	profile_account_routes(t, &ui)
 	settings_modal_reflow(t, &ui)
+}
+
+@(private)
+profile_account_routes :: proc(t: ^testing.T, ui: ^Ui_State) {
+	frame :: proc(ui: ^Ui_State) {
+		for _ in 0 ..< 3 {anim_tick(1.0 / 60); build_layout(ui, 0)}
+	}
+	defer {
+		delete(ui.pal_input); delete(ui.pal_hits)
+		delete(ui.confirm.arg); delete(ui.confirm.name)
+		ui.pal_input, ui.pal_hits, ui.confirm = {}, {}, {}
+	}
+	ui.page = .Profile
+	UI_ZOOM = 3
+	rl.SetWindowSize(1024, 480)
+	refresh_ui_scale()
+	nendo.set_dimensions({1024 / UI_ZOOM, 480 / UI_ZOOM})
+	frame(ui)
+	page, accounts := nendo.id("ProfilePage"), nendo.id("ProfileAccounts")
+	if scroll := nendo.scroll(page); scroll.found {scroll.position.y = 0}
+	frame(ui)
+	settings_test_point(accounts)
+	testing.expectf(
+		t,
+		single_pane() && nendo.pointer_over(accounts),
+		"Accounts %v must receive input in Profile %v at 200%% zoom (single pane: %v)",
+		nendo.element(accounts),
+		nendo.element(page),
+		single_pane(),
+	)
+	UI_ZOOM = 1.5
+	for width in ([]i32{780, 1024}) {
+		rl.SetWindowSize(width, 480)
+		refresh_ui_scale()
+		nendo.set_dimensions({f32(width) / UI_ZOOM, 480 / UI_ZOOM})
+		if scroll := nendo.scroll(nendo.id("ProfilePage")); scroll.found {scroll.position.y = 0}
+		frame(ui)
+		if width == 780 {
+			testing.expect(t, single_pane())
+			settings_test_point(accounts)
+			if testing.expect(
+				t,
+				nendo.pointer_over(accounts),
+				"Accounts is visible without scrolling",
+			) {
+				forced_release = true
+				handle_profile(ui, nil)
+				forced_release = false
+			}
+			for action in ([]struct {
+					id:   string,
+					kind: Confirm_Kind,
+				}{{"SignOutBtn", .Sign_Out}, {"SignOutWipeBtn", .Wipe_Account}}) {
+				frame(ui)
+				id := nendo.id(action.id)
+				settings_test_point(id)
+				if testing.expectf(t, nendo.pointer_over(id), "Accounts exposes %s", action.id) {
+					forced_release = true
+					handle_accounts(ui, nil)
+					forced_release = false
+				}
+				testing.expect_value(t, ui.confirm.kind, action.kind)
+				testing.expect_value(t, ui.confirm.arg, ui.account_ref)
+				confirm_close(ui)
+			}
+			ui.accounts_open = false
+		}
+		for query in ([]string{"delete account", "remove account"}) {
+			pal_open_modal(ui)
+			for ch in query {rl.PushChar(ch)}
+			handle_palette(ui, nil)
+			frame(ui)
+			first := nendo.id("PalRow", 0)
+			settings_test_point(first)
+			testing.expectf(t, nendo.pointer_over(first), "Palette shows a result for %q", query)
+			forced_release = true
+			handle_palette(ui, nil)
+			forced_release = false
+			frame(ui)
+			testing.expect(t, nendo.element(nendo.id("ConfirmModal")).found)
+			testing.expect_value(t, ui.confirm.kind, Confirm_Kind.Wipe_Account)
+			testing.expect_value(t, ui.confirm.arg, ui.account_ref)
+			confirm_close(ui)
+			pal_close(ui)
+		}
+	}
 }
 
 @(private)
@@ -587,10 +750,10 @@ settings_modal_reflow :: proc(t: ^testing.T, ui: ^Ui_State) {
 // A two-card window too narrow for the saved rail collapses it on its
 // own; the expand toggle must still open the list there, and collapse
 // it again. A rail command in Settings must not change the chat layout.
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=rail_expand_narrow
+// SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:rail_expand_narrow
 @(test)
 rail_expand_narrow :: proc(t: ^testing.T) {
-	if !test_isolated("rail_expand_narrow") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(600, 700, "Rail expand")
 	defer rl.CloseWindow()
@@ -679,9 +842,12 @@ test_phone_detail :: proc(t: ^testing.T) {
 	// the composer state that was behind the picker.
 	append(&ui.compose, "unsent draft")
 	append(&ui.staged, Staged_File{name = "attachment.txt"})
-	append(&ui.thread_stack, "thread")
-	defer {delete(ui.compose); delete(ui.staged); delete(ui.thread_stack)}
-	ui.replying = "reply"
+	append(&ui.thread_stack, Thread_Root{id = strings.clone("thread")})
+	defer {
+		delete(ui.compose); delete(ui.staged); delete(ui.thread_stack)
+		jump_clear(&ui); delete(ui.gs_flash_id); delete(ui.gs_flash_group)
+	}
+	ui.replying = strings.clone("reply")
 	ui.location_open, ui.location_busy = true, true
 	ui.location_request = 7
 	testing.expect(t, modal_open(&ui), "location is a modal")

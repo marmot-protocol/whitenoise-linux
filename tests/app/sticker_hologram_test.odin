@@ -6,10 +6,10 @@ import "core:testing"
 import "nendo"
 import rl "sdlrl"
 
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=sticker_hologram
+// SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:sticker_hologram
 @(test)
 sticker_hologram :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "sticker_hologram" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(400, 400, "Sticker hologram")
 	defer rl.CloseWindow()

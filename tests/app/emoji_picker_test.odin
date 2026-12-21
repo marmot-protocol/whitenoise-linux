@@ -10,26 +10,79 @@ import "nendo"
 import rl "sdlrl"
 
 @(test)
+emoji_fallback_after_layout :: proc(t: ^testing.T) {
+	if !test_isolated() {return}
+	context.allocator = runtime.default_context().allocator
+	rl.InitWindow(320, 120, "Emoji fallback")
+	defer rl.CloseWindow()
+	defer session_textures_clear(&emoji_tex_cache)
+	defer emoji_preview_finish(.Discard)
+	UI_ZOOM, UI_SCALE = 1, 1
+	init_fonts()
+	load_themes(); apply_theme(0, 0)
+	memory: []u8
+	init_layout(&memory, 2048, {320, 120})
+	defer delete(memory)
+	defer wrap_clear()
+
+	OTHER_SET :: "\U0001FAEB" // Noto ships this tile; Twemoji does not.
+	MISSING :: "\uE000\u200D\uE000"
+	draw :: proc() -> bool {
+		nendo.begin()
+		body_line(42, "Emoji: " + OTHER_SET, 16, TEXT)
+		commands := nendo.end(0)
+		rl.BeginDrawing()
+		render_nendo(commands)
+		rl.EndDrawing()
+		for command in commands {
+			if command.kind == .Image {return true}
+		}
+		return false
+	}
+
+	ui: Ui_State
+	emoji_set = .Twemoji
+	testing.expect(t, picker_emoji_tex(MISSING).pending)
+	settings_emoji_tick(&ui)
+	testing.expect_value(t, len(wrapped_lines(OTHER_SET + OTHER_SET, 80, 16, tile_px = 64)), 1)
+	testing.expect(t, !draw(), "layout uses text while the decode batch is busy")
+	emoji_preview_finish(.Publish)
+	testing.expect(t, !picker_emoji_tex(MISSING).pending, "missing art stays cached")
+
+	if wrap_flush {wrap_clear()}
+	testing.expect_value(t, len(wrapped_lines(OTHER_SET + OTHER_SET, 80, 16, tile_px = 64)), 1)
+	settings_emoji_tick(&ui)
+	emoji_preview_finish(.Publish)
+	testing.expect_value(t, len(wrapped_lines(OTHER_SET + OTHER_SET, 80, 16, tile_px = 64)), 2)
+	testing.expect(t, draw(), "the Noto tile replaces the text")
+}
+
+@(test)
 emoji_picker_scroll :: proc(t: ^testing.T) {
-	if !test_isolated("emoji_picker_scroll") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(900, 760, "Emoji picker")
 	defer rl.CloseWindow()
 	defer emoji_preview_finish(.Discard)
 	UI_ZOOM, UI_SCALE = 1, 1
 	init_fonts()
+	load_themes()
+	apply_theme(0, 0)
 	load_emoji_catalog()
 	emoji_set_load(.Noto)
 	memory: []u8
 	init_layout(&memory, 32768, {900, 760})
 	defer delete(memory)
 	ui := Ui_State {
+		page             = .Chats,
 		account_ref      = "offline-fixture",
-		selected         = -1,
+		selected         = 0,
 		selected_contact = -1,
 		row_menu         = -1,
 		member_menu      = -1,
 	}
+	append(&ui.chats, Chat_Row_Ui{group_id = "test-group", title = "Emoji picker"})
+	defer delete(ui.chats)
 	ui.prefs.rail_w = RAIL_W_MIN
 	ui.prefs.reduce_motion = true
 	g_ui, g_prefs = &ui, &ui.prefs
@@ -46,16 +99,22 @@ emoji_picker_scroll :: proc(t: ^testing.T) {
 
 	grid := nendo.id("PickerGrid")
 	anim_frame += 1
-	perform_composer_action(&ui, .Emoji)
-	ui.picker_x, ui.picker_y = 64, 48
 	build_layout(&ui, 0)
-	category := nendo.element(nendo.id("PickerCategory", u32(Emoji_Group.People)))
+	perform_composer_action(&ui, .Emoji)
+	anim_frame += 1
+	build_layout(&ui, 0)
+	category_id := nendo.id("PickerCategory", u32(Emoji_Group.People))
+	category := nendo.element(category_id)
 	if !testing.expect(t, category.found) {return}
-	nendo.set_pointer({category.rect.x + 5, category.rect.y + 5}, .Down)
+	point := nendo.Vector2 {
+		category.rect.x + category.rect.width / 2,
+		category.rect.y + category.rect.height / 2,
+	}
+	nendo.set_pointer(point, .Down)
 	forced_press = true
 	handle_picker(&ui, nil)
 	forced_press = false
-	nendo.set_pointer({category.rect.x + 5, category.rect.y + 5}, .Up)
+	nendo.set_pointer(point, .Up)
 	forced_release = true
 	handle_picker(&ui, nil)
 	forced_release = false
@@ -379,12 +438,17 @@ test_picker_packs :: proc(t: ^testing.T, ui: ^Ui_State, directory: string) {
 		if expected_pack == 0 {testing.expect_value(t, ui.picker_group, Emoji_Group.Marmot)}
 	}
 	open_picker(ui, "")
+	anim_frame += 1
 	build_layout(ui, 0)
+	party = nendo.element(party_id)
+	if !testing.expect(t, party.found) {return}
 	pointer(ui, party.rect, .Down)
+	if !testing.expect_value(t, ui.picker_pressed_category.id, party_id.id) {return}
 	custom_emoji_scan()
 	build_layout(ui, 0)
 	pointer(ui, party.rect, .Up)
 	testing.expect_value(t, ui.picker_pack, 0)
+	party = nendo.element(party_id)
 	pointer(ui, party.rect, .Down)
 	pointer(ui, party.rect, .Up)
 	build_layout(ui, 0)
@@ -398,8 +462,11 @@ test_picker_packs :: proc(t: ^testing.T, ui: ^Ui_State, directory: string) {
 	testing.expect_value(t, items[0].code, "happy-fox")
 	ed_set(ui, &ui.picker_filter, "")
 	build_layout(ui, 0)
+	woodland = nendo.element(woodland_id)
+	if !testing.expect(t, woodland.found) {return}
 	pointer(ui, woodland.rect, .Down)
 	pointer(ui, woodland.rect, .Up)
+	if !testing.expect_value(t, ui.picker_pack, 2) {return}
 	if !testing.expect_value(
 		t,
 		os.write_entire_file(fmt.tprintf("%s/second.png", directory), []u8{0}),

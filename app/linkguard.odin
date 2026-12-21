@@ -8,6 +8,7 @@
 // OpenBSD instead offers Copy link; it never hands links to another program.
 package main
 
+import marmot "../marmot"
 import "core:fmt"
 import "core:strings"
 
@@ -16,6 +17,18 @@ import rl "sdlrl"
 
 // Link under the pointer this frame (its URL), rebound every build.
 link_hover: string
+
+@(private)
+Link_Policy :: struct {
+	in_app:       bool,
+	confirm_site: string, // nonempty when confirmation is mandatory
+}
+
+@(private)
+link_hover_policy: struct {
+	url:    string,
+	policy: Link_Policy,
+}
 
 // A URL starting at `at`, or ok = false. Trailing punctuation is left
 // out so "see https://a.example/x." doesn't swallow the period.
@@ -66,16 +79,26 @@ trusted_site :: proc(ui: ^Ui_State, host: string) -> bool {
 	return false
 }
 
-// Trusted hosts open immediately; everything else asks first.
-open_link :: proc(ui: ^Ui_State, url: string) {
-	when ODIN_OS != .OpenBSD {
-		if trusted_site(ui, url_host(url)) {
-			spawn_link(ui, url)
-			return
-		}
+@(private)
+link_requires_prompt :: proc(ui: ^Ui_State, url, confirm_site: string) -> bool {
+	when ODIN_OS == .OpenBSD {return true}
+	return confirm_site != "" || !trusted_site(ui, url_host(url))
+}
+
+// A saved host can skip the app's prompt, but not one required by MDK.
+open_link :: proc(ui: ^Ui_State, url: string, confirm_site: string = "") {
+	if link_requires_prompt(ui, url, confirm_site) {
+		ask_link(ui, url, confirm_site)
+	} else {
+		spawn_link(ui, url)
 	}
-	delete(ui.link_url)
+}
+
+@(private)
+ask_link :: proc(ui: ^Ui_State, url: string, confirm_site: string = "") {
+	close_link_prompt(ui)
 	ui.link_url = strings.clone(url)
+	ui.link_confirm_site = strings.clone(confirm_site)
 	ui.link_trust = false
 	ui.link_open = true
 	kb_focus = "" // Tab starts over at Cancel
@@ -83,6 +106,66 @@ open_link :: proc(ui: ^Ui_State, url: string) {
 		if data := nendo.scroll(nendo.id("LinkAddress")); data.found {
 			data.position^ = {}
 		}
+	}
+}
+
+@(private)
+close_link_prompt :: proc(ui: ^Ui_State) {
+	session_string_forget(&ui.link_url)
+	session_string_forget(&ui.link_confirm_site)
+	ui.link_open = false
+}
+
+@(private)
+markdown_in_app_ref :: proc(url: string) -> Nostr_Ref {
+	if split := strings.index(url, "://"); split >= 0 {
+		scheme, route := url[:split], url[split + 3:]
+		if strings.equal_fold(scheme, "marmot") ||
+		   strings.equal_fold(scheme, "whitenoise") ||
+		   strings.equal_fold(scheme, "whitenoise-staging") {
+			if !strings.has_prefix(route, "profile/") {return {}}
+			ref := route[len("profile/"):]
+			if cut := strings.index_any(ref, "?#"); cut >= 0 {ref = ref[:cut]}
+			if hx := deeplink_hex(strings.trim_suffix(ref, "/")); hx != "" {
+				return {kind = .Profile, key = hx}
+			}
+			return {}
+		}
+	}
+	ref_url := url
+	if len(url) >= len("nostr:") && strings.equal_fold(url[:len("nostr:")], "nostr:") {
+		ref_url = url[len("nostr:"):]
+	}
+	if end, ref := nostr_at(ref_url, 0); end == len(ref_url) && ref.kind != .Invalid {return ref}
+	return {}
+}
+
+@(private)
+activate_link :: proc(ui: ^Ui_State, client: ^marmot.Client, url: string, policy: Link_Policy) {
+	if !policy.in_app {
+		if ref := link_nostr_preview(url, policy); ref.kind == .Profile {
+			open_mention_profile(ui, client, ref.key)
+		} else {
+			open_link(ui, url, policy.confirm_site)
+		}
+		return
+	}
+	ref := markdown_in_app_ref(url)
+	switch ref.kind {
+	case .Profile:
+		open_mention_profile(ui, client, ref.key)
+	case .Event, .Address:
+		card := nev_lookup(ref.key, ref.token, ref.relays)
+		title := card.summary.title != "" ? card.summary.title : ref.token
+		event_data_open(
+			&ui.event_data,
+			.Linked,
+			ref.key,
+			title,
+			mention_label(card.pubkey),
+			card.stamp,
+		)
+	case .None, .Invalid:
 	}
 }
 
@@ -96,7 +179,10 @@ spawn_link :: proc(ui: ^Ui_State, url: string) {
 			return
 		}
 		open_external(url)
-		toast(ui, tr("Opening in your browser"))
+		toast(
+			ui,
+			strings.has_prefix(url, "mailto:") ? tr("Opening in your email app") : tr("Opening in your browser"),
+		)
 	}
 }
 
@@ -110,29 +196,30 @@ external_link_action :: proc() -> string {
 }
 
 // Click on a link run in a body.
-handle_link_click :: proc(ui: ^Ui_State) {
+handle_link_click :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if !mouse_released() {
 		return
 	}
-	if youtube_hover != "" && !modal_open(ui) {
-		youtube_play(ui, youtube_hover)
-		youtube_hover = ""
-	} else if link_hover != "" {
-		open_link(ui, link_hover)
-		link_hover = ""
+	if link_hover != "" {
+		policy := link_hover == link_hover_policy.url ? link_hover_policy.policy : Link_Policy{}
+		activate_link(ui, client, link_hover, policy)
+		link_hover, link_hover_policy = "", {}
 	}
 }
 
 link_modal :: proc(ui: ^Ui_State) {
-	host := url_host(ui.link_url)
+	host := ui.link_confirm_site != "" ? ui.link_confirm_site : url_host(ui.link_url)
 	title, explanation, action :=
 		tr("Open this link?"), tr("This leaves White Noise and opens in your browser."), tr("Open")
-	if target, app := call_app_link(ui.link_url); target != "" {
+	if strings.has_prefix(ui.link_url, "mailto:") {
+		explanation = tr("This leaves White Noise and opens your email app.")
+	} else if target, app := call_app_link(ui.link_url); target != "" {
 		explanation = fmt.tprintf(tr("This leaves White Noise and opens the call in %s."), app)
 	}
 	when ODIN_OS == .OpenBSD {
 		title = tr("Copy link")
-		explanation = tr("Copy this link and open it in your browser.")
+		explanation =
+			strings.has_prefix(ui.link_url, "mailto:") ? tr("Copy this link and open it in your email app.") : tr("Copy this link and open it in your browser.")
 		action = tr("Copy link")
 	}
 	if nendo.box(nendo.id("LinkModal"))(
@@ -205,19 +292,19 @@ link_modal :: proc(ui: ^Ui_State) {
 		}
 
 		when ODIN_OS != .OpenBSD {
-			if nendo.box(nendo.id("LinkTrustRow"))(
-			{
-				width = nendo.grow(),
-				height = nendo.fit(min = tap_size() ? tap_min() : 0),
-				padding = nendo.pad(4), // room for kb_ring
-				// The whole row is the touch target for the trust switch.
-				// Space and Enter retain the existing explicit control order.
-				gap = 10,
-				align = {y = .Center},
-				border = kb_focus == "LinkTrust" ? kb_ring(ACCENT) : {},
-				radius = rr(6),
-			},
-			) {
+			if ui.link_confirm_site == "" && nendo.box(nendo.id("LinkTrustRow"))(
+			   {
+				   width = nendo.grow(),
+				   height = nendo.fit(min = tap_size() ? tap_min() : 0),
+				   padding = nendo.pad(4), // room for kb_ring
+				   // The whole row is the touch target for the trust switch.
+				   // Space and Enter retain the existing explicit control order.
+				   gap = 10,
+				   align = {y = .Center},
+				   border = kb_focus == "LinkTrust" ? kb_ring(ACCENT) : {},
+				   radius = rr(6),
+			   },
+			   ) {
 				toggle(nendo.id("LinkTrust"), ui.link_trust)
 				nendo.text(
 					tr("Always open links to this site"),
@@ -259,12 +346,12 @@ link_modal :: proc(ui: ^Ui_State) {
 }
 
 // The modal's controls in Tab order. OpenBSD has no trust switch.
+@(private = "file")
+link_actions := [?]string{"LinkCancel", "LinkGo"}
+
 when ODIN_OS != .OpenBSD {
 	@(private = "file")
 	link_controls := [?]string{"LinkCancel", "LinkTrust", "LinkGo"}
-} else {
-	@(private = "file")
-	link_controls := [?]string{"LinkCancel", "LinkGo"}
 }
 
 // Escape cancels. Tab walks the controls and Space or Enter presses the
@@ -272,12 +359,16 @@ when ODIN_OS != .OpenBSD {
 // cancels.
 handle_link_modal :: proc(ui: ^Ui_State) {
 	if rl.IsKeyPressed(.ESCAPE) {
-		ui.link_open = false
+		close_link_prompt(ui)
 		return
 	}
 
+	controls := link_actions[:]
+	when ODIN_OS != .OpenBSD {
+		if ui.link_confirm_site == "" {controls = link_controls[:]}
+	}
 	hit := ""
-	switch control_keys(link_controls[:]) {
+	switch control_keys(controls) {
 	case .Moved:
 		return
 	case .Pressed:
@@ -287,8 +378,10 @@ handle_link_modal :: proc(ui: ^Ui_State) {
 			hit = "LinkGo"
 		} else if mouse_released() {
 			hit = nendo.pointer_over(nendo.id("LinkModal")) ? "" : "LinkCancel"
-			when ODIN_OS != .OpenBSD {if clicked("LinkTrustRow") {hit = "LinkTrust"}}
-			for id in link_controls {
+			when ODIN_OS != .OpenBSD {
+				if ui.link_confirm_site == "" && clicked("LinkTrustRow") {hit = "LinkTrust"}
+			}
+			for id in controls {
 				if clicked(id) {
 					hit = id
 				}
@@ -307,8 +400,8 @@ handle_link_modal :: proc(ui: ^Ui_State) {
 			}
 		}
 		spawn_link(ui, ui.link_url)
-		ui.link_open = false
+		close_link_prompt(ui)
 	case "LinkCancel":
-		ui.link_open = false
+		close_link_prompt(ui)
 	}
 }

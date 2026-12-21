@@ -10,10 +10,183 @@ import "core:testing"
 import "nendo"
 import rl "sdlrl"
 
+@(test)
+pending_invite_renders_without_remote_previews :: proc(t: ^testing.T) {
+	if !test_isolated() {return}
+	context.allocator = runtime.default_context().allocator
+	rl.InitWindow(1000, 700, "Invite preview")
+	defer rl.CloseWindow()
+	UI_ZOOM, UI_SCALE = 1, 1
+	init_fonts()
+	load_themes()
+	apply_theme(0, 0)
+	set_locale("en")
+	memory: []u8
+	init_layout(&memory, 32768, {1000, 700})
+	defer delete(memory)
+
+	ui := Ui_State {
+		page        = .Chats,
+		account_ref = "self",
+		row_menu    = -1,
+	}
+	ui.prefs.link_previews = true
+	g_ui, g_prefs = &ui, &ui.prefs
+	defer {g_ui, g_prefs = nil, nil; delete(ui.chats); delete(ui.messages); delete(ui.thread_stack)
+		wrap_clear()}
+	chat := Chat_Row_Ui {
+		group_id   = "invite",
+		title      = "Invitation",
+		pending    = true,
+		avatar_url = "https://example.invalid/avatar.png",
+	}
+	append(&ui.chats, chat)
+	line :: "See https://example.invalid/photo.png"
+	append(&ui.messages, Msg_Ui{id = "hello", group = "invite", sender = "Inviter", body = line})
+	for pinned in ([]bool{false, true}) {
+		if pinned {append(&ui.thread_stack, Thread_Root{id = "hello", group = chat.group_id})}
+		commands := build_layout(&ui, 0)
+		shown := false
+		for cmd in commands {
+			if cmd.kind == .Text && cmd.text.text == line {shown = true}
+		}
+		testing.expect(t, shown, "The invite still shows message text")
+		testing.expect(t, nendo.element(nendo.id("InviteAccept")).found)
+		testing.expect(t, !nendo.element(nendo.id("FilesBtn")).found)
+		testing.expect(t, !nendo.element(nendo.id("ImageLink", 0)).found)
+	}
+}
+
+@(test)
+reinitialized_chat_keeps_readable_history :: proc(t: ^testing.T) {
+	if !test_isolated() {return}
+	context.allocator = runtime.default_context().allocator
+	rl.InitWindow(1000, 700, "Reinitialized chat")
+	defer rl.CloseWindow()
+	UI_ZOOM, UI_SCALE = 1, 1
+	init_fonts()
+	load_themes()
+	apply_theme(0, 0)
+	memory: []u8
+	init_layout(&memory, 32768, {1000, 700})
+	defer delete(memory)
+
+	ui := Ui_State {
+		page = .Chats,
+		account_ref = "self",
+		row_menu = -1,
+		prefs = {reduce_motion = true},
+	}
+	g_ui, g_prefs = &ui, &ui.prefs
+	job := Timeline_Work {
+		account = "self",
+		group   = "chat",
+	}
+	timeline_job = &job
+	previous_ticket := send_ticket
+	defer {
+		g_ui, g_prefs, timeline_job, send_ticket = nil, nil, nil, previous_ticket
+		for &p in ui.pending {free_pending(&p)}
+		chats_replace(&ui.chats, {})
+		chats_collect()
+		delete(ui.pending); delete(ui.messages); delete(ui.thread_stack)
+		delete(ui.compose); delete(ui.react_pending); wrap_clear()
+	}
+	append(&ui.compose, "Unsent draft")
+	append(
+		&ui.messages,
+		Msg_Ui{id = "root", group = "chat", body = "Earlier message", thread_replies = 1},
+		Msg_Ui{id = "reply", group = "chat", body = "Earlier reply", thread_of = "root"},
+	)
+	presented := marmot.Presented_Chat_Row {
+		row = {group_id_hex = "chat", conversation_kind = .GROUP, self_membership = .MEMBER},
+		presentation = {title = {tag = .Literal, body = {literal = "Test chat"}}},
+	}
+	rows := marmot.Presented_Chat_List {
+		rows     = &presented,
+		rows_len = 1,
+	}
+	snapshot := Chat_List_Work {
+		rows           = &rows,
+		notes_complete = true,
+		account        = "self",
+	}
+	append(&ui.chats, row_to_ui(nil, &presented, ui.account_ref))
+	for in_thread in ([]bool{false, true}) {
+		if in_thread {
+			append(&ui.thread_stack, Thread_Root{id = "root", group = "chat"})
+			ui.thread_placement = .Ready
+		}
+		for state in ([]marmot.Group_Lifecycle_State{.STABLE, .REINITIALIZED}) {
+			active := state == .STABLE
+			presented.row.lifecycle_state = state
+			chat_list_apply(&ui, &snapshot)
+			build_layout(&ui, 0)
+			testing.expect(
+				t,
+				nendo.element(nendo.id("MsgRow", 0)).found,
+				"The root stays readable",
+			)
+			testing.expect_value(t, nendo.element(nendo.id("MsgRow", 1)).found, in_thread)
+			testing.expect_value(t, nendo.element(nendo.id("Composer")).found, active)
+			testing.expect_value(t, nendo.element(nendo.id("ReinitializedCompose")).found, !active)
+			if !active {
+				testing.expect(t, !ui.poll_open && !ui.mention_active && ui.focus == .Compose)
+				send_composer(&ui, nil)
+				message_op(&ui, nil, .React, "root", "👍", "chat")
+				testing.expect_value(t, len(ui.react_pending), 0)
+			} else if in_thread {
+				ui.mention_active = true
+			} else {
+				ui.poll_open, ui.focus = true, .PollQ
+			}
+			queue_send(&ui, nil, "Shortcut send")
+			testing.expect_value(t, len(ui.pending), active ? 1 : 0)
+			testing.expect_value(t, string(ui.compose[:]), "Unsent draft")
+			for &p in ui.pending {free_pending(&p)}
+			clear(&ui.pending)
+		}
+	}
+}
+
+@(test)
+bare_profile_reference_respects_link_preview_opt_in :: proc(t: ^testing.T) {
+	if !test_isolated() {return}
+	context.allocator = runtime.default_context().allocator
+	rl.InitWindow(1000, 700, "Profile reference")
+	defer rl.CloseWindow()
+	UI_ZOOM, UI_SCALE = 1, 1
+	init_fonts()
+	load_themes()
+	apply_theme(0, 0)
+	memory: []u8
+	init_layout(&memory, 32768, {1000, 700})
+	defer delete(memory)
+
+	ui := Ui_State {
+		page        = .Chats,
+		account_ref = "self",
+		row_menu    = -1,
+	}
+	g_ui, g_prefs = &ui, &ui.prefs
+	defer {g_ui, g_prefs = nil, nil; delete(ui.chats); delete(ui.messages); wrap_clear()}
+	append(&ui.chats, Chat_Row_Ui{group_id = "accepted", accepted = true})
+	npub := hex_npub(strings.repeat("aa", 32, context.temp_allocator))
+	defer delete(npub)
+	append(&ui.messages, Msg_Ui{id = "hello", group = "accepted", sender = "Contact", body = npub})
+	build_layout(&ui, 0)
+	testing.expect(t, !nendo.element(nendo.id("ProfileCard", 0)).found)
+	testing.expect(
+		t,
+		nendo.element(nendo.id("SegMention", 0)).found,
+		"Keep profile navigation available",
+	)
+}
+
 // Run alone because nendo and SDL state are global.
 @(test)
 group_settings_permissions :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "group_settings_permissions" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1200, 1000, "Group settings permissions")
 	defer rl.CloseWindow()
@@ -26,26 +199,36 @@ group_settings_permissions :: proc(t: ^testing.T) {
 	init_layout(&memory, 32768, {1200, 1000})
 	defer delete(memory)
 	ui := Ui_State {
-		show_members     = true,
-		info_tab         = .Settings,
-		row_menu         = -1,
-		member_menu      = -1,
-		member_nick      = -1,
-		selected_contact = -1,
-		group_desc       = "Shared description",
-		group_retention  = 7776000,
+		show_members        = true,
+		info_tab            = .Settings,
+		row_menu            = -1,
+		member_menu         = -1,
+		member_nick         = -1,
+		selected_contact    = -1,
+		group_desc          = "Shared description",
+		group_retention     = 7776000,
+		group_relays_status = .Ready,
 	}
 	ui.prefs.rail_w = RAIL_W_MIN
 	ui.prefs.reduce_motion = true
 	ui.account_ref = "offline-fixture"
 	append(&ui.accounts, Account_Row_Ui{name = "Test"})
-	append(&ui.chats, Chat_Row_Ui{group_id = "test", title = "Shared group"})
-	append(&ui.members, Member_Ui{is_self = true})
+	append(
+		&ui.chats,
+		Chat_Row_Ui{group_id = "test", title = "Shared group", conversation_kind = .GROUP},
+	)
+	append(
+		&ui.members,
+		Member_Ui{name = "Self", is_self = true},
+		Member_Ui{name = "Hazel", is_admin = true},
+	)
 	g_ui, g_prefs = &ui, &ui.prefs
 	defer {
 		g_ui, g_prefs = nil, nil
 		delete(ui.accounts); delete(ui.chats); delete(ui.members)
 		delete(ui.compose); delete(ui.mention_cands); delete(ui.rename_input)
+		delete(ui.client_status); delete(ui.confirm.arg); delete(ui.confirm.name)
+		confirm_shown = .None
 	}
 	ui.info_tab = .Members
 	ed_set(&ui, &ui.rename_input, "Previous group")
@@ -58,6 +241,20 @@ group_settings_permissions :: proc(t: ^testing.T) {
 	ui.chats[0].title = "Updated group"
 	open_group_info(&ui, nil, .Settings)
 	testing.expect_value(t, string(ui.rename_input[:]), "Updated group")
+	contains_text :: proc(commands: []nendo.Render_Command, text: string, exact := false) -> bool {
+		for cmd in commands {
+			if cmd.kind != .Text {continue}
+			if exact ? cmd.text.text == text : strings.contains(cmd.text.text, text) {return true}
+		}
+		return false
+	}
+	invite_note :: "Only admins can invite people."
+	rename_note :: "Only admins can change this name."
+	timer_note :: "Only admins can change the timer."
+	checking :: "Checking your group role…"
+	unavailable :: "Your group role is unavailable."
+	current_timer := retention_text(ui.group_retention)
+
 	// Include demotion with stale editor/menu state.
 	for admin, i in ([]bool{false, true, false}) {
 		ui.members[0].is_admin = admin
@@ -71,25 +268,93 @@ group_settings_permissions :: proc(t: ^testing.T) {
 			testing.expect(t, !nendo.element(nendo.id(id)).found, id)
 		}
 		testing.expect(t, nendo.element(nendo.id("InfoTimerCard")).found)
-		description_visible := false
-		for command in commands {
-			if command.kind != .Text {continue}
-			text := command.text.text
-			part := text
-			description_visible ||= part == ui.group_desc
-		}
-		testing.expect(t, description_visible)
-		rl.BeginDrawing()
-		draw_frame(commands)
-		rl.TakeScreenshot(fmt.ctprintf("/tmp/wn-group-settings-%d.png", i))
-		rl.EndDrawing()
+		testing.expect(t, contains_text(commands, ui.group_desc))
+		testing.expect_value(t, contains_text(commands, rename_note), !admin)
+		testing.expect_value(t, contains_text(commands, timer_note), !admin)
+		testing.expect_value(t, contains_text(commands, current_timer), !admin)
+		testing.expect_value(
+			t,
+			contains_text(commands, "Everyone in the group sees the new name."),
+			admin,
+		)
+		ui.info_tab = .Members
+		commands = build_layout(&ui, 0)
+		testing.expect_value(t, nendo.element(nendo.id("InviteBtn")).found, admin)
+		testing.expect_value(t, contains_text(commands, invite_note), !admin)
+		testing.expect(t, contains_text(commands, "YOU", exact = true))
+		testing.expect(t, contains_text(commands, "Admin", exact = true))
+		ui.info_tab = .Settings
 	}
+
+	ui.desc_editing, ui.gpic_menu_open = false, false
+	job := Members_Work {
+		account = "offline-fixture",
+		group   = "test",
+	}
+	previous_job := members_job
+	defer {members_job = previous_job}
+	for loading in ([]bool{true, false}) {
+		// Cached membership is still useful for the roster but can't grant actions.
+		ui.members[0].is_admin = loading
+		ui.group_relays_status = loading ? .Loading : .Failed
+		members_job = loading ? &job : nil
+		for tab in Info_Tab {
+			ui.info_tab = tab
+			commands := build_layout(&ui, 0)
+			testing.expect_value(t, contains_text(commands, checking), loading)
+			testing.expect_value(t, contains_text(commands, unavailable), !loading)
+			testing.expect_value(t, contains_text(commands, current_timer), tab == .Settings)
+			for note in ([]string{invite_note, rename_note, timer_note}) {
+				testing.expect(t, !contains_text(commands, note), note)
+			}
+			for id in ([]string{"InviteBtn", "RenameBtn", "RetentionRow"}) {
+				testing.expect(t, !nendo.element(nendo.id(id)).found, id)
+			}
+		}
+	}
+
+	ui.info_tab = .Settings
+	ui.group_relays_status = .Ready
+	ui.members[0].is_admin = true
+	confirm_ask(&ui, .Retention, "test", "1 day", 86400)
+	ui.group_relays_status = .Failed
+	ticket := op_ticket
+	run_confirm(&ui, nil)
+	testing.expect_value(t, ui.group_retention, u64(7776000))
+	testing.expect_value(t, op_ticket, ticket)
+
+	ui.group_relays_status = .Ready
+	ui.members[0].is_self = false
+	testing.expect(t, contains_text(build_layout(&ui, 0), unavailable))
+
+	ui.chats[0].conversation_kind = .DIRECT
+	ui.info_tab = .Members
+	ui.members[0].is_self = true
+	commands := build_layout(&ui, 0)
+	for note in ([]string{invite_note, rename_note, timer_note, checking, unavailable}) {
+		testing.expect(t, !contains_text(commands, note), note)
+	}
+	testing.expect(t, !nendo.element(nendo.id("InfoNameCard")).found)
+	testing.expect(t, !nendo.element(nendo.id("InfoInviteCard")).found)
+	testing.expect(t, contains_text(commands, current_timer))
+	column := nendo.element(nendo.id("InfoColumn"))
+	timer := nendo.element(nendo.id("InfoTimerCard"))
+	testing.expect(
+		t,
+		column.found &&
+		timer.found &&
+		timer.rect.x == column.rect.x &&
+		timer.rect.width == column.rect.width &&
+		timer.rect.y > column.rect.y &&
+		timer.rect.y + timer.rect.height <= column.rect.y + column.rect.height,
+		"DM timer must stay inside the info column",
+	)
 }
 
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=thread_reply_count_layout
+// SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:thread_reply_count_layout
 @(test)
 thread_reply_count_layout :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "thread_reply_count_layout" {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(600, 400, "Thread reply counts")
 	defer rl.CloseWindow()
@@ -109,12 +374,12 @@ thread_reply_count_layout :: proc(t: ^testing.T) {
 	defer {g_ui, g_prefs = nil, nil; delete(ui.messages); delete(ui.thread_stack)}
 	for root in ([]string{"", "parent", "child", "parent", ""}) {
 		clear(&ui.thread_stack)
-		if root != "" {append(&ui.thread_stack, root)}
+		if root != "" {append(&ui.thread_stack, Thread_Root{id = root})}
 		nendo.begin()
 		if nendo.box(nendo.id("ThreadCountTest"))(
 		{direction = .Column, width = nendo.fixed(600)},
 		) {
-			if root != "" {thread_root_plate(&ui)}
+			if root != "" {thread_root_plate(&ui, false)}
 			for msg, i in ui.messages {
 				if msg.id != root {message_row(u32(i), msg)}
 			}
@@ -133,7 +398,7 @@ thread_reply_count_layout :: proc(t: ^testing.T) {
 
 @(test)
 chat_title_overflow :: proc(t: ^testing.T) {
-	if !test_isolated("chat_title_overflow") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(987, 1382, "Layout regression")
 	defer rl.CloseWindow()
@@ -280,10 +545,10 @@ chat_title_overflow :: proc(t: ^testing.T) {
 
 // A preview too long for its row ends in an ellipsis inside the clip,
 // and the fit stays put frame to frame and follows a rail resize.
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=chat_preview_ellipsis
+// SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:chat_preview_ellipsis
 @(test)
 chat_preview_ellipsis :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "chat_preview_ellipsis" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1400, 700, "Chat previews")
 	defer rl.CloseWindow()
@@ -513,7 +778,7 @@ chat_draft_text_resolution :: proc(t: ^testing.T) {
 
 @(test)
 chat_row_draft_preview :: proc(t: ^testing.T) {
-	if !test_isolated("chat_row_draft_preview") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1200, 800, "Chat row draft preview")
 	defer rl.CloseWindow()

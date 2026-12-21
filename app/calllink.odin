@@ -209,14 +209,9 @@ jitsi_worker :: proc(host: string) {
 	defer frame_wake()
 	url := fmt.aprintf("https://%s/external_api.js", host)
 	defer delete(url)
-	state, out, errs, err := tool_exec(
-		{command = {curl_path(), "-sf", "--max-time", "10", "--max-filesize", "4194304", url}},
-		context.allocator,
-	)
+	out := http_get(url, 4 << 20, 10)
 	defer delete(out)
-	defer delete(errs)
-	yes :=
-		err == nil && state.exit_code == 0 && strings.contains(string(out), "JitsiMeetExternalAPI")
+	yes := out != nil && strings.contains(string(out), "JitsiMeetExternalAPI")
 	sync.lock(&jitsi_mutex)
 	append(&jitsi_fresh, struct {
 		host: string,

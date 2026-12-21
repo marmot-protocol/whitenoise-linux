@@ -36,7 +36,8 @@ Prefs :: struct {
 	settings_category:     Settings_Section,
 	chat_folder:           string,
 	window_w, window_h:    i32, // window points, not renderer pixels
-	notes_group:           string, // group id of the solo "Notes to self" chat
+	notes_group:           string, // migrate the old device-local ID when found
+	notes_known:           map[string]bool, // account:group IDs found even after rename
 	locale:                string, // en/it/de/ja/ko/fi; catalogs applied via i18n.odin
 	hour12:                bool,
 	date_format:           int, // index into DATE_FORMATS
@@ -48,6 +49,7 @@ Prefs :: struct {
 	gm_text:               string, // GM button message; "" sends GM_DEFAULT
 	gm_sent:               map[string]i64, // group id → local day of its last GM, today's only
 	composer:              Composer_Config,
+	enter_inserts_newline: bool,
 	// Notifications
 	notify_desktop:        bool,
 	notify_sound:          bool,
@@ -72,11 +74,11 @@ Prefs :: struct {
 	rail_w:                int, // chat-list card width
 	panel_w:               int, // members/info panel width
 	rail_collapsed:        bool, // rail shrinks to the icon nav
-	// Chat-list row actions (rowactions.odin). marmot's C API exports
-	// no pin/mute/mark-unread setter (only archive and mark-read), so
-	// all four are local-only, keyed by group id.
+	// Chat-list row actions (rowactions.odin). Pins, manual unread
+	// reminders and alert choices are local-only; mute is MDK's.
 	pinned:                map[string]bool, // sorts above the rest of the rail
-	muted_ids:             map[string]bool, // folded into the row's muted flag
+	notify_modes:          map[string]Chat_Notify_Mode, // "account:group" → All or Mentions while unmuted
+	muted_ids:             map[string]bool, // legacy mutes by group id; read as Nothing until a mode is set
 	unread_ids:            map[string]bool, // manual unread reminder
 	folders:               [dynamic]string, // user-defined folder names
 	folder_of:             map[string]string, // chat id → folder name
@@ -94,7 +96,8 @@ Prefs :: struct {
 	// Advanced (telemetry/audit toggles live in marmot's shared
 	// sqlite, not here)
 	trusted_sites:         [dynamic]string,
-	disable_link_previews: bool, // zero keeps automatic previews on for older settings
+	link_previews:         bool, // opt in; the old default-on setting did not record consent
+	auto_load_gifs:        bool,
 	gif_consent:           bool, // accepted that GIF searches go to GifSnap
 	map_consent:           bool, // accepted that shared-location maps load from OpenStreetMap
 	map_browser:           Map_Browser, // where "Open in" sends a shared location (geo.odin)
@@ -236,6 +239,9 @@ Settings_Load :: enum {
 load_settings :: proc(ui: ^Ui_State, mode: Settings_Load = .Session) {
 	sign_in_reviews_free(ui.prefs.sign_ins_recognized)
 	retention_defaults_free(ui.prefs.default_retention)
+	delete(ui.prefs.notes_group)
+	for id in ui.prefs.notes_known {delete(id)}
+	delete(ui.prefs.notes_known)
 	ui.prefs = default_prefs()
 	legacy_filter: int
 	migrate_folders := false
@@ -292,15 +298,22 @@ load_settings :: proc(ui: ^Ui_State, mode: Settings_Load = .Session) {
 			using _:        Prefs,
 			ignore_folders: struct{} `json:"folder_rules"`,
 			chat_filter:    json.Value,
+			remote_gifs:    json.Value `json:"auto_load_gifs"`,
 		} `json:"prefs"`,
 	}
 	wire.prefs_wire.message_lines = DEFAULT_MESSAGE_LINES
 	decode := json.unmarshal(data, &wire)
 	defer json.destroy_value(wire.prefs_wire.chat_filter)
+	defer json.destroy_value(wire.prefs_wire.remote_gifs)
 	settings: Settings = wire
 	settings.prefs = wire.prefs_wire
 	defer sign_in_reviews_free(settings.prefs.sign_ins_recognized)
 	defer retention_defaults_free(settings.prefs.default_retention)
+	defer {
+		delete(settings.prefs.notes_group)
+		for id in settings.prefs.notes_known {delete(id)}
+		delete(settings.prefs.notes_known)
+	}
 	if decode != nil {
 		settings_discard_private(settings.nicknames, settings.drafts, settings.blocked)
 		if err, unsupported := decode.(json.Unsupported_Type_Error); unsupported {
@@ -353,9 +366,14 @@ load_settings :: proc(ui: ^Ui_State, mode: Settings_Load = .Session) {
 		delete(ui.prefs.quick_reactions)
 		delete(ui.prefs.fetch_relays)
 		ui.prefs = settings.prefs
+		// Inherit the old behavior only if the separate choice was never saved.
+		ui.prefs.auto_load_gifs =
+			wire.prefs_wire.remote_gifs.(json.Boolean) or_else ui.prefs.link_previews
 		settings_read_folder_rules(ui, data)
 		settings.prefs.sign_ins_recognized = nil
 		settings.prefs.default_retention = nil
+		settings.prefs.notes_group = ""
+		settings.prefs.notes_known = nil
 		if ui.prefs.settings_category == .Home {
 			ui.prefs.settings_category = migrate_legacy_settings_category(data, ui.prefs.dev_mode)
 		}
@@ -408,15 +426,23 @@ load_settings :: proc(ui: ^Ui_State, mode: Settings_Load = .Session) {
 	}
 }
 
-// Skip values without storing object keys so a duplicate only invalidates
-// the folder whose bytes the real decoder reads below.
+// load_settings already checked the syntax. Walk tokens so a duplicate
+// key invalidates only the folder parsed from that slice.
 @(private = "file")
 settings_skip_json :: proc(p: ^json.Parser) -> bool {
-	allocator := p.allocator
-	p.allocator = mem.nil_allocator()
-	defer p.allocator = allocator
-	_, err := json.parse_value(p)
-	return err == nil
+	depth := 0
+	for {
+		#partial switch p.curr_token.kind {
+		case .Open_Brace, .Open_Bracket:
+			depth += 1
+		case .Close_Brace, .Close_Bracket:
+			depth -= 1
+		case .EOF:
+			return false
+		}
+		if _, err := json.advance_token(p); err != nil {return false}
+		if depth <= 0 {return depth == 0}
+	}
 }
 
 @(private = "file")

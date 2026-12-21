@@ -26,6 +26,7 @@
 package main
 
 import "core:c"
+import "core:c/libc"
 import "core:crypto/hash"
 import "core:encoding/hex"
 import "core:encoding/json"
@@ -47,7 +48,41 @@ foreign import wslib {WN_BUILD_DIR + "/libwnws.a", "system:curl"}
 
 @(default_calling_convention = "c")
 foreign wslib {
+	wn_http_get :: proc(url: cstring, out: [^]u8, cap: c.size_t, timeout_ms, redirects: c.long, allow_http: c.int, agent, header: cstring) -> c.int ---
 	wn_ws_fetch :: proc(url: cstring, req: cstring, out: [^]u8, cap: c.size_t, timeout_ms: c.long) -> c.int ---
+}
+
+// Worker only. Keep the response limit independent of Content-Length.
+@(private)
+http_get :: proc(
+	url: string,
+	limit: int,
+	seconds: c.long,
+	redirects: c.long = 0,
+	allow_http := false,
+	agent: cstring = "WhiteNoiseLinux/1.0",
+	header: cstring = nil,
+) -> []u8 {
+	if strings.contains(url, "\x00") {return nil}
+	proxy := os.get_env("WN_SOCKS5_PROXY", context.temp_allocator)
+	if proxy != "" && !socks5_proxy_valid(proxy) {return nil}
+	buffer := ([^]u8)(libc.malloc(uint(limit)))
+	if buffer == nil {return nil}
+	defer libc.free(buffer)
+	n := wn_http_get(
+		strings.clone_to_cstring(url, context.temp_allocator),
+		buffer,
+		uint(limit),
+		seconds * 1000,
+		redirects,
+		c.int(allow_http),
+		agent,
+		header,
+	)
+	if n <= 0 {return nil}
+	result := make([]u8, int(n))
+	copy(result, buffer[:n])
+	return result
 }
 
 DEFAULT_FETCH_RELAYS := []string{"wss://relay.ditto.pub", "wss://relay.primal.net"}
@@ -277,23 +312,24 @@ nev_image_url :: proc(url: string) -> bool {
 	return false
 }
 
-// http(s) links in text whose path ends in an image extension. The
-// slices point into text.
 @(private)
-nev_image_urls :: proc(text: string, fonts: string = "") -> []string {
-	out := make([dynamic]string)
-	for i := 0; i + 8 <= len(text); i += 1 {
-		if text[i] != 'h' || text_literal(fonts, i) {
-			continue
+nev_image_links :: proc(
+	text: string,
+	fonts: string = "",
+	links: []Inline_Link = nil,
+) -> []Inline_Link {
+	runs := body_link_runs(text, fonts, links, 0, .Cards)
+	n := 0
+	for run in runs {
+		if run.start >= 0 &&
+		   run.end <= len(text) &&
+		   link_preview_allowed(run.url, run.policy) &&
+		   nev_image_url(run.url) {
+			runs[n] = run
+			n += 1
 		}
-		end, url, ok := url_at(text, i)
-		if !ok {
-			continue
-		}
-		i = end - 1
-		if nev_image_url(url) {append(&out, url)}
 	}
-	return out[:]
+	return runs[:n]
 }
 
 // Paragraphs holding image links split around them into text /
@@ -301,16 +337,16 @@ nev_image_urls :: proc(text: string, fonts: string = "") -> []string {
 nev_split_images :: proc(blocks: ^[dynamic]Md_Block_Ui) {
 	out := make([dynamic]Md_Block_Ui)
 	for block in blocks {
-		urls := block.kind == .Para ? nev_image_urls(block.text, block.fonts) : nil
-		defer delete(urls)
-		if len(urls) == 0 {
+		images :=
+			block.kind == .Para ? nev_image_links(block.text, block.fonts, block.links[:]) : nil
+		if len(images) == 0 {
 			append(&out, block)
 			continue
 		}
 		first := len(out)
 		at := 0
-		for url in urls {
-			start := strings.index(block.text[at:], url) + at
+		for image in images {
+			start := image.start
 			before := strings.trim_space(block.text[at:start])
 			if len(before) > 0 {
 				lo := start - len(strings.trim_left_space(block.text[at:start]))
@@ -325,8 +361,8 @@ nev_split_images :: proc(blocks: ^[dynamic]Md_Block_Ui) {
 					},
 				)
 			}
-			append(&out, Md_Block_Ui{kind = .Image, text = strings.clone(url)})
-			at = start + len(url)
+			append(&out, Md_Block_Ui{kind = .Image, text = strings.clone(image.url)})
+			at = image.end
 		}
 		after := strings.trim_space(block.text[at:])
 		if len(after) > 0 {
@@ -360,34 +396,7 @@ nev_split_images :: proc(blocks: ^[dynamic]Md_Block_Ui) {
 nev_img_worker :: proc(url: string) {
 	context.allocator = reload_allocator()
 	defer frame_wake()
-	state, data, stderr, err := tool_exec(
-		{
-			command = {
-				curl_path(),
-				"-sfL",
-				"--proto",
-				"=http,https",
-				"--proto-redir",
-				"=http,https",
-				"--max-redirs",
-				"3",
-				"--user-agent",
-				"WhiteNoiseLinux/1.0 (image previews)",
-				"--max-time",
-				"20",
-				"--max-filesize",
-				fmt.tprintf("%d", NEV_IMG_MAX_BYTES),
-				"--",
-				url,
-			},
-		},
-		context.allocator,
-	)
-	delete(stderr)
-	if err != nil || state.exit_code != 0 || len(data) > NEV_IMG_MAX_BYTES {
-		delete(data)
-		data = nil
-	}
+	data := http_get(url, NEV_IMG_MAX_BYTES, 20, 3, true, "WhiteNoiseLinux/1.0 (image previews)")
 	sync.lock(&nev_mutex)
 	append(&nev_img_fresh, struct {
 		url:  string,
@@ -411,7 +420,7 @@ nev_image_decode :: proc(bytes: []u8) -> rl.Image {
 
 // The texture for an image link, requesting it on first sight.
 nev_img :: proc(url: string) -> ^rl.Texture2D {
-	if g_ui != nil && g_ui.prefs.disable_link_previews {return nil}
+	if g_ui != nil && !g_ui.prefs.link_previews {return nil}
 	if end, _, ok := url_at(url, 0); !ok || end != len(url) {return nil}
 	if tex, seen := nev_images[url]; seen {
 		return tex
@@ -951,6 +960,14 @@ nev_highlight_ref :: proc(name, value: string) -> string {
 		if !valid || len(bytes) != len(digest) {return ""}
 		return bech32_encode("note", digest[:])
 	}
+	return coordinate_naddr(value)
+}
+
+// An owned naddr for a "<kind>:<author hex>:<d tag>" coordinate, "" when
+// the coordinate is malformed.
+@(private)
+coordinate_naddr :: proc(value: string) -> string {
+	digest: [32]u8
 	first := strings.index(value, ":")
 	if first < 0 {return ""}
 	second := strings.index(value[first + 1:], ":")

@@ -170,14 +170,18 @@ SPECIMEN_LINES := []string {
 }
 SPECIMEN_SIZES := []f32{30, 20, 14}
 
-// nil when stb can't parse the font.
-ttf_view_make :: proc(data: []u8) -> ^Ttf_View {
-	image := rl.FontSpecimen(data, SPECIMEN_LINES, SPECIMEN_SIZES, nendo_color(TEXT), 640)
+// The UI-thread half of a specimen rasterized on a worker with
+// rl.FontSpecimen: upload it, free the pixels. nil when stb couldn't
+// parse the font.
+ttf_view_from_image :: proc(image: rl.Image) -> ^Ttf_View {
 	if image.data == nil {
 		return nil
 	}
 	defer delete(([^]u8)(image.data)[:image.width * image.height * 4])
 	tex := rl.LoadTextureFromImage(image)
+	if tex.width <= 0 {
+		return nil
+	}
 	view := new(Ttf_View)
 	view^ = {
 		tex = tex,

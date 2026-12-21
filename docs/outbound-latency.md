@@ -92,7 +92,7 @@ Twenty-six sends returned accepted-pending during group changes; every measured 
 
 - **The new row scrolls into view.** The host fix requests bottom scrolling when text, files, or image albums enter the pending list. Previously the row could remain below the viewport until another update or manual scroll.
 - **Sending no longer rebuilds the timeline.** The composer stops rebuilding the retained timeline on send: one full projection becomes zero on that path. Subscriptions and the existing completion fallback still reconcile messages.
-- **Tested without a client.** `tests/odin.sh app -define:ODIN_TEST_NAMES=send_reveals_preview` checks the scroll request without a usable client. It fails against the previous send code. `just test` covers the existing acknowledgement handoff as well.
+- **Tested without a client.** `tests/odin.sh app -- -tests:send_reveals_preview` checks the scroll request without a usable client. It fails against the previous send code. `just test` covers the existing acknowledgement handoff as well.
 
 No deployed latency improvement is claimed until fresh production samples exercise this change.
 

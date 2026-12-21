@@ -13,7 +13,7 @@ import rl "sdlrl"
 // SDL and nendo own process globals, so run this in its own process.
 @(test)
 relay_input_dispatch :: proc(t: ^testing.T) {
-	if !test_isolated("relay_input_dispatch") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1024, 900, "Relay input")
 	defer rl.CloseWindow()
@@ -53,8 +53,18 @@ relay_input_dispatch :: proc(t: ^testing.T) {
 	g_ui, g_prefs = &ui, &ui.prefs
 	defer {g_ui, g_prefs = nil, nil; forced_release, text_field_live = false, false}
 	custom_emoji_scanned = true
-	// A busy account stops the real admission gate before it can touch this
-	// opaque fixture client. Unique input must reach that gate; duplicates must not.
+	client_dir, client_err := os.make_directory_temp("", "wn-relay-policy", context.temp_allocator)
+	if !testing.expect(t, client_err == nil) {return}
+	defer os.remove_all(client_dir)
+	sync.lock(&test_home_lock)
+	defer sync.unlock(&test_home_lock)
+	previous_home := data_home
+	data_home = client_dir
+	defer {vault_lock(); data_home = previous_home}
+	if !testing.expect_value(t, vault_create("disposable-test-password"), Vault_Err.None) {return}
+	client := test_client_open(t, client_dir)
+	if client == nil {return}
+	defer marmot.client_free(client)
 	previous_jobs := account_jobs
 	account_jobs = nil
 	busy := Account_Job {
@@ -62,7 +72,6 @@ relay_input_dispatch :: proc(t: ^testing.T) {
 	}
 	append(&account_jobs, &busy)
 	defer {delete(account_jobs); account_jobs = previous_jobs}
-	client := (^marmot.Client)(&busy)
 	frame :: proc(ui: ^Ui_State) -> []nendo.Render_Command {
 		nendo.set_pointer({-100, -100}, .Up)
 		anim_tick(1.0 / 60)
@@ -82,6 +91,7 @@ relay_input_dispatch :: proc(t: ^testing.T) {
 		forced_release = false
 		return true
 	}
+	if !testing.expect(t, os.set_env("WN_SOCKS5_PROXY", "") == nil) {return}
 	for _ in 0 ..< 3 {frame(&ui)}
 	box := nendo.element(nendo.id("RelayBox"))
 	if !testing.expect(t, box.found) {return}
@@ -125,7 +135,7 @@ relay_input_dispatch :: proc(t: ^testing.T) {
 			testing.expect(t, visible, "duplicate feedback is rendered on the next frame")
 		}
 		// Other-list membership and distinct endpoint spellings remain eligible.
-		for input in ([]string{inbox ? "wss://outbox.example" : "wss://inbox.example", "wss://new.example", strings.concatenate({relay, "/"}, context.temp_allocator), "WSS://OUTBOX.EXAMPLE"}) {
+		for input in ([]string{inbox ? "wss://outbox.example" : "wss://inbox.example", "wss://new.example/archive.onion", strings.concatenate({relay, "/"}, context.temp_allocator), "WSS://OUTBOX.EXAMPLE"}) {
 			ed_set(&ui, field, input)
 			ui.client_status, ui.banner, ui.banner_seen = "", "", ""
 			frame(&ui)
@@ -169,8 +179,6 @@ relay_input_dispatch :: proc(t: ^testing.T) {
 			testing.expect(t, visible, "empty relay feedback is rendered on the next frame")
 		}
 	}
-	sync.lock(&test_home_lock)
-	defer sync.unlock(&test_home_lock)
 	home, err := os.make_directory_temp("", "wn-fetch-relay", context.temp_allocator)
 	if !testing.expect(t, err == nil) {return}
 	defer os.remove_all(home)
@@ -203,10 +211,12 @@ relay_input_dispatch :: proc(t: ^testing.T) {
 		testing.expect(t, visible, "invalid URL feedback is rendered on the next frame")
 		testing.expect(t, !os.exists(settings_path()), "rejected input is not saved")
 	}
-	for input, i in ([]string{"wss://relay.example", "ws://localhost:8080/relay?token=abc", "ws://127.0.0.1:9000", "wss://[::1]:443/path?x=1", "  wss://relay.example/path  ", "wss://user:pass@relay.example/a%20b?token=%40", "wss://r%65lay.example", "WSS://Relay.Example/Path?Token=A", "Ws://localhost:8080"}) {
+	for input, i in ([]string{"wss://relay.example/hidden.onion", "ws://localhost:8080/relay?token=abc", "ws://127.0.0.1:9000", "wss://[::1]:443/path?x=1", "  wss://relay.example/path  ", "wss://user.onion:pass@relay.example/a%20b?token=%40", "wss://r%65lay.example", "WSS://Relay.Example/Path?Token=A", "Ws://localhost:8080", "wss://%FF.onion/"}) {
+		ui.client_status, ui.banner, ui.banner_seen = "", "", ""
 		ed_set(&ui, &ui.fetch_input, input)
 		frame(&ui)
-		if !click(t, &ui, nil, "AddFetchBtn") {return}
+		if !click(t, &ui, client, "AddFetchBtn") {return}
+		testing.expect_value(t, ui.client_status, "")
 		testing.expect_value(t, len(ui.prefs.fetch_relays), initial + i + 1)
 		expected := strings.trim_space(input)
 		switch input {
@@ -218,5 +228,50 @@ relay_input_dispatch :: proc(t: ^testing.T) {
 		testing.expect_value(t, ui.prefs.fetch_relays[initial + i], expected)
 		testing.expect_value(t, len(ui.fetch_input), 0)
 		testing.expect(t, os.exists(settings_path()))
+	}
+
+	text_visible :: proc(commands: []nendo.Render_Command, expected: string) -> bool {
+		for command in commands {
+			if command.kind == .Text && strings.contains(command.text.text, expected) {return true}
+		}
+		return false
+	}
+	endpoint :: "127.0.0.1:9050"
+	if !testing.expect(t, os.set_env("WN_SOCKS5_PROXY", endpoint) == nil) {return}
+	ui.prefs.socks5_proxy = endpoint
+	for add in ([]struct {
+			field:          ^[dynamic]u8,
+			button, anchor: string,
+		}{{&ui.relay_input, "AddRelayBtn", "AddRelayRow"}, {&ui.inbox_input, "AddInboxBtn", "AddInboxRow"}}) {
+		ui.settings_anchor = add.anchor
+		ui.settings_scroll_pending = true
+		for attempt in ([][2]string{{"WSS://relay.ONION.:443/ws", "Onion relays aren't supported"}, {"wss://relay。onion:443/ws", "Onion relays aren't supported"}, {"wss://relay.onion:bad", "Enter a valid address"}, {"wss://%FF.onion/", "Enter a valid address"}}) {
+			ed_set(&ui, add.field, attempt[0])
+			ui.focus = .Compose
+			ui.client_status, ui.banner, ui.banner_seen = "", "", ""
+			frame(&ui)
+			if !click(t, &ui, client, add.button) {return}
+			testing.expect(t, text_visible(frame(&ui), attempt[1]), attempt[0])
+			testing.expect_value(t, string(add.field[:]), attempt[0])
+		}
+	}
+	ui.settings_anchor = "AddFetchRow"
+	ui.settings_scroll_pending = true
+	fetch_count := len(ui.prefs.fetch_relays)
+	for proxy, i in ([]struct {
+			active, saved, feedback, url: string,
+		}{{"", "", "no active SOCKS5 proxy", "ws://user:pass@relay%2Eonion:9000/ws"}, {"", endpoint, "saved SOCKS5 proxy isn't active", "wss://relay。onion:443/ws"}, {endpoint, "127.0.0.1:9150", "saved SOCKS5 changes won't apply", "wss://relay.ONION.:443/ws"}, {endpoint, endpoint, "Saved changes take effect after you restart", "wss://relay.onion/ws"}}) {
+		if !testing.expect(t, os.set_env("WN_SOCKS5_PROXY", proxy.active) == nil) {return}
+		ui.prefs.socks5_proxy = proxy.saved
+		ui.client_status, ui.banner, ui.banner_seen = "", "", ""
+		ed_set(&ui, &ui.fetch_input, proxy.url)
+		frame(&ui)
+		if !click(t, &ui, client, "AddFetchBtn") {return}
+		if !testing.expect_value(t, len(ui.prefs.fetch_relays), fetch_count + i + 1) {return}
+		testing.expect_value(t, ui.prefs.fetch_relays[fetch_count + i], proxy.url)
+		testing.expect_value(t, len(ui.fetch_input), 0)
+		frame(&ui)
+		testing.expect(t, strings.contains(ui.toast, proxy.feedback), proxy.feedback)
+		testing.expect(t, nendo.element(nendo.id("Toast")).found, "relay advisory is visible")
 	}
 }

@@ -20,7 +20,9 @@ Preview_Kind :: enum {
 	Mesh,
 	Gcode,
 	Model_Loading,
+	Preparing, // decoding the bytes it holds on a worker (preview_load)
 	Attachment_Loading,
+	Downloading, // fetching an attachment's bytes for preview_show
 	Attachment_Failed,
 	Video,
 	Pdf,
@@ -52,6 +54,7 @@ PV_TEXT_GUTTER :: u16(12)
 // (never freed here); nil = the download failed, the slide is a retry
 // target.
 Slide :: struct {
+	group:  string,
 	msg_id: string, // owned
 	name:   string, // owned
 	att:    int, // position in the record's media list
@@ -93,6 +96,7 @@ Preview :: struct {
 Img_Ref :: struct {
 	msg_id: string,
 	att:    int,
+	group:  string,
 }
 img_hover: Img_Ref
 // Image-link tile under the pointer (the URL it previews), rebound every
@@ -134,10 +138,10 @@ preview_attachment :: proc(
 	switch kind {
 	case .Image, .Loop, .Video, .Audio, .Pdf, .Arc, .Mesh, .Gcode, .Text, .Code, .Font:
 		if view, _ := media_cached(kind, key); view == nil && client != nil {
-			media_enqueue(client, account, group, ref, kind, key)
+			media_enqueue(client, account, group, pick.msg_id, ref, kind, key)
 		}
 		preview_attachment_poll()
-	case .File, .Sticker, .Emoji, .Xdc, .Torrent, .Nes, .Original:
+	case .File, .Sticker, .Emoji, .Torrent, .Nes, .Original:
 		preview.kind = .Unsupported
 	}
 }
@@ -162,11 +166,12 @@ preview_attachment_poll :: proc() {
 			append(
 				&preview.slides,
 				Slide {
-					strings.clone(pick.msg_id),
-					strings.clone(pick.name),
-					pick.index,
-					(^rl.Texture2D)(view),
-					strings.clone(preview.media.key),
+					group = strings.clone(pick.group),
+					msg_id = strings.clone(pick.msg_id),
+					name = strings.clone(pick.name),
+					att = pick.index,
+					tex = (^rl.Texture2D)(view),
+					key = strings.clone(preview.media.key),
 				},
 			)
 		}
@@ -186,15 +191,19 @@ preview_attachment_poll :: proc() {
 		preview.kind, preview.code = .Code, (^Code_View)(view)
 	case .Font:
 		preview.kind, preview.font = .Font, (^Ttf_View)(view)
-	case .File, .Sticker, .Emoji, .Xdc, .Torrent, .Nes, .Original:
+	case .File, .Sticker, .Emoji, .Torrent, .Nes, .Original:
 	}
 }
 
+// A page the modal renders off the UI thread at the size it shows. The
+// worker reads the source in place; when the modal closes on an owned PDF
+// mid-render, the job takes `data` and frees it with the raster.
 @(private = "file")
 Pdf_Preview_Load :: struct {
 	mutex:         sync.Mutex,
 	view:          Pdf_View,
 	allocator:     mem.Allocator,
+	data:          []u8, // the source, once the modal handed it over
 	done, dropped: bool,
 }
 
@@ -212,6 +221,7 @@ preview_pdf_worker :: proc(job: ^Pdf_Preview_Load) {
 	sync.unlock(&job.mutex)
 	if dropped {
 		pdf_raster_free(&job.view)
+		delete(job.data)
 		free(job)
 	}
 	frame_wake()
@@ -248,7 +258,7 @@ preview_pdf_poll :: proc() {
 		preview.pdf_failed = true
 		return
 	}
-	view.data = nil // the cache owns the source
+	view.data = nil // preview.pdf owns the source
 	view.tex = rl.LoadTextureFromImage(
 		{data = raw_data(view.pix), width = view.w, height = view.h},
 	)
@@ -256,12 +266,18 @@ preview_pdf_poll :: proc() {
 	preview.pdf_raster = view
 }
 
+// owned: preview.pdf's source is the modal's to free, so a render still
+// running takes it instead.
 @(private = "file")
-preview_pdf_close :: proc() {
+preview_pdf_close :: proc(owned: bool) {
 	if job := pdf_preview_load; job != nil {
 		sync.lock(&job.mutex)
 		job.dropped = true
 		done := job.done
+		if !done && owned {
+			job.data = preview.pdf.data
+			preview.pdf.data = nil
+		}
 		sync.unlock(&job.mutex)
 		if done {
 			pdf_raster_free(&job.view)
@@ -272,46 +288,87 @@ preview_pdf_close :: proc() {
 	pdf_raster_free(&preview.pdf_raster)
 }
 
-// A model the modal is decoding off the UI thread: parse, stand-in and
-// face normals take ~230 ms for a 1.2M-triangle STL. The worker owns
-// `bytes` (preview.bytes, shared while the modal waits) and `view`
-// until done; a load the modal stopped waiting for frees itself.
+// A preview the modal decodes off the UI thread: a model's parse and
+// normals (~230 ms for a 1.2M-triangle STL), a PDF's first page from the
+// helper, an image, G-code, a font specimen, highlighted code or
+// Markdown. The worker reads `bytes` (preview.bytes, shared while the
+// modal waits) and owns its result until done; a load the modal stopped
+// waiting for frees itself and the bytes. Textures are made on the UI
+// thread when it lands (preview_load_poll).
 @(private = "file")
-Model_Load :: struct {
+Preview_Load :: struct {
 	mutex:     sync.Mutex,
+	kind:      Preview_Kind, // what the modal shows when the load lands
 	lower:     string, // owned
 	bytes:     []u8,
-	archive:   ^Arc_View, // texture source, read on the UI thread once done
-	// The opener's allocator: whoever finishes with the view frees it.
+	archive:   ^Arc_View, // model texture source, read on the UI thread once done
+	ink:       rl.Color, // font specimen color, read from the theme on the UI thread
+	pdf_page:  int, // a PDF page to open fullscreen; -1 for none
+	// The opener's allocator: whoever finishes with the result frees it.
 	// In app builds this is reload_allocator(); tests pass their own.
 	allocator: mem.Allocator,
-	view:      ^Stl_View,
+	view:      rawptr, // Mesh, Gcode, Text, Code, Pdf
+	image:     rl.Image, // Image, Font
 	done:      bool,
 	dropped:   bool,
 }
 
 @(private = "file")
-model_load: ^Model_Load
+preview_load: ^Preview_Load
 
 @(private = "file")
-model_load_worker :: proc(job: ^Model_Load) {
+preview_load_worker :: proc(job: ^Preview_Load) {
 	context.allocator = job.allocator
 	defer free_all(context.temp_allocator)
-	view := model_view_make(job.lower, job.bytes)
+	view: rawptr
+	image: rl.Image
+	#partial switch job.kind {
+	case .Mesh:
+		view = model_view_make(job.lower, job.bytes)
+	case .Gcode:
+		if segs, ok := parse_gcode(job.bytes); ok {view = gcode_view_make(segs)}
+	case .Text:
+		view = txt_view_make(string(job.bytes))
+	case .Code:
+		view = code_view_make(job.lower, string(job.bytes))
+	case .Pdf:
+		view = pdf_view_make(job.bytes, .Prepare)
+	case .Font:
+		image = rl.FontSpecimen(job.bytes, SPECIMEN_LINES, SPECIMEN_SIZES, job.ink, 640)
+	case .Image:
+		// stbi sniffs the actual format; the ext hint is unused.
+		image = rl.LoadImageFromMemory(".png", raw_data(job.bytes), i32(len(job.bytes)))
+	}
 	sync.lock(&job.mutex)
-	job.view, job.done = view, true
+	job.view, job.image, job.done = view, image, true
 	dropped := job.dropped
 	sync.unlock(&job.mutex)
 	if dropped {
-		model_load_free(job)
+		preview_load_free(job)
 	}
 	frame_wake()
 }
 
 @(private = "file")
-model_load_free :: proc(job: ^Model_Load) {
+preview_load_free :: proc(job: ^Preview_Load) {
 	if job.view != nil {
-		stl_view_free(job.view)
+		#partial switch job.kind {
+		case .Mesh:
+			stl_view_free((^Stl_View)(job.view))
+		case .Gcode:
+			gcode_view_free((^Gcode_View)(job.view))
+		case .Text:
+			txt_view_free((^Txt_View)(job.view))
+		case .Code:
+			code_view_free((^Code_View)(job.view))
+		case .Pdf:
+			pdf_view_free((^Pdf_View)(job.view))
+		}
+	}
+	if job.kind == .Font {
+		delete(([^]u8)(job.image.data)[:job.image.width * job.image.height * 4])
+	} else {
+		rl.UnloadImage(job.image)
 	}
 	delete(job.bytes)
 	delete(job.lower)
@@ -321,23 +378,24 @@ model_load_free :: proc(job: ^Model_Load) {
 // Stop waiting for the load: free it now if it finished, or let the
 // worker free it when it does. The job takes preview.bytes with it.
 @(private = "file")
-model_load_drop :: proc() {
-	job := model_load
-	model_load = nil
+preview_load_drop :: proc() {
+	job := preview_load
+	preview_load = nil
 	sync.lock(&job.mutex)
 	done := job.done
 	job.dropped = true
 	sync.unlock(&job.mutex)
 	if done {
-		model_load_free(job)
+		preview_load_free(job)
 	}
 }
 
-// Move a finished load into the modal. Texture images come from the
-// archive here, on the UI thread that owns it.
+// Move a finished load into the modal. Textures are made here, and a
+// model's texture images come from the archive, on the UI thread that
+// owns both.
 @(private)
-preview_model_poll :: proc() {
-	job := model_load
+preview_load_poll :: proc() {
+	job := preview_load
 	if job == nil {
 		return
 	}
@@ -348,15 +406,43 @@ preview_model_poll :: proc() {
 		return
 	}
 
-	model_load = nil
+	preview_load = nil
+	defer {delete(job.lower); free(job)}
 	preview.kind = .Unsupported
-	if job.view != nil {
-		fbx_load_textures(&job.view.insp, job.archive, preview.name)
-		preview.mesh = job.view
-		preview.kind = .Mesh
+	if job.view == nil && job.image.data == nil {return}
+	#partial switch job.kind {
+	case .Mesh:
+		view := (^Stl_View)(job.view)
+		fbx_load_textures(&view.insp, job.archive, preview.name)
+		preview.mesh = view
+	case .Gcode:
+		preview.gc = (^Gcode_View)(job.view)
+	case .Text:
+		preview.txt = (^Txt_View)(job.view)
+	case .Code:
+		preview.code = (^Code_View)(job.view)
+	case .Pdf:
+		view := (^Pdf_View)(job.view)
+		if view.failed {
+			pdf_view_free(view)
+			return
+		}
+		view.tex = rl.LoadTextureFromImage(
+			{data = raw_data(view.pix), width = view.w, height = view.h},
+		)
+		preview.pdf = view
+		if job.pdf_page >= 0 {
+			view.page = clamp(job.pdf_page, 0, view.pages - 1)
+			preview.pdf_fullscreen = true
+		}
+	case .Font:
+		preview.font = ttf_view_from_image(job.image)
+		if preview.font == nil {return}
+	case .Image:
+		preview.tex = rl.LoadTextureFromImage(job.image)
+		rl.UnloadImage(job.image)
 	}
-	delete(job.lower)
-	free(job)
+	preview.kind = job.kind
 }
 
 @(private)
@@ -397,8 +483,10 @@ preview_message :: proc(text: string, blocks: []Md_Block_Ui = nil) {
 }
 
 // Dispatch by extension, mirroring the timeline branches. bytes
-// ownership transfers here.
-preview_show :: proc(name: string, bytes: []u8, archive: ^Arc_View = nil) {
+// ownership transfers here. Everything but video decodes on a worker
+// while the modal shows it loading; pdf_page >= 0 opens that page
+// fullscreen once the PDF lands.
+preview_show :: proc(name: string, bytes: []u8, archive: ^Arc_View = nil, pdf_page := -1) {
 	preview_close()
 	lower := strings.to_lower(name, context.temp_allocator)
 	has :: strings.has_suffix
@@ -408,60 +496,48 @@ preview_show :: proc(name: string, bytes: []u8, archive: ^Arc_View = nil) {
 		name  = strings.clone(name),
 		bytes = bytes,
 	}
+	preview_shown = true
+	kind: Preview_Kind
 	switch {
 	case has(lower, ".gif"):
 		preview.vid = video_view_make(clone_bytes(bytes), .Loop)
 		preview.kind = .Video
+		return
 	case is_video_name(lower):
 		preview.vid = video_view_make(clone_bytes(bytes), .Clip)
 		preview.kind = .Video
+		return
 	case is_model_name(lower):
-		model_load = new(Model_Load)
-		model_load^ = {
-			lower     = strings.clone(lower),
-			bytes     = bytes,
-			archive   = archive,
-			allocator = context.allocator,
-		}
-		append(
-			&send_threads,
-			thread.create_and_start_with_poly_data(model_load, model_load_worker),
-		)
-		preview.kind = .Model_Loading
+		kind = .Mesh
 	case has(lower, ".gcode") || has(lower, ".gco"):
-		if segs, ok := parse_gcode(bytes); ok {
-			preview.gc = gcode_view_make(segs)
-			preview.kind = .Gcode
-		}
+		kind = .Gcode
 	case has(lower, ".md") || has(lower, ".markdown"):
-		preview.txt = txt_view_make(string(bytes))
-		preview.kind = .Text
+		kind = .Text
 	case is_code_name(lower):
-		preview.code = code_view_make(lower, string(bytes))
-		preview.kind = .Code
+		kind = .Code
 	case has(lower, ".ttf") || has(lower, ".otf"):
-		if font := ttf_view_make(bytes); font != nil {
-			preview.font = font
-			preview.kind = .Font
-		}
+		kind = .Font
 	case has(lower, ".pdf"):
-		pdf := pdf_view_make(bytes)
-		if pdf.failed {
-			pdf_view_free(pdf)
-		} else {
-			preview.pdf = pdf
-			preview.kind = .Pdf
-		}
+		kind = .Pdf
 	case:
-		image := rl.LoadImageFromMemory(".png", raw_data(bytes), i32(len(bytes)))
-		if image.data != nil {
-			// stbi sniffs the actual format; the ext hint is unused.
-			preview.tex = rl.LoadTextureFromImage(image)
-			rl.UnloadImage(image)
-			preview.kind = .Image
-		}
+		kind = .Image
 	}
-	preview_shown = true
+	preview_load = new(Preview_Load)
+	preview_load^ = {
+		kind      = kind,
+		lower     = strings.clone(lower),
+		bytes     = bytes,
+		archive   = archive,
+		ink       = nendo_color(TEXT),
+		pdf_page  = pdf_page,
+		allocator = context.allocator,
+	}
+	append(
+		&send_threads,
+		thread.create_and_start_with_poly_data(preview_load, preview_load_worker),
+	)
+	// A model keeps the inspector-sized plate it will open into.
+	preview.kind = kind == .Mesh ? .Model_Loading : .Preparing
 }
 
 @(private = "file")
@@ -474,25 +550,28 @@ clone_bytes :: proc(bytes: []u8) -> []u8 {
 // Open the preview as a whole-conversation slideshow: every image
 // attachment of the open chat in message order, positioned on the
 // clicked one.
-preview_show_slides :: proc(ui: ^Ui_State, msg_id: string, att: int) {
+preview_show_slides :: proc(ui: ^Ui_State, msg_id: string, att: int, group := "") {
 	preview_close()
 	for msg in ui.messages {
+		source := message_group(ui, msg.group)
+		if source == "" {continue}
 		// Loaded and failed images alike, in attachment order.
 		for slot, i in msg.attachments {
 			if slot.kind != .Image && slot.kind != .Sticker {continue}
 			if slot.state != .Ready && slot.state != .Failed {continue}
-			if msg.id == msg_id && i == att {
+			if msg.id == msg_id && msg.group == group && i == att {
 				preview.slide = len(preview.slides)
 			}
 			tex, ready := slot.view.(^rl.Texture2D)
 			append(
 				&preview.slides,
 				Slide {
-					strings.clone(msg.id),
-					strings.clone(slot.name),
-					i,
-					tex,
-					strings.clone(ready ? slot.key : ""),
+					group = strings.clone(source),
+					msg_id = strings.clone(msg.id),
+					name = strings.clone(slot.name),
+					att = i,
+					tex = tex,
+					key = strings.clone(ready ? slot.key : ""),
 				},
 			)
 		}
@@ -529,18 +608,13 @@ slide_original_request :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		return
 	}
 	if _, seen := original_textures[s.key]; seen || media_inflight[{s.key, .Original}] {return}
-	group := ui.chats[ui.selected].group_id
-	page := timeline_page
-	if timeline_job == nil ||
-	   string(timeline_job.group) != group ||
-	   string(timeline_job.account) != ui.account_ref {page = nil}
-	reference, _ := page_media_ref(page, s.msg_id, s.att)
-	if reference == nil {reference = group_file_ref(ui, group, s.msg_id, s.att)}
+	reference, _ := held_media_ref(ui, s.group, s.msg_id, s.att)
 	if reference == nil {return}
 	media_enqueue(
 		client,
 		strings.clone_to_cstring(ui.account_ref, context.temp_allocator),
-		strings.clone_to_cstring(group, context.temp_allocator),
+		strings.clone_to_cstring(s.group, context.temp_allocator),
+		s.msg_id,
 		reference,
 		.Original,
 		s.key,
@@ -568,12 +642,12 @@ handle_img_click :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			image := cell.view.(^rl.Texture2D) or_continue
 			if cell.key == img_link_hover {preview.slide = len(preview.slides)}
 			name := cell.key[strings.last_index_byte(cell.key, '/') + 1:]
-			append(&preview.slides, Slide{"", strings.clone(name), 0, image, ""})
+			append(&preview.slides, Slide{name = strings.clone(name), tex = image})
 		}
 		preview_shown = true
 		return
 	}
-	preview_show_slides(ui, img_hover.msg_id, img_hover.att)
+	preview_show_slides(ui, img_hover.msg_id, img_hover.att, img_hover.group)
 	lightbox_fly(ui)
 }
 
@@ -593,7 +667,7 @@ lightbox_fly :: proc(ui: ^Ui_State) {
 	}
 	index := -1
 	for msg, i in ui.messages {
-		if msg.id == slide.msg_id {
+		if msg.id == slide.msg_id && message_group(ui, msg.group) == slide.group {
 			index = i
 			break
 		}
@@ -613,6 +687,30 @@ lightbox_fly :: proc(ui: ^Ui_State) {
 	fly(from, to, slide.tex, "", {}, shape = .Card)
 }
 
+// Opens a tile's attachment in the preview modal, which shows the download
+// until the bytes land (fetch_finish). pdf_page >= 0 opens that page
+// fullscreen.
+@(private = "file")
+preview_fetch :: proc(ui: ^Ui_State, client: ^marmot.Client, ref: Model_Ref, pdf_page := -1) {
+	preview_close()
+	preview = {
+		kind = .Downloading,
+		name = strings.clone(ref.name),
+	}
+	preview_shown = true
+	pick := Att_Pick{message_group(ui, ref.group), ref.msg_id, ref.att, ref.name}
+	if pick.group == "" {
+		preview.kind = .Attachment_Failed
+		return
+	}
+	job := fetch_start(ui, client, .Open, pick)
+	if job == nil {
+		preview.kind = .Attachment_Failed
+		return
+	}
+	job.pdf_page = pdf_page
+}
+
 // Click a model tile: open the same file in the preview modal, where
 // the inspector lives. A press that turned into an orbit drag is not
 // a click, so rotating the tile never opens the modal.
@@ -623,25 +721,7 @@ handle_model_click :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if att_hover.msg_id != "" || ui.selected < 0 || ui.selected >= len(ui.chats) {
 		return
 	}
-
-	result, ok := fetch_attachment(
-		ui,
-		client,
-		ui.chats[ui.selected].group_id,
-		model_hover.msg_id,
-		model_hover.att,
-	)
-	if !ok {
-		set_status(
-			ui,
-			fmt.aprintf(tr("Couldn't open %s. Please try again."), model_hover.name),
-			.Error,
-		)
-		return
-	}
-	defer marmot.media_download_result_free(result)
-	// preview_show takes ownership, and the result is freed here.
-	preview_show(model_hover.name, clone_bytes(result.plaintext[:result.plaintext_len]))
+	preview_fetch(ui, client, model_hover)
 }
 
 // Click a source tile: the full file in the preview modal, which
@@ -655,24 +735,7 @@ handle_code_click :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if att_hover.msg_id != "" || ui.selected < 0 || ui.selected >= len(ui.chats) {
 		return
 	}
-
-	result, ok := fetch_attachment(
-		ui,
-		client,
-		ui.chats[ui.selected].group_id,
-		code_hover.msg_id,
-		code_hover.att,
-	)
-	if !ok {
-		set_status(
-			ui,
-			fmt.aprintf(tr("Couldn't open %s. Please try again."), code_hover.name),
-			.Error,
-		)
-		return
-	}
-	defer marmot.media_download_result_free(result)
-	preview_show(code_hover.name, clone_bytes(result.plaintext[:result.plaintext_len]))
+	preview_fetch(ui, client, code_hover)
 }
 
 @(private)
@@ -688,26 +751,7 @@ handle_pdf_full :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if att_hover.msg_id != "" || ui.selected < 0 || ui.selected >= len(ui.chats) {
 		return
 	}
-	result, ok := fetch_attachment(
-		ui,
-		client,
-		ui.chats[ui.selected].group_id,
-		pdf_full_hover.msg_id,
-		pdf_full_hover.att,
-	)
-	if !ok {
-		set_status(
-			ui,
-			fmt.aprintf(tr("Couldn't open %s. Please try again."), pdf_full_hover.name),
-			.Error,
-		)
-		return
-	}
-	defer marmot.media_download_result_free(result)
-	preview_show(pdf_full_hover.name, clone_bytes(result.plaintext[:result.plaintext_len]))
-	if preview.kind != .Pdf {return}
-	preview.pdf.page = clamp(pdf_full_page, 0, preview.pdf.pages - 1)
-	preview.pdf_fullscreen = true
+	preview_fetch(ui, client, pdf_full_hover, max(pdf_full_page, 0))
 }
 
 // Drop every failed (nil) entry from the image session cache and
@@ -725,50 +769,107 @@ retry_failed_images :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		delete(k)
 	}
 
-	cur_id: string
+	cur_id, cur_group: string
 	cur_att: int
 	rebuild := preview_shown && preview.kind == .Slides
 	if rebuild {
 		cur_id = strings.clone(preview.slides[preview.slide].msg_id, context.temp_allocator)
+		cur_group = strings.clone(preview.slides[preview.slide].group, context.temp_allocator)
 		cur_att = preview.slides[preview.slide].att
 	}
 	load_timeline(client, ui)
 	if rebuild {
-		preview_show_slides(ui, cur_id, cur_att)
+		preview_show_slides(ui, cur_id, cur_att, cur_group)
 	}
 }
 
 // SDL owns the clipboard offer on every desktop. Keep the bytes alive until
 // its cleanup callback instead of writing decrypted images to a temp file.
+// A picture is offered as its own format and as PNG: Chromium, Electron
+// and DinOS take only image/png from other apps, so a copied JPEG would
+// otherwise never paste there. Converting a phone photo takes a decode and
+// an encode, so a worker does it while the toast shows progress.
 @(private = "file")
 copy_preview_image :: proc(ui: ^Ui_State, client: ^marmot.Client) {
-	bytes := preview.bytes
-	name := preview.name
-	result: ^marmot.Media_Download_Result
-	if preview.kind == .Slides {
-		s := &preview.slides[preview.slide]
-		if s.tex == nil || ui.selected < 0 || ui.selected >= len(ui.chats) {
-			return
-		}
-		ok: bool
-		result, ok = fetch_attachment(ui, client, ui.chats[ui.selected].group_id, s.msg_id, s.att)
-		if !ok {
+	if job := clipboard_copy; job != nil {
+		clipboard_copy_progress(ui, job.name)
+		return
+	}
+	if preview.kind != .Slides {
+		preview_copy_bytes(ui, preview.name, preview.bytes)
+		return
+	}
+	s := &preview.slides[preview.slide]
+	if s.tex == nil || ui.selected < 0 || ui.selected >= len(ui.chats) {
+		return
+	}
+	if !fetch_running(.Copy) {
+		pick := Att_Pick{s.group, s.msg_id, s.att, s.name}
+		job := fetch_start(ui, client, .Copy, pick)
+		if job == nil {
 			toast(ui, fmt.tprintf(tr("Couldn't copy %s. Please try again."), s.name))
 			return
 		}
-		bytes = result.plaintext[:result.plaintext_len]
-		name = s.name
+		clipboard_copy_progress(ui, s.name)
+		job.busy_toast = strings.clone(ui.toast)
+		return
 	}
-	defer if result != nil {
-		marmot.media_download_result_free(result)
-	}
+	clipboard_copy_progress(ui, s.name)
+}
 
+// Offers a copy of an image's bytes to the clipboard, converting it to PNG
+// on a worker when it isn't one.
+@(private)
+preview_copy_bytes :: proc(ui: ^Ui_State, name: string, bytes: []u8) {
 	offer := new(Clipboard_Image)
 	offer.allocator = context.allocator
-	offer.bytes = make([]u8, len(bytes))
-	copy(offer.bytes, bytes)
-	mime := strings.clone_to_cstring(image_mime(name), context.temp_allocator)
-	if !sdl.SetClipboardData(clipboard_image_data, clipboard_image_free, offer, &mime, 1) {
+	offer.original = make([]u8, len(bytes))
+	copy(offer.original, bytes)
+	offer.mime = image_sniff_mime(bytes)
+	if offer.mime == "image/png" {
+		clipboard_image_offer(ui, offer, name)
+		return
+	}
+	job := new(Clipboard_Copy)
+	job.offer, job.name, job.allocator = offer, strings.clone(name), context.allocator
+	clipboard_copy = job
+	append(&send_threads, thread.create_and_start_with_poly_data(job, clipboard_copy_worker))
+	clipboard_copy_progress(ui, name)
+}
+
+@(private = "file")
+clipboard_copy_progress :: proc(ui: ^Ui_State, name: string) {
+	toast(ui, fmt.tprintf(tr("Preparing %s for the clipboard…"), name))
+	ui.toast_busy = true
+}
+
+@(private = "file")
+Clipboard_Image :: struct {
+	original:  []u8,
+	mime:      cstring, // the original's type (static); nil when unrecognized
+	png:       []u8, // converted copy; nil when the original is PNG or conversion failed
+	allocator: mem.Allocator,
+}
+
+// Hand the offer to SDL, which owns it from here on.
+@(private = "file")
+clipboard_image_offer :: proc(ui: ^Ui_State, offer: ^Clipboard_Image, name: string) {
+	mimes: [2]cstring
+	n := 0
+	if offer.mime != nil {mimes[n] = offer.mime; n += 1}
+	if offer.png != nil {mimes[n] = "image/png"; n += 1}
+	if n == 0 {
+		clipboard_image_free(offer)
+		toast(ui, fmt.tprintf(tr("Couldn't copy %s. Please try again."), name))
+		return
+	}
+	if !sdl.SetClipboardData(
+		clipboard_image_data,
+		clipboard_image_free,
+		offer,
+		raw_data(mimes[:]),
+		uint(n),
+	) {
 		// SDL takes ownership before invoking the platform backend, even
 		// when that backend fails. Clearing runs its cleanup exactly once.
 		_ = sdl.ClearClipboardData()
@@ -779,17 +880,17 @@ copy_preview_image :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 }
 
 @(private = "file")
-Clipboard_Image :: struct {
-	bytes:     []u8,
-	allocator: mem.Allocator,
-}
-
-@(private = "file")
 clipboard_image_data :: proc "c" (userdata: rawptr, mime: cstring, size: ^uint) -> rawptr {
 	if mime == nil || size == nil {return nil}
 	offer := (^Clipboard_Image)(userdata)
-	size^ = uint(len(offer.bytes))
-	return raw_data(offer.bytes)
+	bytes: []u8
+	if offer.mime != nil && mime == offer.mime {
+		bytes = offer.original
+	} else if mime == "image/png" {
+		bytes = offer.png
+	}
+	size^ = uint(len(bytes))
+	return raw_data(bytes)
 }
 
 @(private = "file")
@@ -797,24 +898,89 @@ clipboard_image_free :: proc "c" (userdata: rawptr) {
 	context = runtime.default_context()
 	offer := (^Clipboard_Image)(userdata)
 	allocator := offer.allocator
-	delete(offer.bytes, allocator)
+	delete(offer.original, allocator)
+	delete(offer.png, allocator)
 	free(offer, allocator)
 }
 
-// Clipboard MIME from the attachment name; the helpers advertise it to
-// paste targets.
+// Clipboard type from the bytes' signature, which a misnamed attachment
+// can't fool. Nil for a format paste targets don't name.
 @(private = "file")
-image_mime :: proc(name: string) -> string {
-	lower := strings.to_lower(name, context.temp_allocator)
+image_sniff_mime :: proc(bytes: []u8) -> cstring {
+	s := string(bytes)
 	switch {
-	case strings.has_suffix(lower, ".jpg") || strings.has_suffix(lower, ".jpeg"):
+	case strings.has_prefix(s, "\x89PNG\r\n\x1a\n"):
+		return "image/png"
+	case strings.has_prefix(s, "\xff\xd8\xff"):
 		return "image/jpeg"
-	case strings.has_suffix(lower, ".webp"):
+	case strings.has_prefix(s, "GIF87a") || strings.has_prefix(s, "GIF89a"):
+		return "image/gif"
+	case len(s) >= 12 && s[:4] == "RIFF" && s[8:12] == "WEBP":
 		return "image/webp"
-	case strings.has_suffix(lower, ".bmp"):
+	case strings.has_prefix(s, "BM"):
 		return "image/bmp"
 	}
-	return "image/png"
+	return nil
+}
+
+// The PNG conversion under way; one at a time. The worker fills
+// offer.png, then the UI thread hands the offer to SDL.
+@(private = "file")
+Clipboard_Copy :: struct {
+	offer:     ^Clipboard_Image,
+	name:      string, // owned
+	allocator: mem.Allocator,
+	done:      bool, // atomic
+}
+
+@(private = "file")
+clipboard_copy: ^Clipboard_Copy
+
+@(private = "file")
+clipboard_copy_worker :: proc(job: ^Clipboard_Copy) {
+	context.allocator = job.allocator
+	defer {
+		free_all(context.temp_allocator)
+		sync.atomic_store(&job.done, true)
+		frame_wake()
+	}
+	job.offer.png = clipboard_image_png(job.offer.original, job.allocator)
+}
+
+@(private)
+clipboard_image_png :: proc(original: []u8, allocator: mem.Allocator) -> []u8 {
+	image := rl.LoadImageFromMemory(
+		"",
+		raw_data(original),
+		i32(len(original)),
+		vector_edge = rl.IMAGE_VECTOR_MAX,
+	)
+	if image.data == nil {return nil}
+	defer rl.UnloadImage(image)
+	// PNG readers ignore EXIF, so turn the pixels the way the photo shows.
+	if !photo_apply_orientation(&image, photo_orientation(original)) {return nil}
+	return image_png(image, allocator)
+}
+
+@(private)
+clipboard_copy_drain :: proc(ui: ^Ui_State) {
+	job := clipboard_copy
+	if job == nil || !sync.atomic_load(&job.done) {return}
+	clipboard_copy = nil
+	clipboard_image_offer(ui, job.offer, job.name)
+	delete(job.name)
+	free(job)
+}
+
+// Teardown, after send_threads are joined.
+@(private)
+clipboard_copy_stop :: proc() {
+	job := clipboard_copy
+	if job == nil {return}
+	clipboard_copy = nil
+	clipboard_image_free(job.offer)
+	delete(job.name)
+	free(job)
 }
 
 preview_close :: proc() {
@@ -833,6 +999,7 @@ preview_close :: proc() {
 			video_view_free(preview.vid)
 		}
 	}
+	if preview.pdf != nil {preview_pdf_close(owned = preview.attachment.msg_id == "")}
 	if preview.attachment.msg_id == "" {
 		if preview.mesh != nil {stl_view_free(preview.mesh)}
 		if preview.gc != nil {gcode_view_free(preview.gc)}
@@ -840,11 +1007,10 @@ preview_close :: proc() {
 		if preview.txt != nil {txt_view_free(preview.txt)}
 		if preview.code != nil {code_view_free(preview.code)}
 		if preview.font != nil {ttf_view_free(preview.font)}
-	} else if preview.pdf != nil {
-		preview_pdf_close()
 	}
 	rl.UnloadTexture(preview.tex)
 	for s in preview.slides {
+		delete(s.group)
 		delete(s.msg_id)
 		delete(s.name)
 		delete(s.key)
@@ -857,8 +1023,8 @@ preview_close :: proc() {
 	}
 	clear(&original_textures)
 	blocks_free(preview.message_blocks)
-	if model_load != nil {
-		model_load_drop()
+	if preview_load != nil {
+		preview_load_drop()
 	} else if !preview.vid_shared {
 		delete(preview.bytes)
 	}
@@ -933,13 +1099,17 @@ preview_modal :: proc(ui: ^Ui_State) {
 			},
 			) {
 				if nendo.box(nendo.id("PvHeadPad"))({width = nendo.grow()}) {}
-				if preview.kind == .Message && ui.prefs.tts_enabled {
+				if TTS_AVAILABLE && preview.kind == .Message && ui.prefs.tts_enabled {
 					micro_button("PvRead", tr("Read aloud"))
 				}
 				if preview.kind == .Code && preview.attachment.msg_id == "" {
 					micro_button("PvCopyCode", tr("Copy"))
 				}
-				stored := !slides || preview.slides[preview.slide].msg_id != ""
+				// Nothing to save until a download lands.
+				stored :=
+					(!slides || preview.slides[preview.slide].msg_id != "") &&
+					preview.kind != .Downloading &&
+					!(preview.kind == .Attachment_Failed && preview.attachment.msg_id == "")
 				if stored &&
 				   (preview.kind == .Image ||
 						   (slides && preview.slides[preview.slide].tex != nil)) {
@@ -1273,19 +1443,14 @@ preview_modal :: proc(ui: ^Ui_State) {
 
 			case .Pdf:
 				view := preview.pdf
-				shared := preview.attachment.msg_id != ""
 				dpi := rl.GetWindowScaleDPI()
 				size :=
 					full ? rl.Vector2{f32(rl.GetScreenWidth()) * dpi.x, f32(rl.GetScreenHeight()) * dpi.y} : rl.Vector2{}
-				if shared {
-					preview_pdf_poll()
-					if preview.pdf_raster.pages > 0 {view = &preview.pdf_raster}
-					if pdf_preview_load == nil && preview.pdf_size != size {
-						preview_pdf_start(view.page, size)
-					}
-				} else if view.max_size != size {
-					view.max_size = size
-					pdf_render_page(view)
+				// Pages and sizes past the first render on a worker.
+				preview_pdf_poll()
+				if preview.pdf_raster.pages > 0 {view = &preview.pdf_raster}
+				if pdf_preview_load == nil && preview.pdf_size != size {
+					preview_pdf_start(view.page, size)
 				}
 				pending := pdf_preview_load != nil
 				if pending {
@@ -1332,10 +1497,6 @@ preview_modal :: proc(ui: ^Ui_State) {
 								align = {x = .Center, y = .Center},
 							},
 							) {
-								if !shared && prev && hovered() {
-									pdf_flip_hover = view
-									pdf_flip_dir = -1
-								}
 								nendo.text(
 									"<",
 									{
@@ -1357,10 +1518,6 @@ preview_modal :: proc(ui: ^Ui_State) {
 								align = {x = .Center, y = .Center},
 							},
 							) {
-								if !shared && next && hovered() {
-									pdf_flip_hover = view
-									pdf_flip_dir = 1
-								}
 								nendo.text(
 									">",
 									{
@@ -1493,6 +1650,31 @@ preview_modal :: proc(ui: ^Ui_State) {
 					}
 				}
 
+			case .Preparing:
+				nendo.text(
+					fmt.tprintf(tr("Preparing %s…"), arc_short_name(preview.name)),
+					{font = FONT_BODY, size = 13, color = TEXT},
+				)
+				busy_bar("PvPrepareBusy")
+
+			case .Downloading:
+				phase := fetch_open_phase(ui.account_ref)
+				pattern := N_("Finding %s in the chat…")
+				switch phase {
+				case .Find:
+				case .Cache:
+					pattern = N_("Checking this device for %s…")
+				case .Download:
+					pattern = N_("Downloading and decrypting %s…")
+				}
+				name := arc_short_name(preview.name)
+				nendo.text(
+					fmt.tprintf(tr(pattern), name),
+					{font = FONT_BODY, size = 13, color = TEXT},
+				)
+				steps := [?]string{N_("Find attachment"), N_("Check cache"), N_("Download")}
+				loading_stages("PvDownloadSteps", int(phase), steps[:])
+
 			case .Attachment_Loading:
 				nendo.text(tr("Loading…"), {font = FONT_BODY, size = 13, color = TEXT})
 				busy_bar("PvAttachmentBusy")
@@ -1600,7 +1782,7 @@ handle_preview :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if !preview_shown {
 		return
 	}
-	preview_model_poll()
+	preview_load_poll()
 	if rl.IsKeyPressed(.ESCAPE) {
 		preview_close()
 		return
@@ -1613,7 +1795,7 @@ handle_preview :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		}
 		return
 	}
-	if preview.kind == .Pdf && preview.attachment.msg_id != "" && pdf_preview_load == nil {
+	if preview.kind == .Pdf && pdf_preview_load == nil {
 		view := preview.pdf_raster.pages > 0 ? &preview.pdf_raster : preview.pdf
 		step := clicked("PvPdfPrev") ? -1 : clicked("PvPdfNext") ? 1 : 0
 		next := clamp(view.page + step, 0, view.pages - 1)
@@ -1750,17 +1932,14 @@ handle_preview :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 	if nendo.pointer_over(nendo.id("PvSave")) {
 		if preview.attachment.msg_id != "" {
-			start_att_save(preview.attachment)
+			start_att_save(ui, client, preview.attachment)
 		} else if preview.kind == .Slides {
 			if ui.selected >= 0 && ui.selected < len(ui.chats) {
 				s := &preview.slides[preview.slide]
 				start_att_save(
-					{
-						group = ui.chats[ui.selected].group_id,
-						msg_id = s.msg_id,
-						index = s.att,
-						name = s.name,
-					},
+					ui,
+					client,
+					{group = s.group, msg_id = s.msg_id, index = s.att, name = s.name},
 				)
 			}
 		} else {

@@ -1,15 +1,8 @@
-# Flatpak manifest. Builds the app from this checkout inside the GNOME
-# 50 SDK and installs it with scripts/install-tree.sh, so the /app tree
+# Flatpak manifest. Builds the app from this checkout inside the Freedesktop
+# 25.08 SDK and installs it with scripts/install-tree.sh, so the /app tree
 # is the same usr/bin + usr/lib/whitenoise-linux + usr/share/whitenoise-linux
 # layout the AppImage carries (res_dir and helper_path in app/paths.odin
 # resolve it relative to the binary).
-#
-# The GNOME runtime is the freedesktop 25.08 runtime plus the GNOME
-# platform, which is what ships webkit2gtk-4.1 (and the GTK3 it needs):
-# scripts/build.sh then produces wn-webview and webxdc apps run inside the
-# sandbox. The freedesktop runtime has no WebKitGTK, and building it as
-# a module here would cost an hour of CI per release. The 25.08 base
-# provides the llvm21 SDK extension below.
 #
 # The SDK ships SDL 3.2; GPU render states require SDL 3.4 or newer,
 # built below. It also ships libarchive, curl, cairo, glib and ffmpeg.
@@ -19,7 +12,8 @@
 # or Vulkan.
 #
 # The app module needs network at build time: scripts/build.sh clones the
-# pinned mdk/ufbx/bragi revisions and cargo fetches marmot-c's crates.
+# pinned mdk/ufbx/bragi revisions and cargo fetches the crates of marmot-c
+# and svg-decoder.
 # That rules Flathub out as-is; this manifest targets a self-published
 # bundle (release.yml) and local `flatpak-builder` runs:
 #
@@ -29,9 +23,9 @@
 # Not in the sandbox: "Launch at login", which writes an autostart
 # entry the host never sees.
 app-id: dev.ipf.whitenoise
-runtime: org.gnome.Platform
-runtime-version: "50"
-sdk: org.gnome.Sdk
+runtime: org.freedesktop.Platform
+runtime-version: "25.08"
+sdk: org.freedesktop.Sdk
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.llvm21
 command: whitenoise
@@ -46,7 +40,7 @@ finish-args:
   # SDL names the window after the executable ("whitenoise"); the shell
   # needs the app id to match the exported desktop entry and its icon.
   - --env=SDL_APP_ID=dev.ipf.whitenoise
-  # Desktop alerts go through notify-send; links and the data folder
+  # Desktop alerts use D-Bus; links and the data folder
   # through xdg-open, which the runtime routes to the portal.
   - --talk-name=org.freedesktop.Notifications
   - --talk-name=org.kde.StatusNotifierWatcher
@@ -156,8 +150,8 @@ modules:
       - mkdir -p /app/odin && cp -r . /app/odin/
     sources:
       - type: archive
-        url: https://github.com/odin-lang/Odin/releases/download/dev-2026-10/odin-linux-amd64-dev-2026-10.tar.gz
-        sha256: c3c8b095621fd0c75f7f73e3a0829f1b4d45324225f20ba11ed8dc4da310a8ab
+        url: https://github.com/odin-lang/Odin/releases/download/dev-2026-12/odin-linux-amd64-dev-2026-12.tar.gz
+        sha256: ba6a84b22abf05827792352b859a573ddca5c25c7fd1743ca9194609b11fec01
 
   - name: whitenoise-linux
     buildsystem: simple

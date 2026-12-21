@@ -33,6 +33,7 @@ speech_test_process :: proc() -> (os.Process, ^os.File, bool) {
 
 @(test)
 tts_controls :: proc(t: ^testing.T) {
+	if !test_available(TTS_AVAILABLE) {return}
 	prefs: Prefs
 	testing.expect(
 		t,
@@ -62,15 +63,29 @@ tts_controls :: proc(t: ^testing.T) {
 	}
 	defer os.close(pipe)
 	ui.tts = {
-		child   = child,
-		file    = file,
-		account = strings.clone("previous-account"),
+		child         = child,
+		file          = file,
+		account       = strings.clone("previous-account"),
+		download_only = true,
 	}
 	defer tts_stop(&ui)
 	ui.account_ref = "previous-account"
+	tts_download(&ui)
+	testing.expect(t, ui.tts.file == file && ui.tts.child.pid == child.pid)
+	ui.prefs.tts_voice = 7
+	tts_read(&ui, "Preview while the model downloads.")
+	testing.expect(t, ui.tts.file == file && ui.tts.child.pid == child.pid)
+	testing.expect_value(t, ui.tts.pending.voice, 7)
+	tts_stop(&ui, keep_download = true)
+	testing.expect(t, ui.tts.file == file && ui.tts.pending.text == "")
 	testing.expect_value(t, helper_write_string(file, "D\x02\x32"), 3)
 	tts_tick(&ui)
 	testing.expect(t, ui.tts.status == 'D' && ui.tts.model == 2 && ui.tts.percent == 50)
+	testing.expect_value(t, helper_write_string(file, "G\x00\x00"), 3)
+	tts_tick(&ui)
+	for ready in ui.tts.ready {testing.expect(t, ready)}
+	tts_read(&ui, "Do not carry this to another account.")
+	testing.expect(t, ui.tts.pending.text != "")
 	ui.account_ref = "next-account"
 	// Account changes must kill and reap work, even when no result is ready.
 	tts_tick(&ui)

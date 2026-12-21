@@ -72,14 +72,15 @@ chat_row_preview :: proc(
 	is_blocked := !mine && last.sender != nil && blocked[string(last.sender)]
 	raw := last.plaintext != nil ? string(last.plaintext) : ""
 	class := record_class(last.kind, raw)
+	hold_media := row.pending_confirmation || row.self_membership != .MEMBER
 	if class == .System && last.group_system != nil {
-		return {text = rail_preview(system_text(client, last.group_system))}, nil
+		return {text = rail_preview(system_text(hold_media ? nil : client, last.group_system))}, nil
 	}
 	if is_blocked || (class != .Message && class != .Unsupported) {
 		page := page
 		owned := page == nil
 		if owned {page = window_preview(client, account_ref, row)}
-		phrased, system := preview_text(client, page, account_ref, blocked, mode)
+		phrased, system := preview_text(client, page, account_ref, blocked, mode, hold_media)
 		// Profile labels use UI-owned caches. Only these fallback pages
 		// survive worker preparation, to be phrased on UI adoption.
 		if system && mode == .Worker {return {}, page}
@@ -167,6 +168,7 @@ preview_text :: proc(
 	account_ref: string,
 	blocked: map[string]bool,
 	mode: Chat_Preview_Mode,
+	hold_media: bool,
 ) -> (
 	text: string,
 	system: bool,
@@ -181,8 +183,10 @@ preview_text :: proc(
 		case .System:
 			if record.group_system == nil {continue}
 			if mode == .Worker {return "", true}
-			return strings.clone(system_text(client, record.group_system), context.temp_allocator),
-				true
+			return strings.clone(
+				system_text(hold_media ? nil : client, record.group_system),
+				context.temp_allocator,
+			), true
 		case .Theme, .Webxdc, .Agent_Item, .Hidden, .Modifier:
 			// MDK does not count agent items as chat-list activity.
 			continue

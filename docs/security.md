@@ -10,7 +10,7 @@ This page covers the vault, remote-signer accounts, the password check, and the 
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../assets/docs/security-boundaries-narrow-dark.svg">
   <source media="(max-width: 600px)" srcset="../assets/docs/security-boundaries-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="../assets/docs/security-boundaries-dark.svg">
-  <img alt="Three trust zones. The main process holds vault.db with every secret sealed, no OS keyring and no plaintext key; on OpenBSD it unveils only the data, settings and Downloads directories, pledges network, display and audio, and has no exec promise. Prestarted brokers launch only the frozen wn-* helper paths, or run curl, notifications and file dialogs under an inherited locked policy. Helpers wn-image, wn-pdf, wn-archive, wn-mesh, wn-fbx, wn-math, wn-nes and wn-font parse untrusted bytes with a 1 GiB memory limit, stdio pipes and no inherited environment." src="../assets/docs/security-boundaries-light.svg" width="880">
+  <img alt="Three trust zones. The main process holds vault.db with every secret sealed, no OS keyring and no plaintext key; on OpenBSD it unveils only the data, settings and Downloads directories, pledges network, display and audio, and has no exec promise. Prestarted brokers launch only the frozen wn-* helper paths, or run file dialogs under an inherited locked policy. Helpers wn-image, wn-pdf, wn-archive, wn-mesh, wn-fbx, wn-math, wn-nes and wn-font parse untrusted bytes with a 1 GiB memory limit, stdio pipes and no inherited environment." src="../assets/docs/security-boundaries-light.svg" width="880">
 </picture>
 
 ## Where your keys live
@@ -64,7 +64,7 @@ The main process locks `unveil()` and enters `pledge()` after opening the displa
 | `exec` | No promise |
 
 - **MDK stays inside the data tree.** It anchors directory creation inside the unveiled data tree and does not require opening `/`.
-- **Brokers start processes instead.** A prestarted broker launches only the frozen `wn-*` helper paths, with fixed decoder arguments and an empty decoder environment. A separate broker runs curl, notifications and file dialogs with an inherited, locked policy.
+- **Brokers start processes instead.** A prestarted broker launches only the frozen `wn-*` helper paths, with fixed decoder arguments and an empty decoder environment. A separate broker runs file dialogs with an inherited, locked policy.
 - **Display credentials get a private home.** They are copied into a private runtime home, removed with its GTK state on normal shutdown. Forced termination can leave that private directory behind.
 - **Some desktop actions change.** Links offer Copy link, storage offers Copy path instead of Open folder, and Launch at login is not offered.
 - **Websocket fetching remains in-process.** Frame lengths are checked against the remaining response capacity without adding untrusted lengths, including across fragmented messages.
@@ -87,7 +87,7 @@ SDL is built from its pin without SysV shared memory and linked statically. GTK 
 
 Untrusted file formats are parsed in separate `wn-*` processes. The app sends input over private pipes and validates every reply. A missing helper or failed decode has no in-process fallback.
 
-- **`wn-image`** decodes still images, including header probes for card, sticker and model-texture budgets.
+- **`wn-image`** decodes still images and draws SVG, including header probes for card, sticker and model-texture budgets.
 - **`wn-archive`** lists and extracts archives.
 - **`wn-pdf`** renders PDF pages, one at a time.
 - **`wn-mesh`** parses STL, OBJ, GLB and G-code; **`wn-fbx`** parses FBX and evaluates animation.
@@ -95,7 +95,7 @@ Untrusted file formats are parsed in separate `wn-*` processes. The app sends in
 
 | Helper | Input | Output | Other |
 | --- | --- | --- | --- |
-| <code>wn&#8209;image</code> | 128 MiB | 256 MiB RGBA | 32,768 px per dimension |
+| <code>wn&#8209;image</code> | 128 MiB | 256 MiB RGBA | 32,768 px per dimension; SVG drawn up to 4,096 px |
 | <code>wn&#8209;archive</code> | 128 MiB | 8 MiB listing; 64 MiB per entry | 65,536 headers; 2,000 regular files; 4,096-byte UTF-8 names |
 | <code>wn&#8209;pdf</code> | 128 MiB | 64 MiB RGBA per reply | 10,000 pages; up to 32,768 px or the requested box |
 | <code>wn&#8209;mesh</code> | 128 MiB | 512 MiB flat reply | Two million triangles or toolpath segments |
@@ -109,7 +109,7 @@ Individual callers can impose smaller limits than the table.
 <details>
 <summary><b>Per-helper details, from pixels to cartridges</b></summary>
 
-**`wn-image`.** The app sends compressed bytes and accepts only bounded RGBA pixels. The parent checks the response dimensions, byte count, end of stream and exit status, and kills the helper after ten seconds.
+**`wn-image`.** The app sends compressed bytes and accepts only bounded RGBA pixels. The parent checks the response dimensions, byte count, end of stream and exit status, and kills the helper after ten seconds. Only attachment tiles, the lightbox, and its **Copy image** action request SVG rendering. Profile pictures, group images, emoji, and link cards refuse SVG. resvg is linked only into this helper. It runs no scripts and makes no network requests. `<image>` draws only `data:` URLs, and text uses the embedded Liberation faces rather than host fonts.
 
 **`wn-archive`.** The parent validates every metadata record before publishing it. Neither side writes extracted files to disk. Links and libarchive filters requiring external programs are rejected.
 

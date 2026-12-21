@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:thread"
 import "core:time"
 import "core:unicode"
@@ -42,7 +43,8 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 					   keys_reveal_frames > 0)) {
 		keys_forget(ui)
 	}
-	if ui.settings_profile_return && (ui.page != .Profile || !ui.profile.editing) {
+	if ui.settings_profile_return &&
+	   (ui.page != .Profile || (!ui.profile.editing && !ui.profile_edit_wait)) {
 		ui.settings_profile_return = false
 	}
 	if ui.sticker_open {handle_sticker_panel(ui); return}
@@ -89,22 +91,7 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 
 	if ui.page == .Contacts && !ui.new_chat_open {
-		// Save before a touch leaves the nickname editor.
-		if ui.focus == .Nick &&
-		   mouse_released() &&
-		   !nendo.pointer_over(nendo.id("NickBox")) {save_nickname(ui)}
-		if field_mouse(ui, &ui.nick_input, "NickBox") {
-			ui.focus = .Nick
-		}
-		if ui.focus == .Nick {
-			edit_text(ui, &ui.nick_input)
-			if rl.IsKeyPressed(.ENTER) {
-				save_nickname(ui)
-			}
-			if rl.IsKeyPressed(.ESCAPE) {
-				ui.focus = .Compose
-			}
-		}
+		if handle_contact_nickname(ui) {return}
 		if handle_contact_edit(ui) {return}
 	}
 
@@ -194,6 +181,7 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 
 	for page in Page {
 		if nendo.pointer_over(nendo.id("Nav", u32(page))) {
+			if ui.page == .Contacts && page != .Contacts {contact_nickname_close(ui)}
 			if page == .Settings && ui.page != .Settings {
 				settings_enter(ui, client)
 				ui.settings_scroll_pending = false // restore the workspace's saved scroll
@@ -203,6 +191,7 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				if single_pane() {
 					if page == .Chats {
 						if !phone_detail(ui) {
+							inbox_cursor_clear(ui)
 							for name in tab_scroll_ids(.Chats) {
 								if name == "" {continue}
 								if data := nendo.scroll(nendo.id(name));
@@ -217,6 +206,7 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 					} else if page == .Contacts {
 						reset_profile_view(ui)
 						ui.selected_contact = -1
+						contact_nickname_check(ui)
 					}
 				} else if page == .Chats && rail_narrow(ui) {
 					toggle_rail(ui)
@@ -232,7 +222,7 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			ui.page = page
 			#partial switch page {
 			case .Contacts:
-				load_contacts(client, ui, .Details)
+				contacts_load(ui, client)
 			case .Archived:
 				load_archived(client, ui)
 			case .Profile:
@@ -318,8 +308,7 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				ui.selected_contact = i
 				probe_key_package(ui, client, contact.id_hex)
 				load_contact_relays(ui, client, contact.id_hex)
-				// Seed the nickname editor with the stored value.
-				ed_set(ui, &ui.nick_input, ui.nicknames[contact.id_hex])
+				contact_nickname_close(ui)
 				ui.focus = .Compose
 				return
 			}
@@ -345,7 +334,7 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				// Unblocking restores what block hid, so it goes through
 				// without asking; blocking is the destructive direction.
 				if ui.blocked[contact.id_hex] {
-					unblock_account(ui, client, contact.id_hex)
+					unblock_account(ui, contact.id_hex)
 				} else {
 					confirm_ask(ui, .Block, contact.id_hex, contact_label(ui, contact))
 				}
@@ -358,11 +347,11 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 // Unblocking restores what block hid: their messages show inline again
 // and in rail previews, and a DM with them gets its composer back.
 @(private)
-unblock_account :: proc(ui: ^Ui_State, client: ^marmot.Client, hex: string) {
+unblock_account :: proc(ui: ^Ui_State, hex: string) {
 	key, _ := delete_key(&ui.blocked, hex)
 	delete(key)
 	save_settings(ui)
-	refresh_after_action(ui, client)
+	chat_list_request(ui)
 }
 
 @(private)
@@ -377,6 +366,7 @@ shown_contact :: proc(ui: ^Ui_State) -> (Contact_Ui, bool) {
 @(private)
 view_peer_profile :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	ui.peer_open = false
+	contact_nickname_close(ui)
 	if ui.peer_hex == ui.account_ref && len(ui.account_ref) > 0 {
 		ui.page = .Profile
 		load_profile(client, ui)
@@ -419,7 +409,6 @@ view_peer_profile :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 	probe_key_package(ui, client, ui.peer_hex)
 	load_contact_relays(ui, client, ui.peer_hex)
-	ed_set(ui, &ui.nick_input, ui.nicknames[ui.peer_hex])
 	ui.focus = .Compose
 }
 
@@ -446,22 +435,139 @@ remove_contact :: proc(ui: ^Ui_State, client: ^marmot.Client, hex: string) {
 	job.target = strings.clone(hex); account_job_start(job)
 }
 
+@(private)
+contact_nickname_close :: proc(ui: ^Ui_State) {
+	if ui.focus == .ContactNick {
+		ui.focus = .Compose
+		text_field_live = false
+		touch_field = {}
+	}
+	if ui.contact_nick_peer == "" {return}
+	if text_drag == &ui.contact_nick_input {text_drag = nil}
+	if ui.ed_target == &ui.contact_nick_input {editor_forget(ui)}
+	session_buffer_forget(&ui.contact_nick_input)
+	delete(ui.contact_nick_peer)
+	delete(ui.contact_nick_owner)
+	ui.contact_nick_owner = ""
+	ui.contact_nick_peer = ""
+	ui.contact_nick_press = {}
+	ui.contact_nick_hits = {}
+}
 
-// Persist the nickname editor for the selected contact: empty clears.
-save_nickname :: proc(ui: ^Ui_State) {
+@(private)
+contact_nickname_check :: proc(ui: ^Ui_State) {
+	if ui.contact_nick_peer == "" && ui.focus != .ContactNick {return}
 	contact, found := shown_contact(ui)
-	if !found {return}
-	id := contact.id_hex
-	nick := strings.trim_space(string(ui.nick_input[:]))
-	if nick == ui.nicknames[id] {ui.focus = .Compose; return}
+	if ui.page != .Contacts ||
+	   !found ||
+	   ui.contact_nick_owner != ui.account_ref ||
+	   ui.contact_nick_peer != contact.id_hex {
+		contact_nickname_close(ui)
+	}
+}
+
+// Sample against the visible layout before scrolling or reflow can move either button.
+@(private)
+contact_nickname_sample_click :: proc(ui: ^Ui_State) {
+	hits := &ui.contact_nick_hits
+	hits^ = {}
+	if ui.page != .Contacts || ui.contact_nick_peer == "" {return}
+	down := mouse_pressed()
+	up := rl.IsMouseButtonReleased(.LEFT) || forced_release
+	if !down && !up {
+		hits.over_press =
+			ui.contact_nick_press.action != 0 &&
+			nendo.pointer_over({id = ui.contact_nick_press.action})
+		return
+	}
+	press, release := rl.GetLeftClickPoints()
+	position := nendo.pointer().position
+	actions := [2]nendo.Id{nendo.id("NickSave"), nendo.id("NickCancel")}
+	if down {
+		if up && !forced_press && !forced_release && !test_pointer_on {
+			if _, stationary := rl.GetCoalescedLeftClick(); !stationary {return}
+		}
+		at := forced_press || test_pointer_on ? position : transmute(nendo.Vector2)press / UI_ZOOM
+		hits.down = nendo.pointer_target_at(at, actions[:]).id
+	}
+	if up {
+		at :=
+			forced_release || test_pointer_on ? position : transmute(nendo.Vector2)release / UI_ZOOM
+		hits.up = nendo.pointer_target_at(at, actions[:]).id
+	}
+}
+
+@(private = "file")
+handle_contact_nickname :: proc(ui: ^Ui_State) -> bool {
+	contact, found := shown_contact(ui)
+	if !found {return false}
+	draft := &ui.contact_nick_input
+	if ui.contact_nick_peer == "" &&
+	   nendo.pointer_over(nendo.id("NickBox")) &&
+	   ((rl.TouchActive() ? mouse_released() : mouse_pressed()) ||
+			   rl.IsMouseButtonPressed(.MIDDLE)) {
+		ui.contact_nick_owner = strings.clone(ui.account_ref)
+		ui.contact_nick_peer = strings.clone(contact.id_hex)
+		ed_set(ui, draft, ui.nicknames[contact.id_hex])
+	}
+	if ui.contact_nick_peer != contact.id_hex || ui.contact_nick_owner != ui.account_ref {
+		return false
+	}
+	hits := ui.contact_nick_hits
+	ui.contact_nick_hits = {}
+	pressed := &ui.contact_nick_press
+	left_pressed := mouse_pressed()
+	released := rl.IsMouseButtonReleased(.LEFT) || forced_release
+	if left_pressed {pressed^ = {hits.down, anim_frame}}
+	if anim_frame - pressed.frame > 1 || drag_moved {pressed^ = {}}
+	activated: u32
+	if released {
+		if pressed.action != 0 && hits.up == pressed.action && mouse_released() {
+			activated = hits.up
+		}
+		pressed^ = {}
+	} else if pressed.action != 0 {
+		if left_pressed || hits.over_press {
+			pressed.frame = anim_frame
+		} else {
+			pressed^ = {}
+		}
+	}
+	if hits.down == 0 && activated == 0 && field_mouse(ui, draft, "NickBox", 12) {
+		ui.focus = .ContactNick
+		kb_focus = ""
+	} else if ui.focus == .ContactNick &&
+	   left_pressed &&
+	   (hits.down != 0 || !nendo.pointer_over(nendo.id("NickBox"))) {
+		ui.focus = .Compose
+		touch_field = {}
+		text_field_live = false
+	}
+	if (activated != 0 && activated == nendo.id("NickCancel").id) ||
+	   ((ui.focus == .ContactNick || (ui.focus == .Compose && kb_focus == "")) &&
+			   rl.IsKeyPressed(.ESCAPE)) {
+		contact_nickname_close(ui)
+		return true
+	}
+	if ui.focus == .ContactNick {edit_text(ui, draft)}
+	if activated != 0 || (ui.focus == .ContactNick && rl.IsKeyPressed(.ENTER)) {
+		save_nickname(ui)
+		contact_nickname_close(ui)
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+save_nickname :: proc(ui: ^Ui_State) {
+	id := ui.contact_nick_peer
+	nick := strings.trim_space(string(ui.contact_nick_input[:]))
+	if nick == ui.nicknames[id] {return}
 	old_key, old_value := delete_key(&ui.nicknames, id)
 	delete(old_key); delete(old_value)
-	if len(nick) > 0 {
-		ui.nicknames[strings.clone(id)] = strings.clone(nick)
-	}
+	if nick != "" {ui.nicknames[strings.clone(id)] = strings.clone(nick)}
 	wrap_flush = true
 	save_settings(ui)
-	ui.focus = .Compose
 }
 
 // The runtime applies the timer only if it founds a direct conversation.
@@ -542,13 +648,14 @@ profile_cancel :: proc(ui: ^Ui_State) {
 	if profile_text_pending(ui) {
 		return
 	}
-	if profile_dirty(ui) {confirm_ask(ui, .Discard_Profile, ""); return}
+	if ui.profile.editing && profile_dirty(ui) {confirm_ask(ui, .Discard_Profile, ""); return}
 	ui.focus = .Compose
 	profile_edit_finish(ui)
 }
 
 @(private)
 profile_edit_finish :: proc(ui: ^Ui_State) {
+	ui.profile_edit_wait = false
 	ui.profile.editing = false
 	if !ui.settings_profile_return {return}
 	ui.settings_profile_return = false
@@ -617,13 +724,22 @@ edit_profile_start :: proc(ui: ^Ui_State) {
 	ed_set(ui, &ui.lud16_input, ui.profile.lud16)
 }
 
+@(private)
+request_profile_edit :: proc(ui: ^Ui_State, client: ^marmot.Client) {
+	if ui.profile.editing || (ui.profile.loaded && !ui.profile_pending) {
+		edit_profile_start(ui)
+	} else {
+		ui.profile_edit_wait = true
+		load_profile(client, ui)
+	}
+}
+
 settings_edit_profile :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if client == nil || ui.account_ref == "" {return}
 	keys_forget(ui)
-	load_profile(client, ui)
 	ui.settings_profile_return = true
 	ui.page = .Profile
-	edit_profile_start(ui)
+	request_profile_edit(ui, client)
 }
 
 // Press-phase half of the Profile page: field focus clicks and the
@@ -753,7 +869,7 @@ handle_profile :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		if ui.profile.editing {
 			profile_cancel(ui)
 		} else {
-			edit_profile_start(ui)
+			request_profile_edit(ui, client)
 		}
 		return
 	}
@@ -786,7 +902,7 @@ handle_profile :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		publish_profile(ui, client)
 	}
 
-	if clicked("AddRelayBtn") {
+	if !ui.profile_pending && clicked("AddRelayBtn") {
 		if strings.trim_space(string(ui.relay_input[:])) == "" {
 			ui.focus = .Relay
 			ui.banner_seen = ""
@@ -813,34 +929,13 @@ handle_profile :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 	for relay, i in ui.profile.nip65 {
 		if nendo.pointer_over(nendo.id("RelayRemove", u32(i))) {
-			confirm_ask(ui, .Remove_Relay, relay, relay, i)
+			confirm_ask(ui, .Remove_Relay, relay, relay)
 			return
 		}
 	}
 
-	if clicked("SignOutBtn") {
-		confirm_ask(
-			ui,
-			.Sign_Out,
-			ui.account_ref,
-			account_label(ui, ui.account_ref),
-			account_local(ui) ? 0 : 1,
-		)
-	}
-	if clicked("SignOutWipeBtn") {
-		profile := device_current(ui)
-		linked :=
-			profile == nil ||
-			.Roster not_in profile.known ||
-			(profile.view.roster != nil && profile.view.roster.len != 0)
-		confirm_ask(
-			ui,
-			.Wipe_Account,
-			ui.account_ref,
-			account_label(ui, ui.account_ref),
-			int(linked),
-		)
-	}
+	if clicked("SignOutBtn") {account_ask_sign_out(ui)}
+	if clicked("SignOutWipeBtn") {account_ask_sign_out(ui, wipe = true)}
 }
 
 set_relays :: proc(ui: ^Ui_State, client: ^marmot.Client, relays: []cstring) {
@@ -887,8 +982,15 @@ import_identity_blocking :: proc(
 	return strings.clone(string(summary.account_id_hex)), status, ""
 }
 
-finish_auth :: proc(ui: ^Ui_State, client: ^marmot.Client, hex: string) {
-	after_login(ui, client, hex)
+// list: the account's chat list, read on the sign-in worker, or nil to
+// request one.
+finish_auth :: proc(
+	ui: ^Ui_State,
+	client: ^marmot.Client,
+	hex: string,
+	list: ^Chat_List_Work = nil,
+) {
+	after_login(ui, client, hex, list)
 	remember_account(ui, ui.account_ref)
 }
 
@@ -1057,13 +1159,19 @@ account_departed :: proc(ui: ^Ui_State, client: ^marmot.Client, account: string)
 }
 
 // Land on the signed-in profile selected by boot or authentication.
-after_login :: proc(ui: ^Ui_State, client: ^marmot.Client, active := "") {
+after_login :: proc(
+	ui: ^Ui_State,
+	client: ^marmot.Client,
+	active := "",
+	list: ^Chat_List_Work = nil,
+) {
 	// Discard the empty-pool snapshot taken while account setup was running.
 	ui.health_ok = false
 	health_refresh(ui, client)
 	if ui.location_open {geo_picker_close(ui)}
 	poll_close(ui)
-	keys_forget(ui); close_export(ui); session_string_forget(&ui.profile.nsec)
+	keys_forget(ui); close_export(ui)
+	profile_load_reset(ui)
 	kp_rows_free(&ui.kp_list); ui.kp_fetched = false
 	delete(ui.kp_own_json); ui.kp_own_json = ""
 	timing_start := time.tick_now()
@@ -1076,17 +1184,17 @@ after_login :: proc(ui: ^Ui_State, client: ^marmot.Client, active := "") {
 	if marmot.list_accounts(client, &accounts) == .OK {
 		accounts_adopt(ui, client, accounts)
 		marmot.account_summary_list_free(accounts)
-		account_land(ui, client, active)
+		account_land(ui, active, list)
 	}
 	ui.add_account_open = false
 	ui.settings_profile_return = false
-	ui.profile = {}
+	if ui.page == .Profile || ui.page == .Settings {load_profile(client, ui)}
 }
 
 @(private = "file")
-account_land :: proc(ui: ^Ui_State, client: ^marmot.Client, active: string) {
+account_land :: proc(ui: ^Ui_State, active: string, list: ^Chat_List_Work) {
 	if account_signed_in(ui, active) {
-		finish_account_switch(ui, client, active)
+		finish_account_switch(ui, active, list)
 		ui.accounts_open = false
 	} else if ui.account_ref == "" {
 		ui.accounts_open = len(ui.accounts) != 0 && !accounts_have_tombstones(ui)
@@ -1136,10 +1244,14 @@ handle_accounts :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	// landing on the account closes it.
 	for row, i in ui.signed_out_accounts {
 		if !nendo.pointer_over(nendo.id("AccountRow", u32(len(ui.accounts) + i))) {continue}
-		if account_signing_in() == "" {
+		if account_signing_in() == nil {
 			account_job_start(account_job_new(ui, client, .Sign_In, row.id_hex))
 		}
 		return
+	}
+	if single_pane() {
+		if clicked("SignOutBtn") {account_ask_sign_out(ui); return}
+		if clicked("SignOutWipeBtn") {account_ask_sign_out(ui, wipe = true); return}
 	}
 	if clicked("AddAccountBtn") {
 		ui.accounts_open = false
@@ -1162,8 +1274,11 @@ switch_account :: proc(ui: ^Ui_State, client: ^marmot.Client, account_id: string
 	return true
 }
 
+// Lands on account_id with the chat list its worker read, so the rail
+// never shows another account's rows or an empty frame. A nil list asks
+// drain_live for one.
 @(private)
-finish_account_switch :: proc(ui: ^Ui_State, client: ^marmot.Client, account_id: string) {
+finish_account_switch :: proc(ui: ^Ui_State, account_id: string, list: ^Chat_List_Work) {
 	if profile := ui.devices.profiles[account_id];
 	   profile != nil && (profile.revoked || profile.unlink_check) {return}
 	selected := strings.clone(account_id)
@@ -1174,11 +1289,12 @@ finish_account_switch :: proc(ui: ^Ui_State, client: ^marmot.Client, account_id:
 	devices_refresh_reads(ui)
 	remember_account(ui, selected)
 	gs_check_account(ui)
-	if client != nil {load_chat_list(client, selected, ui)}
+	if list != nil {chat_list_apply(ui, list)} else {chat_list_request(ui)}
 }
 
 @(private = "file")
 account_workspace_clear :: proc(ui: ^Ui_State) {
+	contact_nickname_close(ui)
 	contact_edit_close(ui)
 	contact_store_select("")
 	event_data_close(&ui.event_data)
@@ -1193,6 +1309,7 @@ account_workspace_clear :: proc(ui: ^Ui_State) {
 		stash_staged(ui)
 	}
 	timeline_retire()
+	timeline_cache_clear()
 	append(&retired_messages, ..ui.messages[:]); clear(&ui.messages)
 	messages_rebind(ui); sel_clear(ui)
 	delete(ui.timeline_error); ui.timeline_error = ""
@@ -1200,19 +1317,25 @@ account_workspace_clear :: proc(ui: ^Ui_State) {
 	ui.tl_has_more, ui.tl_has_after = false, false
 	thread_clear(ui)
 	chat_list_revision += 1
+	notes_clear(ui)
+	notes_probes_free(&ui.notes_probes)
+	ui.notes_open_pending = false
 	archive_press_clear(ui)
 	if ui.toast_archive.group != "" {ui.toast_until = 0}
+	undo_clear(ui)
 	chats_replace(&ui.chats, {}); chats_replace(&ui.archived, {})
 	clear(&ui.rail_rows)
+	inbox_cursor_clear(ui)
 	chat_members_free(&ui.chat_members)
 	chat_members_free(&ui.archive_members)
 	ui.chat_folder_reads, ui.archive_folder_reads = {}, {}
-	ui.chat_read_dirty = false
+	ui.chat_list_stale, ui.chat_list_pending = false, false
 	members_clear(ui)
 	ui.selected, ui.row_menu, ui.member_menu, ui.selected_contact = -1, -1, -1, -1
 	ui.show_members, ui.group_files_open, ui.search_open, ui.chat_head_menu =
 		false, false, false, false
 	close_msg_menu(ui)
+	message_details_clear(ui)
 	ui.hist_open, ui.raw_open, ui.enc_open = false, false, false
 	ui.peer_open, ui.qr_open, ui.fwd_open, ui.picker_open, ui.sticker_open =
 		false, false, false, false, false
@@ -1227,21 +1350,27 @@ account_workspace_clear :: proc(ui: ^Ui_State) {
 	if ui.gs_open {gs_close(ui)}
 	if ui.new_chat_open {close_new_chat(ui)}
 	if preview_shown {preview_close()}
-	web_close()
+	close_link_prompt(ui)
 	nes_close()
 	oota_cancel()
 	voice_cancel(); editor_forget(ui); session_buffer_forget(&ui.compose)
+	quick_react_clear(ui)
+	session_string_forget(&ui.quick_react_visible)
+	session_string_forget(&ui.quick_react_visible_group)
 	touch_field = {}
 	compose_keyboard = false
 	ui.focus = .Compose
-	ui.editing, ui.replying = "", ""
+	clear_edit_target(ui)
+	clear_reply(ui)
+	jump_clear(ui)
+	session_string_forget(&ui.gs_flash_id)
+	session_string_forget(&ui.gs_flash_group)
 	photo_cancel(ui)
 	keys_forget(ui); close_export(ui)
-	session_string_forget(&ui.profile.nsec)
 	kp_rows_free(&ui.kp_list); ui.kp_fetched = false
 	delete(ui.kp_own_json); ui.kp_own_json = ""
 
-	ui.profile = {}
+	profile_load_reset(ui)
 	reset_profile_view(ui)
 	clear(&ui.contacts)
 }
@@ -1255,6 +1384,47 @@ error_handler :: proc(errorData: nendo.Error) {
 		return
 	}
 	fmt.eprintfln("nendo: %v: %s", errorData.kind, errorData.text)
+}
+
+@(private = "file")
+append_markdown_link :: proc(
+	links: ^[dynamic]Inline_Link,
+	start, end: int,
+	verdict: ^marmot.Markdown_Link_Verdict,
+) {
+	if links == nil || start == end {return}
+	link := Inline_Link {
+		start = start,
+		end   = end,
+	}
+	if verdict == nil {
+		append(links, link)
+		return
+	}
+	switch verdict.tag {
+	case .INERT:
+	// An empty destination also prevents the renderer from relinking the label.
+	case .IN_APP:
+		url := string(verdict.body.in_app.url)
+		if ref := markdown_in_app_ref(url); ref.kind != .None {
+			link.url = strings.clone(url)
+			link.policy.in_app = true
+		}
+	case .EXTERNAL:
+		external := &verdict.body.external
+		link.url = strings.clone(string(external.url))
+		if external.confirmation_reasons_len != 0 {
+			host := external.display_host
+			if host == nil {
+				link.policy.confirm_site = strings.clone(link.url)
+			} else {
+				ascii, unicode := string(host.ascii), string(host.unicode)
+				link.policy.confirm_site =
+					ascii == unicode ? strings.clone(ascii) : fmt.aprintf("%s (%s)", ascii, unicode)
+			}
+		}
+	}
+	append(links, link)
 }
 
 // Keep font metadata beside visible text, so selection copies no markup.
@@ -1324,38 +1494,42 @@ extract_inlines :: proc(
 			)
 			continue
 		case .LINK:
+			link := &node.body.link
 			extract_inlines(
 				builder,
-				node.body.link.children,
-				node.body.link.children_len,
+				link.children,
+				link.children_len,
 				fonts,
 				font,
-				links,
+				nil,
 				timestamps,
 				timestamp_row,
 				timestamp_cell,
 			)
-			dest := string(node.body.link.dest)
-			if _, _, ok := url_at(dest, 0);
-			   links != nil && ok && strings.builder_len(builder^) > start {
-				append(
-					links,
-					Inline_Link {
-						start = start,
-						end = strings.builder_len(builder^),
-						url = strings.clone(dest),
-					},
-				)
-			}
+			append_markdown_link(links, start, strings.builder_len(builder^), link.verdict)
 			continue
 		case .AUTOLINK:
-			strings.write_string(builder, string(node.body.autolink.url))
+			auto := &node.body.autolink
+			strings.write_string(builder, string(auto.url))
+			text := strings.to_string(builder^)
+			lo := start
+			if links != nil &&
+			   start > 0 &&
+			   text[start - 1] == '@' &&
+			   (len(links^) == 0 || links^[len(links^) - 1].end < start) &&
+			   auto.verdict.tag == .EXTERNAL &&
+			   auto.verdict.body.external.confirmation_reasons_len == 0 {
+				if end, ref := nostr_at(text, start - 1); ref.kind != .None && end == len(text) {
+					lo -= 1
+				}
+			}
+			append_markdown_link(links, lo, len(text), auto.verdict)
 		case .MATH:
 			strings.write_string(builder, string(node.body.math.content))
 			style = FONT_MONO | TEXT_MATH | (font & TEXT_STRIKE)
 		case .IMAGE:
-			// Preserve the destination for clickable links and optional previews.
 			strings.write_string(builder, string(node.body.image.dest))
+			append_markdown_link(links, start, strings.builder_len(builder^), nil)
 		case .NOSTR_MENTION, .NOSTR_URI:
 			strings.write_string(builder, string(node.body.nostr_mention.entity.bech32))
 		case .TIMESTAMP:
@@ -1633,10 +1807,21 @@ convert_blocks :: proc(
 // the UI thread leaves it alone meanwhile.
 @(private = "file")
 Boot_Job :: struct {
-	home:   string,
-	client: ^marmot.Client,
-	status: marmot.Status,
-	error:  string, // marmot's last_error is per thread
+	home:          string,
+	client:        ^marmot.Client,
+	status:        marmot.Status,
+	error:         string, // marmot's last_error is per thread
+	invalid_relay: int,
+}
+
+// Each loaded library reads the environment once. The list belongs to the
+// reload heap, so every unlock reuses it and a dev reload frees it.
+@(private = "file")
+dev_boot: struct {
+	once:          sync.Once,
+	relays:        []cstring,
+	invalid_relay: int,
+	loopback:      bool,
 }
 
 @(private = "file")
@@ -1644,6 +1829,18 @@ boot_worker :: proc(t: ^thread.Thread) {
 	context.allocator = reload_allocator()
 	defer free_all(context.temp_allocator)
 	job := (^Boot_Job)(t.data)
+	sync.once_do(&dev_boot.once, proc() {
+		dev_boot.relays, dev_boot.invalid_relay = boot_relay_list(
+			os.get_env("WN_RELAYS", context.temp_allocator),
+		)
+		dev_boot.loopback = boot_relay_loopback_enabled(
+			os.get_env("WN_ALLOW_LOOPBACK_RELAYS", context.temp_allocator),
+		)
+	})
+	if dev_boot.invalid_relay != 0 {
+		job.invalid_relay = dev_boot.invalid_relay
+		return
+	}
 	relays := DEFAULT_RELAYS
 
 	// The account signing keys land in the vault (vault_gate.odin), not
@@ -1667,6 +1864,19 @@ boot_worker :: proc(t: ^thread.Thread) {
 	when DEVICE_PLATFORM != "" {
 		options.device_platform = DEVICE_PLATFORM
 	}
+	if dev_boot.loopback {options.relay_policy = .ALLOW_LOOPBACK}
+	if dev_boot.relays != nil {
+		relays = dev_boot.relays
+		job.status = marmot.deployment_set_discovery_indexer_relays(
+			deployment,
+			raw_data(relays),
+			len(relays),
+		)
+		if job.status != .OK {
+			job.error = marmot.last_error()
+			return
+		}
+	}
 	job.status = marmot.client_new_with_configuration(
 		strings.clone_to_cstring(job.home),
 		raw_data(relays),
@@ -1680,6 +1890,7 @@ boot_worker :: proc(t: ^thread.Thread) {
 		job.error = marmot.last_error()
 		return
 	}
+	if dev_boot.relays != nil {DEFAULT_RELAYS, ONBOARDING_RELAYS = relays, relays}
 
 	// Configure the destination before startup restores the saved consent.
 	local_timing_bind(job.client)
@@ -1717,6 +1928,14 @@ boot_marmot :: proc(home: string, ui: ^Ui_State) -> ^marmot.Client {
 	client := job.client
 	defer delete(job.error)
 	switch {
+	case job.invalid_relay != 0:
+		delete(ui.login_error)
+		ui.login_error = fmt.aprintf(
+			tr("Couldn't use WN_RELAYS entry %d. Check the relay URL and restart the app."),
+			job.invalid_relay,
+		)
+		fmt.eprintln(ui.login_error)
+		return nil
 	case client == nil:
 		set_status(ui, fmt.aprintf(tr("Runtime failed: %s"), job.error), .Error)
 		return nil
@@ -1733,7 +1952,8 @@ boot_marmot :: proc(home: string, ui: ^Ui_State) -> ^marmot.Client {
 
 	// Open on the account chosen last. A remote-signer account can't act
 	// until its signer attaches, so boot lands on a local account and
-	// nip46_tick switches over once the attach completes.
+	// nip46_tick switches over once the attach completes. A local signer
+	// attached during boot, so its account opens directly.
 	boot_active := ""
 	accounts: ^marmot.Account_Summary_List
 	if marmot.list_accounts(client, &accounts) == .OK {
@@ -1743,7 +1963,7 @@ boot_marmot :: proc(home: string, ui: ^Ui_State) -> ^marmot.Client {
 			}
 			hex := string(row.account_id_hex)
 			last := hex == ui.prefs.last_account
-			local := row.local_signing && !row.external_signing
+			local := (row.local_signing && !row.external_signing) || local_signer_find(hex) != nil
 			if last && !local {
 				if item := nip46_find(hex); item != nil {
 					item.switch_requested = true
@@ -1755,7 +1975,16 @@ boot_marmot :: proc(home: string, ui: ^Ui_State) -> ^marmot.Client {
 		}
 		accounts_adopt(ui, client, accounts)
 		marmot.account_summary_list_free(accounts)
-		account_land(ui, client, boot_active)
+		// Boot reads the rail in place, behind the splash, so the last chat
+		// can reopen before the first frame. Later reads run on workers.
+		list: Chat_List_Work
+		defer chat_list_free(&list)
+		if account_signed_in(ui, boot_active) {
+			list.client, list.account = client, strings.clone_to_cstring(boot_active)
+			chat_list_snapshot(&list, ui)
+			chat_list_read(&list)
+		}
+		account_land(ui, boot_active, &list)
 	}
 	ui.health_ok = false
 	health_refresh(ui, client)
@@ -1822,7 +2051,7 @@ chat_row_identity :: proc(
 }
 
 // One marmot chat-list row into a UI row; shared by the rail
-// (load_chat_list) and the archive page (load_archived) so both render
+// (chat_list_apply) and the archive page (load_archived) so both render
 // identically (avatar, time, "You:" prefix, delivery tick).
 row_to_ui :: proc(
 	client: ^marmot.Client,
@@ -1831,8 +2060,11 @@ row_to_ui :: proc(
 	previews: map[string]^marmot.Timeline_Page = nil,
 	reading_previews: map[string]Chat_Preview = nil,
 	members: map[string][]string = nil,
+	activity: ^marmot.Chat_List_Row = nil,
 ) -> Chat_Row_Ui {
 	row := &presented.row
+	last_row := activity == nil ? row : activity
+	last := last_row.last_message
 	presentation := &presented.presentation
 	kind, peer := chat_row_identity(presented, account_ref, members)
 	avatar_key := string(row.group_id_hex)
@@ -1867,44 +2099,38 @@ row_to_ui :: proc(
 
 	preview: Chat_Preview
 	mine, blocked: bool
-	if row.last_message != nil {
-		mine = message_is_mine(nil, row.last_message.sender, account_ref)
-		blocked =
-			!mine &&
-			row.last_message.sender != nil &&
-			g_ui != nil &&
-			g_ui.blocked[string(row.last_message.sender)]
+	if last != nil {
+		mine = message_is_mine(nil, last.sender, account_ref)
+		blocked = !mine && last.sender != nil && g_ui != nil && g_ui.blocked[string(last.sender)]
 	}
-	if prepared, read := reading_previews[string(row.group_id_hex)]; read {
+	if prepared, read := reading_previews[string(last_row.group_id_hex)]; read {
 		preview = prepared
 	} else {
 		blocked_senders: map[string]bool
 		if g_ui != nil {blocked_senders = g_ui.blocked}
 		preview, _ = chat_row_preview(
 			client,
-			row,
+			last_row,
 			account_ref,
 			blocked_senders,
-			previews[string(row.group_id_hex)],
+			previews[string(last_row.group_id_hex)],
 		)
 	}
 	if kind == .GROUP &&
 	   !mine &&
 	   !blocked &&
 	   preview.text != "" &&
-	   row.last_message != nil &&
-	   row.last_message.sender != nil &&
-	   record_class(row.last_message.kind, string(row.last_message.plaintext)) == .Message {
+	   last != nil &&
+	   last.sender != nil &&
+	   record_class(last.kind, string(last.plaintext)) == .Message {
 		// A group row names who sent its last message, when that is a message.
-		if sender := sender_label(string(row.last_message.sender)); sender != "" {
+		if sender := sender_label(string(last.sender)); sender != "" {
 			prefix_chat_preview(&preview, fmt.tprintf(tr("%s: %s"), sender, preview.text))
 		}
 	}
 
 	tick := marmot.Delivery_State.NOT_APPLICABLE
-	if row.last_message != nil {
-		tick = row.last_message.delivery_state
-	}
+	if last != nil {tick = last.delivery_state}
 
 	return Chat_Row_Ui {
 		group_id            = strings.clone(string(row.group_id_hex)),
@@ -1915,11 +2141,14 @@ row_to_ui :: proc(
 		title               = strings.clone(title),
 		preview             = strings.clone(preview.text),
 		preview_icon        = preview.icon,
-		at                  = format_activity(row.activity_sort_at),
-		activity_at         = row.activity_sort_at,
+		at                  = format_activity(last_row.activity_sort_at),
+		activity_at         = last_row.activity_sort_at,
 		unread              = row.unread_count,
+		unread_mentions     = row.unread_mention_count,
 		archived            = row.archived,
 		pending             = row.pending_confirmation,
+		departed            = row.self_membership != .MEMBER,
+		reinitialized       = row.lifecycle_state == .REINITIALIZED,
 		accepted            = !row.pending_confirmation && row.self_membership == .MEMBER && !row.leave_request_pending,
 		stable              = row.lifecycle_state == .STABLE,
 		tick                = tick,
@@ -1930,15 +2159,12 @@ row_to_ui :: proc(
 		avatar_url          = strings.clone(avatar_url),
 		avatar_key          = strings.clone(avatar_key),
 		image_hash          = strings.clone(image_hash),
-		// Row badges and the notification gate also honor the app's local mute.
-		muted               = row.muted || (g_prefs != nil && g_prefs.muted_ids[string(row.group_id_hex)]),
+		// The UI thread folds these into the chat's alert choice (chat_notify_mode).
 		native_muted        = row.muted,
 		has_muted_until     = row.has_muted_until_ms,
 		muted_until         = row.muted_until_ms,
-		last_id             = strings.clone(
-			row.last_message != nil && row.last_message.message_id_hex != nil ? string(row.last_message.message_id_hex) : "",
-		),
-		last_kind           = row.last_message != nil ? row.last_message.kind : 0,
+		last_id             = strings.clone(last != nil ? string(last.message_id_hex) : ""),
+		last_kind           = last != nil ? last.kind : 0,
 		last_mine           = mine,
 		last_blocked        = blocked,
 	}
@@ -1966,6 +2192,14 @@ chat_work_row_to_ui :: proc(
 	row: ^marmot.Presented_Chat_Row,
 	previous: map[string]Folder_Async_Facts = nil,
 ) -> Chat_Row_Ui {
+	activity := &row.row
+	if len(job.notes_rows) > 1 && job.notes_rows[0] == activity {
+		for source in job.notes_rows[1:] {
+			if (activity.last_message == nil && source.last_message != nil) ||
+			   ((activity.last_message == nil) == (source.last_message == nil) &&
+					   source.activity_sort_at > activity.activity_sort_at) {activity = source}
+		}
+	}
 	chat := row_to_ui(
 		job.client,
 		row,
@@ -1973,6 +2207,7 @@ chat_work_row_to_ui :: proc(
 		job.previews,
 		job.reading_previews,
 		job.members,
+		activity,
 	)
 	facts := job.folder_facts[chat.group_id] + previous[chat.group_id]
 	chat.unread_mention = .Mention in facts && row.row.unread_mention_count > 0
@@ -1980,34 +2215,15 @@ chat_work_row_to_ui :: proc(
 	return chat
 }
 
-load_chat_list :: proc(client: ^marmot.Client, account_ref: string, ui: ^Ui_State) -> bool {
-	chat_list_revision += 1 // an older background read cannot replace this explicit refresh
-	job := Chat_List_Work {
-		client  = client,
-		account = strings.clone_to_cstring(account_ref),
-	}
-	defer chat_list_free(&job)
-	chat_list_snapshot(&job, ui)
-	// Keep the current facts until the live worker can refresh them.
-	deferred_facts := job.read_facts
-	job.read_facts = {}
-	chat_list_read(&job)
-	chat_list_apply(ui, &job, deferred_facts)
-	return job.err == "" && job.rows != nil
-}
-
 @(private)
-chat_list_apply :: proc(
-	ui: ^Ui_State,
-	job: ^Chat_List_Work,
-	deferred_facts: Folder_Async_Facts = {},
-) {
+chat_list_apply :: proc(ui: ^Ui_State, job: ^Chat_List_Work) {
+	ui.chat_list_pending = false
 	// Adopt the job's member lists even on failure: the flag records that
 	// they were asked for, so a failing read isn't retried every frame.
-	if job.include_archived && job.err == "" {archived_apply(ui, job)}
 	chat_members_free(&ui.chat_members)
 	ui.chat_folder_reads = folder_read_status(job)
 	if job.err != "" {
+		ui.notes_open_pending = false
 		if job.include_archived {ui.archive_folder_reads = ui.chat_folder_reads}
 		set_status(ui, fmt.aprintf(tr("Chat list failed: %s"), job.err), .Error)
 		return
@@ -2021,24 +2237,80 @@ chat_list_apply :: proc(
 	}
 	rows := job.rows
 	if rows == nil {return}
+	notes_probes_free(&ui.notes_probes)
+	ui.notes_probes, job.notes_probes = job.notes_probes, nil
 	selected_group: string
-	search_only := false
+	search_only, held_media := false, false
 	if ui.selected >= 0 && ui.selected < len(ui.chats) {
 		selected := &ui.chats[ui.selected]
 		selected_group = selected.group_id
-		search_only = selected.search_only
+		search_only, held_media = selected.search_only, chat_holds_media(selected^)
 	}
-	previous := chat_facts_previous(ui.chats[:], job.failed_facts + deferred_facts)
+	was_notes := len(notes_sources(ui)) > 0
+	was_incomplete := ui.notes_incomplete
+	notes_changed, reselect: bool
+	if job.notes_complete {
+		primary := len(job.notes_rows) == 0 ? "" : string(job.notes_rows[0].group_id_hex)
+		selected_notes := was_notes
+		for row in job.notes_rows {selected_notes ||= selected_group == string(row.group_id_hex)}
+		reselect = selected_notes && selected_group != primary
+		if reselect {
+			park_conversation(ui)
+			selected_group, search_only = "", false
+		}
+		notes_changed = notes_adopt(ui, job)
+		ui.notes_incomplete = false
+		notes_cache_archive(ui, job)
+	} else {
+		ui.notes_incomplete = true
+		if was_notes {
+			park_conversation(ui)
+			selected_group, search_only = "", false
+			set_status(ui, tr("Couldn't verify your notes. Please try again."), .Error)
+		}
+	}
+	if notes_changed || was_incomplete != ui.notes_incomplete {chat_list_revision += 1}
+	if job.include_archived {
+		archived_apply(ui, job)
+	} else if notes_changed || ui.notes_incomplete {
+		#reverse for chat, i in ui.archived {
+			if !notes_have_group(ui, chat.group_id) {continue}
+			append(&retired_chats, chat)
+			ordered_remove(&ui.archived, i)
+		}
+		if !ui.notes_incomplete && ui.notes_archive.group_id != "" {
+			append(&ui.archived, chat_clone(ui.notes_archive))
+		}
+	}
+	previous := chat_facts_previous(ui.chats[:], job.failed_facts)
 	fresh := make([dynamic]Chat_Row_Ui, 0, int(rows.rows_len))
 	selected_index := -1
+	selected_archive: ^marmot.Presented_Chat_Row
 	for i in 0 ..< rows.rows_len {
-		if rows.rows[i].row.archived {continue}
+		row := &rows.rows[i]
+		group := string(row.row.group_id_hex)
+		if notes_destination(ui, group) != group {continue}
+		if row.row.archived {
+			if search_only &&
+			   group == selected_group &&
+			   (job.include_archived || group == job.open_archive) {
+				selected_archive = row
+			}
+			continue
+		}
+		if ui.notes_incomplete &&
+		   (notes_have_group(ui, group) ||
+				   job.notes_known[group] ||
+				   string(row.row.group_name) == NOTES_TITLE) {continue}
 		chat := chat_work_row_to_ui(job, &rows.rows[i], previous)
 		if selected_group != "" && chat.group_id == selected_group {selected_index = len(fresh)}
 		append(&fresh, chat)
 	}
 	// A read can see an archive before the account worker delivers its result.
-	if selected_group != "" && selected_index < 0 && !search_only {park_conversation(ui)}
+	if !reselect &&
+	   selected_group != "" &&
+	   selected_index < 0 &&
+	   !search_only {park_conversation(ui)}
 	if index := ui.row_menu;
 	   index >= 0 &&
 	   (index >= len(ui.chats) ||
@@ -2049,14 +2321,34 @@ chat_list_apply :: proc(
 	ui.chat_members, job.members = job.members, nil
 	chats_replace(&ui.chats, fresh, fence_reads = true)
 	ui.selected = selected_index
-	if search_only && selected_index < 0 {
+	if reselect {
+		notes_open_selected(ui, job.client)
+	} else if selected_archive != nil {
+		chat := chat_work_row_to_ui(job, selected_archive, previous)
+		chat.search_only = true
+		ui.selected = len(ui.chats)
+		append(&ui.chats, chat)
+	} else if search_only && selected_index < 0 {
 		count := len(ui.chats)
 		gs_keep_open_chat(ui, selected_group)
 		if len(ui.chats) > count {ui.selected = count}
 	}
+	if ui.selected >= 0 {close_reinitialized_composer(ui)}
+	if ui.notes_open_pending {
+		ui.notes_open_pending = false
+		if ui.page == .Chats && !notes_open_selected(ui, job.client) {
+			set_status(ui, tr("Couldn't open your notes. Please try again."), .Error)
+		}
+	} else if ui.selected >= 0 && held_media != chat_holds_media(ui.chats[ui.selected]) {
+		if job.client != nil && !chat_is_dm(ui.chats[ui.selected]) {load_members(job.client, ui)}
+		load_timeline(job.client, ui, string(ui.search_input[:]))
+	} else if notes_changed && (was_notes || len(notes_sources(ui)) > 0) && !reselect {
+		load_timeline(job.client, ui, string(ui.search_input[:]))
+	}
 	ui.my_pic_url = profile_info(job.client, string(job.account)).pic_url
 	queue_group_pics(ui, job.client)
 
+	if notes_changed {gs_notes_updated(ui, job.client)}
 	// Keep the rail-filter flags aligned with the fresh row set.
 	refresh_filter_hits(job.client, ui)
 }

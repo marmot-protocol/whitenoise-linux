@@ -2,11 +2,8 @@
 // mute, mark read/unread, folders, export) plus the folder modal and
 // the rail ordering and folder navigation they drive.
 //
-// marmot's C API exports no per-group pin, mute or mark-unread setter
-// (only marmot_set_group_archived and marmot_mark_timeline_message_read),
-// so those three live in Prefs, keyed by group id. The local mute is
-// folded into the row's `muted` flag in row_to_ui, which is what the
-// notification gate already reads.
+// Pins and manual unread reminders live in Prefs, keyed by group id.
+// Mute is MDK's synced chat mute (chat_notify_mode_choose in notify.odin).
 package main
 
 import "core:fmt"
@@ -215,27 +212,6 @@ folder_icon_draw :: proc(index: int, size: u16, color: nendo.Color) {
 	},
 	) {}
 }
-// Rail order: pinned chats first, each half keeping marmot's activity
-// order. Returns indices into `chats`.
-rail_order :: proc(
-	chats: []Chat_Row_Ui,
-	pinned: map[string]bool,
-	allocator := context.temp_allocator,
-) -> [dynamic]int {
-	order := make([dynamic]int, 0, len(chats), allocator)
-	for chat, i in chats {
-		if pinned[chat.group_id] {
-			append(&order, i)
-		}
-	}
-	for chat, i in chats {
-		if !pinned[chat.group_id] {
-			append(&order, i)
-		}
-	}
-	return order
-}
-
 // Flip a group id in a local set; returns the new state. The removed
 // key's clone is left to the process, like the other local sets here.
 toggle_flag :: proc(set: ^map[string]bool, group_id: string) -> bool {
@@ -301,13 +277,16 @@ chat_row_menu :: proc(ui: ^Ui_State) {
 	},
 	) {
 		if single_pane() {sheet_title(chat.title)}
-		ctx_item(
-			"RowInfo",
-			ICON_SETTINGS,
-			chat_is_dm(chat^) ? tr("Chat settings") : tr("Group settings"),
-		)
+		if !chat_holds_media(chat^) {
+			ctx_item(
+				"RowInfo",
+				ICON_SETTINGS,
+				chat_is_dm(chat^) ? tr("Chat settings") : tr("Group settings"),
+			)
+		}
 		ctx_item("RowPin", ICON_PIN, ui.prefs.pinned[key] ? tr("Unpin") : tr("Pin to top"))
-		ctx_item("RowMute", ICON_BELL_OFF, ui.prefs.muted_ids[key] ? tr("Unmute") : tr("Mute"))
+		muted := chat_notify_mode(ui, chat^, notify_now_ms()) == .Nothing
+		ctx_item("RowMute", ICON_BELL_OFF, muted ? tr("Unmute") : tr("Mute"))
 		if chat.unread > 0 || ui.prefs.unread_ids[key] {
 			ctx_item("RowRead", ICON_ENVELOPE_OPEN, tr("Mark read"))
 		} else {
@@ -315,7 +294,9 @@ chat_row_menu :: proc(ui: ^Ui_State) {
 		}
 		ctx_item("RowFolder", ICON_FOLDER, tr("Move to folder"))
 		ctx_item("RowArchive", ICON_ARCHIVE, tr("Archive"))
-		ctx_item("RowExportHtml", ICON_DOWNLOAD, tr("Export as HTML"))
+		if !chat_holds_media(chat^) {
+			ctx_item("RowExportHtml", ICON_DOWNLOAD, tr("Export as HTML"))
+		}
 		ctx_item("RowExportMd", ICON_DOWNLOAD, tr("Export as Markdown"))
 	}
 	scrollbar(nendo.id("RowMenu"), 11)
@@ -434,6 +415,7 @@ handle_folder_navigation :: proc(ui: ^Ui_State) -> bool {
 	if clicked("ChatViewBtn") {
 		ui.prefs.recent_chats = !ui.prefs.recent_chats
 		ui.chat_folder = ""
+		inbox_cursor_clear(ui)
 		if data := nendo.scroll(nendo.id("ChatList")); data.found {
 			data.position.y = 0
 		}
@@ -1281,9 +1263,10 @@ handle_row_menu :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		return
 	}
 	if nendo.pointer_over(nendo.id("RowMute")) {
-		toggle_flag(&ui.prefs.muted_ids, gid)
-		save_settings(ui)
-		refresh_after_action(ui, client) // row_to_ui folds the flag back in
+		// The quick toggle covers the two ends; Chat settings has all three.
+		chat := ui.chats[index]
+		muted := chat_notify_mode(ui, chat, notify_now_ms()) == .Nothing
+		chat_notify_mode_choose(ui, client, chat, muted ? .All : .Nothing)
 		return
 	}
 	if nendo.pointer_over(nendo.id("RowRead")) {

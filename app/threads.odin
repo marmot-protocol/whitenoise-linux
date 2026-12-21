@@ -23,8 +23,23 @@ import rl "sdlrl"
 
 THREAD_KICK :: f32(26) // px the timeline slides in from on push/pop
 
+@(private)
+Thread_Root :: struct {
+	id, group: string,
+}
+
 thread_cur :: proc(ui: ^Ui_State) -> string {
-	return len(ui.thread_stack) > 0 ? ui.thread_stack[len(ui.thread_stack) - 1] : ""
+	return len(ui.thread_stack) > 0 ? ui.thread_stack[len(ui.thread_stack) - 1].id : ""
+}
+
+@(private)
+thread_source :: proc(ui: ^Ui_State) -> string {
+	return len(ui.thread_stack) > 0 ? ui.thread_stack[len(ui.thread_stack) - 1].group : ""
+}
+
+@(private)
+thread_contains :: proc(ui: ^Ui_State, parent, group: string) -> bool {
+	return parent == thread_cur(ui) && (parent == "" || group == thread_source(ui))
 }
 
 @(private)
@@ -38,12 +53,16 @@ Thread_Placement :: enum {
 @(private)
 thread_placement_state :: proc(ui: ^Ui_State) -> Thread_Placement {
 	if thread_cur(ui) == "" {return .Ready}
-	if !timeline_group_scope(ui, timeline_job) {return .Error}
+	if !timeline_group_scope(ui, timeline_job) ||
+	   !timeline_group_matches(ui, thread_source(ui)) {return .Error}
 	return ui.thread_placement
 }
 
 thread_can_send :: proc(ui: ^Ui_State) -> bool {
-	return thread_placement_state(ui) == .Ready
+	return(
+		thread_placement_state(ui) == .Ready &&
+		!message_group_reinitialized(ui, composer_message_group(ui)) \
+	)
 }
 
 @(private)
@@ -60,22 +79,35 @@ thread_placement_text :: proc(placement: Thread_Placement) -> string {
 }
 
 thread_send_paused :: proc(ui: ^Ui_State) -> bool {
+	group := composer_message_group(ui)
+	if group != "" && message_group_reinitialized(ui, group) {
+		toast(ui, tr(REINITIALIZED_SEND_TEXT))
+		return true
+	}
 	placement := thread_placement_state(ui)
+	if placement == .Ready && group == "" {
+		toast(ui, tr("Original message unavailable"))
+		return true
+	}
 	if placement == .Ready {return false}
 	toast(ui, thread_placement_text(placement))
 	return true
 }
 
-thread_push :: proc(ui: ^Ui_State, root_id: string) {
-	if root_id == thread_cur(ui) {
+thread_push :: proc(ui: ^Ui_State, root_id, source_group: string) {
+	group := message_group(ui, source_group)
+	if group == "" || (source_group == "" && len(notes_sources(ui)) > 1) {return}
+	if root_id == thread_cur(ui) && group == thread_source(ui) {
 		return // the open thread's own root plate can't re-push it
 	}
 	if ui.location_open {geo_picker_close(ui)}
 	poll_close(ui)
 	timestamp_picker_close(ui)
-	append(&ui.thread_stack, strings.clone(root_id))
+	append(&ui.thread_stack, Thread_Root{strings.clone(root_id), strings.clone(group)})
 	thread_check_placement(ui)
-	ui.replying = "" // a reply can't cross into a thread
+	clear_reply(ui)
+	quick_react_new_route(ui)
+	close_reinitialized_composer(ui)
 	ui.scroll_pending = true
 	thread_kick()
 }
@@ -87,13 +119,14 @@ thread_back :: proc(ui: ^Ui_State) {
 	if ui.location_open {geo_picker_close(ui)}
 	poll_close(ui)
 	timestamp_picker_close(ui)
-	delete(ui.jump_id)
-	ui.jump_id = strings.clone(ui.thread_stack[len(ui.thread_stack) - 1])
-	gs_flash_jump(ui, ui.jump_id)
-	delete(ui.thread_stack[len(ui.thread_stack) - 1])
-	pop(&ui.thread_stack)
-	ui.replying = ""
+	root := pop(&ui.thread_stack)
+	jump_set(ui, root.id, root.group)
+	gs_flash_jump(ui, root.id, root.group)
+	delete(root.id); delete(root.group)
+	clear_reply(ui)
+	quick_react_new_route(ui)
 	thread_check_placement(ui)
+	close_reinitialized_composer(ui)
 	ui.scroll_pending = false
 	thread_kick()
 }
@@ -103,11 +136,12 @@ thread_clear :: proc(ui: ^Ui_State) {
 	poll_close(ui)
 	timestamp_picker_close(ui)
 	if len(ui.thread_stack) == 0 {return}
-	for id in ui.thread_stack {
-		delete(id)
+	for root in ui.thread_stack {
+		delete(root.id); delete(root.group)
 	}
 	clear(&ui.thread_stack)
-	ui.replying = ""
+	clear_reply(ui)
+	quick_react_new_route(ui)
 	thread_check_placement(ui)
 }
 
@@ -155,7 +189,7 @@ thread_bar :: proc(ui: ^Ui_State) {
 		}
 		cur := thread_cur(ui)
 		for msg in ui.messages {
-			if msg.id != cur {
+			if msg.id != cur || msg.group != thread_source(ui) {
 				continue
 			}
 			if nendo.box(nendo.id("ThreadSummary"))({width = nendo.grow(), clip = {x = true}}) {
@@ -176,14 +210,14 @@ thread_bar :: proc(ui: ^Ui_State) {
 
 // The root message pinned at the top of a thread view, above the
 // replies, so the sub-conversation keeps its subject in sight.
-thread_root_plate :: proc(ui: ^Ui_State) {
+thread_root_plate :: proc(ui: ^Ui_State, hold_media: bool) {
 	cur := thread_cur(ui)
 	for msg, i in ui.messages {
-		if msg.id != cur {
+		if msg.id != cur || msg.group != thread_source(ui) {
 			continue
 		}
 		ui.timeline_root = i
-		message_row(u32(i), msg)
+		timeline_draw_body(u32(i), msg, .Full, hold_media)
 		if nendo.box(nendo.id("ThreadRootRule"))(
 		{
 			width = nendo.grow(),

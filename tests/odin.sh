@@ -13,31 +13,29 @@ app | app/sdlrl) ;;
 *) usage ;;
 esac
 shift
-isolated=()
-runner_args=()
-if [ "${1:-}" = --isolated ]; then
-  # The names come from the app tests, so a name passed here or a run of
-  # another package would silently test something else.
-  if [ "$package" != app ] || [ $# -ne 1 ]; then
-    usage
-  fi
-  # A test that needs a process of its own opens with
-  # `if !test_isolated("name") {return}`, which skips it in the shared run.
-  # That call is also the list of tests to run alone, so a new one touches
-  # only its own file.
-  mapfile -t isolated < <(
-    grep -ohE 'test_isolated\("[a-z0-9_]+"\)' "$HERE"/tests/app/*.odin | cut -d'"' -f2 | sort -u
-  )
-  set --
-else
-  for ((i = 1; i <= $#; i++)); do
-    if [ "${!i}" = -- ]; then
-      runner_args=("${@:i+1}")
-      set -- "${@:1:i-1}"
-      break
-    fi
+all=false
+focused=()
+flags=()
+runner=false
+for arg in "$@"; do
+  case "$arg" in
+    --isolated) [[ $package == app && $# == 1 ]] || usage; all=true; continue ;;
+    --) $runner && usage; runner=true; continue ;;
+    -define:ODIN_TEST_NAMES=*) $runner && usage; names=${arg#*=}; names=${names%,} ;;
+    -tests:*) $runner || usage; names=${arg#*:} ;;
+    *) $runner && usage; flags+=("$arg"); continue ;;
+  esac
+  [[ $names =~ ^[[:alnum:]_.]+(,[[:alnum:]_.]+)*$ ]] || usage
+  IFS=, read -ra selectors <<<"$names"
+  for name in "${selectors[@]}"; do
+    if [[ $package == app ]]; then name=${name#main.}; else name=${name#sdlrl.}; fi
+    [[ $name =~ ^[[:alnum:]_]+$ ]] || usage
+    [[ " ${focused[*]} " != *" $name "* ]] || usage
+    focused+=("$name")
   done
-fi
+done
+if $runner && ((${#focused[@]} == 0)); then usage; fi
+set -- "${flags[@]}" -define:ODIN_TEST_LOG_STATE_CHANGES=true -define:ODIN_TEST_FANCY=false
 export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-dummy}"
 bash "$HERE/scripts/observability.sh"
 
@@ -65,6 +63,10 @@ Linux)
   # shellcheck disable=SC2086
   [ -n "$clang" ] && lld="$(set -f; $clang -print-prog-name=ld.lld 2>/dev/null || true)"
   if [ -x "$lld" ]; then LINK_ARGS=(-linker:lld "${LINK_ARGS[@]}"); fi
+  case " $* " in *-use-single-module* | *-use-separate-modules*) ;; *)
+    LINK_ARGS=(-use-separate-modules "${LINK_ARGS[@]}")
+    ;;
+  esac
   if [ "${CI:-}" = true ]; then
     # A crashed Odin test can leave a mutex locked in the test runner.
     TEST_COMMAND=(timeout --verbose --kill-after=5s 2m)
@@ -100,20 +102,51 @@ run_isolated() {
   # An outer timeout can signal the whole group. This worker ignores that so
   # it stays alive to cancel and reap its test, which gets the default back.
   trap '' TERM HUP
-  if (trap - TERM HUP; export SDL_VIDEODRIVER=dummy; exec "${TEST_COMMAND[@]}" "$fixture/test" "-tests:$check") >"$log_dir/$check.log" 2>&1; then
-    : >"$log_dir/$check.passed"
+  if (trap - TERM HUP; export SDL_VIDEODRIVER=dummy; exec "${TEST_COMMAND[@]}" "$fixture/test" "-tests:$check") >"$log_dir/$check.log" 2>&1 &&
+     awk -v want="$check" -v expected=isolated -f "$HERE/tests/odin-report.awk" "$log_dir/$check.log" >"$log_dir/$check.row" 2>"$log_dir/$check.err"; then
+    touch "$log_dir/$check.passed"
   fi
 }
 
 run_tests() {
-  "${TEST_COMMAND[@]}" "$fixture/test" "${runner_args[@]}"
-  [ "${#isolated[@]}" -gt 0 ] || return 0
-  local jobs="${WN_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN)}" check duration failed=()
+  local jobs="${WN_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN)}" check failed=() isolated=()
   [ "$jobs" -ge 1 ] 2>/dev/null || jobs=1
   # Two tests capture to the one path WN_FOLDER_CAPTURE names; keep their order.
   [ -z "${WN_FOLDER_CAPTURE:-}" ] || jobs=1
-  log_dir="$(mktemp -d "$HERE/build/odin-test.XXXXXX")"
-  scratch+=("$log_dir")
+  if ((${#focused[@]})); then
+    for check in "${focused[@]}"; do
+      if ! "${TEST_COMMAND[@]}" "$fixture/test" "-tests:$check" 2>&1 |
+          awk -v want="$check" -f "$HERE/tests/odin-report.awk" >>"$manifest"; then
+        failed+=("$check")
+      fi
+    done
+    cat "$manifest"
+    ((${#failed[@]} == 0))
+    return
+  fi
+  local shared="$log_dir/shared.tsv"
+  if ! "${TEST_COMMAND[@]}" "$fixture/test" 2>&1 |
+      awk -f "$HERE/tests/odin-report.awk" >"$shared"; then
+    sort "$shared" >"$manifest"
+    return 1
+  fi
+  if ! awk '$2=="shared" && $3=="passed" {n++} END {exit !n}' "$shared"; then
+    sort "$shared" >"$manifest"
+    echo 'No shared tests executed' >&2
+    return 1
+  fi
+  if ! $all; then
+    sort "$shared" >"$manifest"
+    awk '{n[$2 " " $3]++} END {for (k in n) print n[k], k}' "$manifest"
+    return 0
+  fi
+  awk '$2=="isolated" && $3=="skipped" {print $1}' "$shared" | sort >"$log_dir/queue"
+  mapfile -t isolated <"$log_dir/queue"
+  if ((${#isolated[@]} == 0)); then
+    sort "$shared" >"$manifest"
+    echo 'No isolated tests discovered' >&2
+    return 1
+  fi
   trap 'halt INT' INT
   trap 'halt TERM' TERM
   trap 'halt HUP' HUP
@@ -123,16 +156,20 @@ run_tests() {
   done
   wait
   trap - INT TERM HUP
+  awk '$2!="isolated" || $3!="skipped"' "$shared" >"$log_dir/results"
   for check in "${isolated[@]}"; do
     if [ -e "$log_dir/$check.passed" ]; then
-      duration="$(sed -nE 's/.*Finished 1 test in ([0-9][0-9a-zµ.]*)\. .*/\1/p' "$log_dir/$check.log" | tail -n 1)"
-      if [ -n "$duration" ]; then printf '==> %s ok (%s)\n' "$check" "$duration"; else printf '==> %s ok\n' "$check"; fi
-    else failed+=("$check"); fi
+      cat "$log_dir/$check.row" >>"$log_dir/results"
+    else
+      failed+=("$check")
+      printf '%s\tisolated\tfailed\n' "$check" >>"$log_dir/results"
+      echo "==> $check failed"
+      cat "$log_dir/$check.log"
+      if [ -f "$log_dir/$check.err" ]; then cat "$log_dir/$check.err"; fi
+    fi
   done
-  for check in "${failed[@]}"; do
-    printf '==> %s failed\n' "$check"
-    cat "$log_dir/$check.log"
-  done
+  sort "$log_dir/results" >"$manifest"
+  awk '{n[$2 " " $3]++} END {for (k in n) print n[k], k}' "$manifest"
   [ "${#failed[@]}" -eq 0 ]
 }
 
@@ -144,6 +181,24 @@ cleanup() {
   for dir in "${scratch[@]}"; do rm -rf "$dir"; done
 }
 trap cleanup EXIT
+log_dir="$(mktemp -d "$HERE/build/odin-test.XXXXXX")"
+scratch+=("$log_dir")
+report="${WN_TEST_MANIFEST:-$HERE/build/odin-${package//\//-}.tsv}"
+manifest="$log_dir/manifest"
+echo "==> Test manifest: $report"
+: >"$manifest"
+trap 'if mv -f "$manifest" "$report"; then cleanup; else cleanup; exit 1; fi' EXIT
+awk '
+  /ODIN_TEST_NAMES|WN_PERF/ {
+    print FILENAME ":" FNR ": use test_isolated() instead of compile-time selection"
+    bad = 1
+  }
+  FILENAME !~ /\/client_test[.]odin$/ && /marmot[.]client_new/ {
+    print FILENAME ":" FNR ": use temp_test_client or test_client_open for headless tests"
+    bad = 1
+  }
+  END {exit bad}
+' "$HERE"/tests/app/*.odin >&2
 if [ -n "${WN_ODIN_TEST_BUILD_KEY:-}" ]; then
   source "$HERE/scripts/build-cache.sh"
   printf -v flags '%q ' "$package" "${LINK_ARGS[@]}" "$@"

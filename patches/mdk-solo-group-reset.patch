@@ -1,8 +1,8 @@
 diff --git a/crates/marmot-app/src/runtime/account_worker.rs b/crates/marmot-app/src/runtime/account_worker.rs
-index d9f4216f..d6face94 100644
+index ea2baf138..115224f76 100644
 --- a/crates/marmot-app/src/runtime/account_worker.rs
 +++ b/crates/marmot-app/src/runtime/account_worker.rs
-@@ -547,6 +547,7 @@ pub(crate) enum AccountWorkerCommand {
+@@ -593,6 +593,7 @@ pub(crate) enum AccountWorkerCommand {
      },
      ForgetGroupLocal {
          group_id: GroupId,
@@ -10,7 +10,7 @@ index d9f4216f..d6face94 100644
          respond: oneshot::Sender<Result<bool, AppError>>,
      },
  
-@@ -5110,10 +5111,14 @@ async fn handle_startup_hydration_command(
+@@ -6503,13 +6504,17 @@ async fn handle_startup_hydration_command(
          // is scheduled only after startup sync, so no pass waits to be noted
          // done; the forget drops the group's buffered convergence request
          // with the rest of its state.
@@ -22,29 +22,46 @@ index d9f4216f..d6face94 100644
 +        } => {
              wait.take_up();
              let storage_permit = shared.observer.product().permit();
--            let result = client.forget_group_local(&group_id).await;
-+            let result = forget_group_local(client, &group_id, solo_only).await;
+             let resolved = crate::runtime::run_blocking_in_place(|| {
+                 client.resolve_group_id(&group_id).unwrap_or(group_id)
+             });
+-            let result = client.forget_group_local(&resolved).await;
++            let result = forget_group_local(client, &resolved, solo_only).await;
              if matches!(result, Ok(true)) {
                  publish_app_runtime_group_state_updated(
                      Emit::Quiescent(client),
-@@ -7269,9 +7274,13 @@ fn account_worker_command_future<'a>(
-             let _ = respond_diagnosed(shared, storage_permit.as_ref(), respond, result, client);
-             true
-         }),
--        AccountWorkerCommand::ForgetGroupLocal { group_id, respond } => Box::pin(async move {
--            let result = client.forget_group_local(&group_id).await;
--            if result.is_ok() {
+@@ -9219,7 +9224,11 @@ fn account_worker_command_future<'a>(
+                 true
+             })
+         }
+-        AccountWorkerCommand::ForgetGroupLocal { group_id, respond } => {
 +        AccountWorkerCommand::ForgetGroupLocal {
 +            group_id,
 +            solo_only,
 +            respond,
-+        } => Box::pin(async move {
-+            let result = forget_group_local(client, &group_id, solo_only).await;
-+            if matches!(result, Ok(true)) || (!solo_only && result.is_ok()) {
-                 scheduled_convergence.note_success(&group_id);
-             }
-             if matches!(result, Ok(true)) {
-@@ -8671,6 +8680,26 @@ async fn send_message_on_worker(
++        } => {
+             crate::client::boxed(move || async move {
+                 #[cfg(test)]
+                 let taken = Instant::now();
+@@ -9227,10 +9236,14 @@ fn account_worker_command_future<'a>(
+                     client.resolve_group_id(&group_id).unwrap_or(group_id)
+                 });
+                 #[cfg(test)]
+-                let result = isolation_tests::forget(shared, client, &resolved, taken).await;
++                let result = if solo_only {
++                    forget_group_local(client, &resolved, true).await
++                } else {
++                    isolation_tests::forget(shared, client, &resolved, taken).await
++                };
+                 #[cfg(not(test))]
+-                let result = client.forget_group_local(&resolved).await;
+-                if result.is_ok() {
++                let result = forget_group_local(client, &resolved, solo_only).await;
++                if matches!(result, Ok(true)) || (!solo_only && result.is_ok()) {
+                     scheduled_convergence.note_success(&resolved);
+                 }
+                 if matches!(result, Ok(true)) {
+@@ -11026,6 +11039,26 @@ async fn send_message_on_worker(
      let _ = respond_diagnosed(shared, storage_permit.as_ref(), respond, result, client);
  }
  
@@ -71,7 +88,7 @@ index d9f4216f..d6face94 100644
  pub(super) fn group_roster_after_hydration(
      client: &mut AppClient,
      group_id: &GroupId,
-@@ -10658,6 +10687,7 @@ mod tests {
+@@ -13404,6 +13437,7 @@ mod tests {
          commands
              .try_send(AccountWorkerCommand::ForgetGroupLocal {
                  group_id: group.clone(),
@@ -80,10 +97,10 @@ index d9f4216f..d6face94 100644
              })
              .unwrap();
 diff --git a/crates/marmot-app/src/runtime/account_worker/tests/hydration_request_tests.rs b/crates/marmot-app/src/runtime/account_worker/tests/hydration_request_tests.rs
-index 7e2b4f42..b99422ef 100644
+index b47e1ee97..1402ce911 100644
 --- a/crates/marmot-app/src/runtime/account_worker/tests/hydration_request_tests.rs
 +++ b/crates/marmot-app/src/runtime/account_worker/tests/hydration_request_tests.rs
-@@ -483,6 +483,7 @@ async fn a_hydration_request_behind_a_forget_answers_its_group_gone() {
+@@ -833,6 +833,7 @@ async fn a_hydration_request_behind_a_forget_answers_its_group_gone() {
      commands
          .try_send(AccountWorkerCommand::ForgetGroupLocal {
              group_id: forgotten.clone(),
@@ -92,10 +109,10 @@ index 7e2b4f42..b99422ef 100644
          })
          .unwrap();
 diff --git a/crates/marmot-app/src/runtime/commands.rs b/crates/marmot-app/src/runtime/commands.rs
-index 918ad2c3..210436f0 100644
+index e1c085ccd..1b4dcb501 100644
 --- a/crates/marmot-app/src/runtime/commands.rs
 +++ b/crates/marmot-app/src/runtime/commands.rs
-@@ -1500,15 +1500,37 @@ impl AccountManager {
+@@ -1603,15 +1603,37 @@ impl AccountManager {
              return Ok(changed);
          }
  
@@ -134,10 +151,10 @@ index 918ad2c3..210436f0 100644
      }
  
 diff --git a/crates/marmot-app/src/runtime/mod.rs b/crates/marmot-app/src/runtime/mod.rs
-index aa81f3ce..23bdd5a2 100644
+index 03b1d0bad..051e56330 100644
 --- a/crates/marmot-app/src/runtime/mod.rs
 +++ b/crates/marmot-app/src/runtime/mod.rs
-@@ -2794,6 +2794,16 @@ impl MarmotAppRuntime {
+@@ -2978,6 +2978,16 @@ impl MarmotAppRuntime {
              .await
      }
  
@@ -155,10 +172,10 @@ index aa81f3ce..23bdd5a2 100644
      /// Fresh group traffic may recreate the chat; use `forget_group_local`
      /// to discard an unusable MLS copy and wait for a fresh invitation.
 diff --git a/crates/marmot-app/src/tests.rs b/crates/marmot-app/src/tests.rs
-index 9668455c..dba30aee 100644
+index f72f44c8d..99888fe7f 100644
 --- a/crates/marmot-app/src/tests.rs
 +++ b/crates/marmot-app/src/tests.rs
-@@ -27960,33 +27960,60 @@ fn runtime_forget_group_local_works_without_leaving() {
+@@ -29553,33 +29553,60 @@ fn runtime_forget_group_local_works_without_leaving() {
  async fn runtime_forget_group_local_body() {
      use cgka_traits::storage::GroupStorage;
      let dir = tempfile::tempdir().unwrap();
@@ -206,23 +223,22 @@ index 9668455c..dba30aee 100644
          .operation
          .expect("eligible fixture members");
 -    assert!(runtime.forget_group_local("alice", &group).await.unwrap());
-+    assert!(
+     assert!(
+-        app.group("alice", &hex::encode(group.as_slice()))
 +        runtime
 +            .forget_solo_group_local("alice", &group)
 +            .await
-+            .unwrap()
-+    );
-     assert!(
-         app.group("alice", &hex::encode(group.as_slice()))
              .unwrap()
-             .is_none()
+-            .is_none()
      );
--    assert!(
+     assert!(
 -        app.account_storage("alice")
 -            .unwrap()
 -            .is_group_forgotten(&group)
--            .unwrap()
--    );
++        app.group("alice", &hex::encode(group.as_slice()))
+             .unwrap()
++            .is_none()
+     );
 +    assert!(storage.is_group_forgotten(&group).unwrap());
      assert!(!runtime.forget_group_local("alice", &group).await.unwrap());
 +    assert!(runtime.forget_solo_group_local("alice", &group).await.is_err());
@@ -230,10 +246,10 @@ index 9668455c..dba30aee 100644
  }
  #[test]
 diff --git a/crates/marmot-c/src/commands.rs b/crates/marmot-c/src/commands.rs
-index 2927615a..2c5e9b53 100644
+index b83fb5dcc..d1146aa4b 100644
 --- a/crates/marmot-c/src/commands.rs
 +++ b/crates/marmot-c/src/commands.rs
-@@ -762,6 +762,11 @@ c_cmd! {
+@@ -784,6 +784,11 @@ c_cmd! {
      /// Writes true for a new forget, false if already forgotten.
      async fn marmot_forget_group_local(account_ref: str, group_id_hex: str) -> scalar(bool) = forget_group_local;
  
@@ -246,10 +262,10 @@ index 2927615a..2c5e9b53 100644
      /// `disappearing_message_secs` of `0` disables expiry. Free with
      /// `marmot_send_summary_free`.
 diff --git a/crates/marmot-uniffi/src/commands/group.rs b/crates/marmot-uniffi/src/commands/group.rs
-index 85dc0e85..0af4d48b 100644
+index 5c963540d..e2ebe7c21 100644
 --- a/crates/marmot-uniffi/src/commands/group.rs
 +++ b/crates/marmot-uniffi/src/commands/group.rs
-@@ -409,6 +409,20 @@ fn ensure_can_self_demote_admin(
+@@ -422,6 +422,20 @@ fn ensure_can_self_demote_admin(
      Ok(())
  }
  
@@ -270,3 +286,15 @@ index 85dc0e85..0af4d48b 100644
  #[marmot_uniffi_macros::on_tokio_runtime]
  #[uniffi::export]
  impl Marmot {
+diff --git a/crates/marmot-app/src/runtime/account_worker/tests/isolation_tests.rs b/crates/marmot-app/src/runtime/account_worker/tests/isolation_tests.rs
+index cacc8961f..c57192b9f 100644
+--- a/crates/marmot-app/src/runtime/account_worker/tests/isolation_tests.rs
++++ b/crates/marmot-app/src/runtime/account_worker/tests/isolation_tests.rs
+@@ -869,6 +869,7 @@ async fn forget_waits_for_capacity_without_mutating() {
+         commands
+             .try_send(AccountWorkerCommand::ForgetGroupLocal {
+                 group_id: carol.group.clone(),
++                solo_only: false,
+                 respond,
+             })
+             .unwrap();

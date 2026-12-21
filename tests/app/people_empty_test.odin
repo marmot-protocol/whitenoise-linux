@@ -1,6 +1,6 @@
 // People page empty states: a search with no hits, an empty list and a
 // collapsed list each say something different.
-// Run: tests/odin.sh app -define:ODIN_TEST_NAMES=main.contacts_empty_tells_search_from_none,main.contact_note_follows_list_state
+// Run: tests/odin.sh app -- -tests:main.contacts_empty_tells_search_from_none,main.contact_note_follows_list_state
 package main
 
 import "core:testing"

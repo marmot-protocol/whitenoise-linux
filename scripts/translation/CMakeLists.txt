@@ -33,9 +33,9 @@ add_library(wn_fasttext STATIC
 target_include_directories(wn_fasttext PUBLIC "${FT}")
 find_package(Threads REQUIRED)
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(TRANSLATION_IO REQUIRED IMPORTED_TARGET libcurl glib-2.0 libcrypto)
+pkg_check_modules(TRANSLATION_IO REQUIRED IMPORTED_TARGET libcurl glib-2.0)
 add_executable(wn-translate "${WN_ROOT}/app/translate.cpp" "${WN_ROOT}/app/helper_ipc.c")
 target_link_libraries(wn-translate PRIVATE llama wn_fasttext PkgConfig::TRANSLATION_IO Threads::Threads)
 # Inference/detection are static, so no third-party runtime .so can go missing
-# from install-tree. curl/glib/crypto use the app's existing system/bundle deps.
+# from install-tree. curl/glib use the app's existing system/bundle deps.
 set_target_properties(wn-translate PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")

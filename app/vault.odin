@@ -35,7 +35,6 @@ import "core:time"
 
 import "core:crypto"
 import "core:crypto/argon2id"
-import "core:crypto/chacha20poly1305"
 import "core:crypto/hmac"
 import "core:crypto/sha2"
 import "core:encoding/hex"
@@ -224,16 +223,7 @@ seal_xchacha :: proc(key: []u8, plain: []u8, allocator := context.allocator) -> 
 	crypto.rand_bytes(out[:VAULT_NONCE_LEN])
 
 	body := VAULT_NONCE_LEN + len(plain)
-	ctx: chacha20poly1305.Context
-	chacha20poly1305.init_xchacha(&ctx, key)
-	chacha20poly1305.seal(
-		&ctx,
-		out[VAULT_NONCE_LEN:body],
-		out[body:],
-		out[:VAULT_NONCE_LEN],
-		nil,
-		plain,
-	)
+	xchacha_seal(key, out[VAULT_NONCE_LEN:body], out[body:], out[:VAULT_NONCE_LEN], nil, plain)
 	return out
 }
 
@@ -245,10 +235,8 @@ open_xchacha :: proc(key: []u8, sealed: []u8, allocator := context.allocator) ->
 	body := len(sealed) - VAULT_TAG_LEN
 
 	plain := make([]u8, body - VAULT_NONCE_LEN, allocator)
-	ctx: chacha20poly1305.Context
-	chacha20poly1305.init_xchacha(&ctx, key)
-	if !chacha20poly1305.open(
-		&ctx,
+	if !xchacha_open(
+		key,
 		plain,
 		sealed[:VAULT_NONCE_LEN],
 		nil,
@@ -354,12 +342,12 @@ vault_open :: proc(password: string, source: Vault_Unlock = .Password) -> Vault_
 		return .Corrupt
 	}
 
-	salt, salt_ok := hex.decode(transmute([]u8)env.kdf.salt_hex, context.temp_allocator)
-	nonce, nonce_ok := hex.decode(transmute([]u8)env.nonce_hex, context.temp_allocator)
-	cipher, cipher_ok := hex.decode(transmute([]u8)env.ciphertext_hex, context.temp_allocator)
-	if !salt_ok ||
-	   !nonce_ok ||
-	   !cipher_ok ||
+	salt, salt_err := hex.decode(transmute([]u8)env.kdf.salt_hex, context.temp_allocator)
+	nonce, nonce_err := hex.decode(transmute([]u8)env.nonce_hex, context.temp_allocator)
+	cipher, cipher_err := hex.decode(transmute([]u8)env.ciphertext_hex, context.temp_allocator)
+	if salt_err != nil ||
+	   nonce_err != nil ||
+	   cipher_err != nil ||
 	   len(salt) != VAULT_SALT_LEN ||
 	   len(nonce) != VAULT_NONCE_LEN {
 		return .Corrupt
@@ -503,6 +491,11 @@ vault_relock :: proc() {
 //   gifs/                  library.bin and saved GIF blobs
 //   media-cache/           attachments, profile-*.bin avatars, *.stt transcripts,
 //                          tile-*.bin map tiles (geo.odin)
+//   accounts/              Marmot's per-account chats, encrypted under keys
+//                          the vault holds (a signer account's database key
+//                          too), so a new vault can never open them and a
+//                          later sign-in fails with "account secret not found"
+//   key-packages/          Marmot's per-account key package markers
 //
 // The unlock gate joins blob writers, then calls this. session_stop
 // has already joined them on the lock path; vault_stores_quiesce runs
@@ -519,6 +512,8 @@ vault_delete :: proc() {
 	os.remove_all(media_cache_dir())
 	os.remove_all(fmt.tprintf("%s/stickers", data_home))
 	os.remove_all(fmt.tprintf("%s/gifs", data_home))
+	os.remove_all(fmt.tprintf("%s/accounts", data_home))
+	os.remove_all(fmt.tprintf("%s/key-packages", data_home))
 }
 
 // Join blob writers. Safe when none are running.
@@ -603,8 +598,8 @@ blob_key_decode :: proc(raw: string, dst: []u8) -> bool {
 	if len(raw) != VAULT_KEY_LEN * 2 {
 		return false
 	}
-	decoded, ok := hex.decode(transmute([]u8)raw, context.temp_allocator)
-	if !ok || len(decoded) != VAULT_KEY_LEN {
+	decoded, decode_err := hex.decode(transmute([]u8)raw, context.temp_allocator)
+	if decode_err != nil || len(decoded) != VAULT_KEY_LEN {
 		return false
 	}
 	copy(dst, decoded)

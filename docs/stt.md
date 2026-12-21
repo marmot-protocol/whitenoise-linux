@@ -119,7 +119,7 @@ These are measurements of this clip and machine, not quality scores or guarantee
 <details>
 <summary><b>Where the numbers come from, and how to repeat them</b></summary>
 
-The helper uses up to eight available logical CPUs. Model checksums use OpenSSL SHA-256 (also linked by curl); cached files are still verified before loading. No GPU provider is enabled.
+The helper uses up to eight available logical CPUs. Model checksums use GLib SHA-256; cached files are still verified before loading. No GPU provider is enabled.
 
 The clip is one English recording. Decode figures are medians of three runs with a loaded recognizer. Verification and loading are single startup measurements.
 
@@ -137,7 +137,7 @@ To repeat with a mono 16 kHz PCM16 WAV:
 cc -O2 -Ivendor/sherpa-onnx/include scripts/stt-bench.c \
   -Lvendor/sherpa-onnx/lib -lsherpa-onnx-c-api \
   -Wl,-rpath,'$ORIGIN/tts-lib' \
-  $(pkg-config --cflags --libs sdl3 libcurl glib-2.0 mpv libcrypto) \
+  $(pkg-config --cflags --libs sdl3 libcurl glib-2.0 libavformat libavcodec libavutil libswresample) \
   -lm -o build/stt-bench
 build/stt-bench <model-cache> <audio.wav> medium 8
 ```
@@ -148,8 +148,8 @@ build/stt-bench <model-cache> <audio.wav> medium 8
 <summary><b>Checks that never touch a microphone</b></summary>
 
 ```sh
-SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=stt_draft_safety
-SDL_VIDEODRIVER=dummy tests/odin.sh app -define:ODIN_TEST_NAMES=stt_layout
+SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:stt_draft_safety
+SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:stt_layout
 build/stt-test <model-cache> <audio-file> <expected-lowercase-substring> [tiny|base|small|medium|large-v3|turbo|parakeet-v3|sensevoice]
 ```
 

@@ -42,6 +42,7 @@ Emoji_Set_Operation :: enum {
 	Cover,
 	Preview,
 	Import,
+	Add, // fetch one set by address, then import the emoji named `code`
 }
 @(private)
 Emoji_Set_Job :: struct {
@@ -59,6 +60,7 @@ Emoji_Set_Job :: struct {
 	directory:                 string,
 	index:                     int,
 	item_index:                int, // -1 imports the whole set
+	code:                      string, // .Add: the shortcode to import
 	imported, skipped, failed: int,
 	error:                     string,
 }
@@ -219,14 +221,12 @@ emoji_set_merge :: proc(sets: ^[dynamic]Nostr_Emoji_Set, set: Nostr_Emoji_Set) {
 
 @(private)
 emoji_sets_fetch :: proc(job: ^Emoji_Set_Job) {
-	snapshot := Ui_State {
-		account_ref = job.account,
+	if job.op == .Browse {
+		if !contacts_read(job.client, job.account, nil, &job.contacts) {
+			job.error = N_("Couldn't load your contacts. Please try again.")
+			return
+		}
 	}
-	if !load_contacts(job.client, &snapshot, .Picker) {
-		job.error = N_("Couldn't load your contacts. Please try again.")
-		return
-	}
-	job.contacts = snapshot.contacts
 	request :=
 		job.address == "" ? `["REQ","wn",{"kinds":[30030],"limit":60}]` : nev_request(job.address)
 	_, ref := nostr_at(job.address, 0)
@@ -511,6 +511,29 @@ emoji_import_asset :: proc(
 	return true
 }
 
+// .Add: fetch the set its address names and point the import at the
+// one emoji. The fetch keeps only sets with that address, merged to the
+// newest, so the set is the first left.
+@(private = "file")
+emoji_set_add_resolve :: proc(job: ^Emoji_Set_Job) -> bool {
+	emoji_sets_fetch(job)
+	if len(job.sets) == 0 {
+		job.error = N_("Couldn't find this emoji's set. Check your relay settings and try again.")
+		return false
+	}
+	job.set = job.sets[0]
+	ordered_remove(&job.sets, 0)
+	for item, i in job.set.items {
+		if item.code != job.code {continue}
+		job.item_index = i
+		sync.atomic_store(&job.progress, 0)
+		sync.atomic_store(&job.total, 1)
+		return true
+	}
+	job.error = N_("Couldn't add this emoji. Its set no longer has it.")
+	return false
+}
+
 @(private)
 emoji_sets_worker :: proc(t: ^thread.Thread) {
 	context.allocator = reload_allocator()
@@ -518,8 +541,10 @@ emoji_sets_worker :: proc(t: ^thread.Thread) {
 	defer frame_wake()
 	job := (^Emoji_Set_Job)(t.data)
 	if job.op == .Browse {emoji_sets_fetch(job); return}
+	if job.op == .Add && !emoji_set_add_resolve(job) {return}
+	importing := job.op == .Import || job.op == .Add
 	existing: [dynamic]string
-	if job.op == .Import {emoji_scan_files(job.directory, &existing)}
+	if importing {emoji_scan_files(job.directory, &existing)}
 	defer {for name in existing {delete(name)}; delete(existing)}
 	codes := make(map[string]bool, context.temp_allocator)
 	for name in existing {codes[emoji_code(name)] = true}
@@ -527,9 +552,9 @@ emoji_sets_worker :: proc(t: ^thread.Thread) {
 	buffer := make([]u8, EMOJI_ASSET_LIMIT, context.temp_allocator)
 	processed := 0
 	for &item, i in job.set.items {
-		if job.op == .Import && job.item_index >= 0 && i != job.item_index {continue}
+		if importing && job.item_index >= 0 && i != job.item_index {continue}
 		if job.op == .Cover && i >= 3 {break}
-		if job.op == .Import && codes[item.code] {
+		if importing && codes[item.code] {
 			job.skipped += 1
 		} else {
 			n := wn_https_get(
@@ -543,7 +568,7 @@ emoji_sets_worker :: proc(t: ^thread.Thread) {
 			if n > 0 && int(n) <= len(buffer) {image, ext = emoji_asset_image(buffer[:n])}
 			if image.data == nil {
 				job.failed += 1
-			} else if job.op == .Import {
+			} else if importing {
 				rl.UnloadImage(image)
 				if emoji_import_asset(
 					job.directory,
@@ -565,32 +590,56 @@ emoji_sets_worker :: proc(t: ^thread.Thread) {
 }
 
 @(private)
+emoji_set_browse_ref :: proc(input: string) -> Nostr_Ref {
+	query := strings.trim_space(input)
+	end, ref := nostr_at(query, 0)
+	if ref.kind == .None {
+		link := strings.trim_prefix(query, "@")
+		if strings.has_prefix(link, "nostr:") ||
+		   strings.has_prefix(link, "https:") ||
+		   strings.has_prefix(link, "http:") {return {kind = .Invalid}}
+		return {}
+	}
+	if ref.kind != .Address ||
+	   end != len(query) ||
+	   ref.event_kind != EMOJI_SET_KIND {return {kind = .Invalid}}
+	return ref
+}
+
+@(private)
 emoji_sets_job_start :: proc(
 	ui: ^Ui_State,
 	op: Emoji_Set_Operation,
 	index: int = -1,
 	item_index: int = -1,
+	address: string = "", // .Add: the set's naddr
+	code: string = "", // .Add: the shortcode to import from it
 ) {
 	if ui.emoji_sets_job != nil {return}
-	if op != .Browse && (index < 0 || index >= len(ui.emoji_sets)) {return}
+	if ui.emoji_save != nil && (op == .Import || op == .Add) {return}
+	if op != .Browse && op != .Add && (index < 0 || index >= len(ui.emoji_sets)) {return}
 	if item_index < -1 ||
 	   (item_index >= 0 &&
 			   (op != .Import || item_index >= len(ui.emoji_sets[index].items))) {return}
 	ref: Nostr_Ref
+	if op == .Add {
+		_, ref = nostr_at(address, 0)
+		if ref.kind != .Address || ref.event_kind != EMOJI_SET_KIND || code == "" {return}
+	}
 	if op == .Browse {
-		query := strings.trim_space(string(ui.emoji_sets_query[:]))
-		end: int
-		end, ref = nostr_at(query, 0)
-		if ref.kind != .None &&
-		   (ref.kind != .Address || end != len(query) || ref.event_kind != EMOJI_SET_KIND) {
-			ui.emoji_sets_error = N_("Enter a valid emoji set naddr."); return
+		ref = emoji_set_browse_ref(string(ui.emoji_sets_query[:]))
+		if ref.kind == .Invalid {
+			ui.emoji_sets_error = N_(
+				"Couldn't look up the emoji set. Check the link or address and try again.",
+			)
+			return
 		}
 	}
 	job := new(Emoji_Set_Job)
 	job.op, job.index = op, index
 	job.item_index = item_index
 	job.directory = strings.clone(emoji_dir())
-	if op == .Browse {
+	if op == .Browse || op == .Add {
 		job.client = g_client
 		job.account = strings.clone(ui.account_ref)
 		job.address = strings.clone(ref.token)
@@ -610,8 +659,11 @@ emoji_sets_job_start :: proc(
 			for &item in ui.emoji_sets[index].items {item.preview_done = false}
 		}
 	}
-	delete(ui.emoji_sets_notice); ui.emoji_sets_notice = ""
-	ui.emoji_sets_error = ""
+	job.code = strings.clone(code)
+	if op != .Add {
+		delete(ui.emoji_sets_notice); ui.emoji_sets_notice = ""
+		ui.emoji_sets_error = ""
+	}
 	ui.emoji_sets_job = job
 	job.worker = thread.create(emoji_sets_worker)
 	job.worker.data = job
@@ -626,6 +678,7 @@ emoji_sets_job_free :: proc(job: ^Emoji_Set_Job) {
 	nc_contacts_free(&job.contacts)
 	delete(job.account)
 	delete(job.address)
+	delete(job.code)
 	for relay in job.relays {delete(relay)}
 	delete(job.relays); delete(job.directory); free(job)
 }
@@ -660,23 +713,15 @@ emoji_sets_drain :: proc(ui: ^Ui_State) {
 	if !done {return}
 	thread.destroy(job.worker)
 	ui.emoji_sets_job = nil
-	ui.emoji_sets_error = job.error
+	if job.op != .Add {ui.emoji_sets_error = job.error}
 	preview := job.op == .Browse && job.address != "" && len(job.sets) == 1
 	switch job.op {
 	case .Cover:
+	case .Add:
+		emoji_set_add_finish(ui, job)
 	case .Browse:
-		if ui.account_ref == job.account && job.error == "" {
-			selected_hex: string
-			if ui.selected_contact >= 0 &&
-			   ui.selected_contact <
-				   len(
-					   ui.contacts,
-				   ) {selected_hex = strings.clone(ui.contacts[ui.selected_contact].id_hex, context.temp_allocator)}
-			nc_contacts_free(&ui.contacts)
-			ui.contacts, job.contacts = job.contacts, nil
-			ui.selected_contact = -1
-			for contact, i in ui.contacts {if contact.id_hex == selected_hex {ui.selected_contact = i; break}}
-		}
+		if ui.account_ref == job.account &&
+		   job.error == "" {contacts_replace(ui, &job.contacts, job.client)}
 		for set in ui.emoji_sets {emoji_set_free(set)}
 		delete(ui.emoji_sets)
 		ui.emoji_sets, job.sets = job.sets, nil
@@ -703,6 +748,30 @@ emoji_sets_drain :: proc(ui: ^Ui_State) {
 	}
 	emoji_sets_job_free(job)
 	if preview {emoji_sets_job_start(ui, .Preview, 0)}
+}
+
+// The banner that ends an Add started from a reaction card; the card
+// itself closes once the pointer leaves it.
+@(private = "file")
+emoji_set_add_finish :: proc(ui: ^Ui_State, job: ^Emoji_Set_Job) {
+	switch {
+	case job.error != "":
+		set_status(ui, tr(job.error), .Error)
+	case job.imported > 0:
+		custom_emoji_scan()
+		set_status(ui, fmt.aprintf(tr("Added :%s: to your emoji."), job.code), .Info)
+	case job.skipped > 0:
+		set_status(ui, fmt.aprintf(tr("You already have an emoji named :%s:."), job.code), .Info)
+	case:
+		set_status(ui, tr("Couldn't add this emoji. Please try again."), .Error)
+	}
+}
+
+// A job that writes into the emoji directory; scans and edits wait for it.
+@(private)
+emoji_sets_writing :: proc(ui: ^Ui_State) -> bool {
+	job := ui.emoji_sets_job
+	return job != nil && (job.op == .Import || job.op == .Add)
 }
 
 // List artwork has its own worker so selecting or importing a set never
@@ -771,6 +840,10 @@ emoji_sets_order :: proc(ui: ^Ui_State) {
 @(private)
 emoji_sets_stop :: proc(ui: ^Ui_State) {
 	emoji_preview_finish(.Discard)
+	if job := ui.emoji_save; job != nil {
+		for job.phase != .Done {emoji_save_advance(ui, .Discard, wait = true)}
+		emoji_save_finish(ui)
+	}
 	if job := ui.emoji_sets_cover; job != nil {
 		thread.join(job.worker); thread.destroy(job.worker)
 		emoji_sets_job_free(job); ui.emoji_sets_cover = nil

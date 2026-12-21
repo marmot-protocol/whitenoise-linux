@@ -160,6 +160,14 @@ msgid "%d published, so people can invite you."
 msgstr "%d 件公開済みです。ほかの人があなたを招待できます。"
 
 #, c-format
+msgid "%d reaction"
+msgstr "%d件のリアクション"
+
+#, c-format
+msgid "%d reactions"
+msgstr "%d件のリアクション"
+
+#, c-format
 msgid "%d replies"
 msgstr "%d件の返信"
 
@@ -554,8 +562,16 @@ msgstr "すべてのチャットに追加"
 msgid "Add to group"
 msgstr "グループに追加"
 
+#, c-format
+msgid "Added :%s: to your emoji."
+msgstr ":%s:を絵文字に追加しました。"
+
 msgid "Added to your stickers"
 msgstr "ステッカーに追加済み"
+
+#, c-format
+msgid "Adding :%s:..."
+msgstr ":%s:を追加しています..."
 
 msgid "Adding…"
 msgstr "追加中…"
@@ -1513,6 +1529,12 @@ msgstr "パックを追加できませんでした。もう一度お試しくだ
 msgid "Couldn't add the relay. Enter a ws:// or wss:// URL with a host, such as wss://relay.example.com."
 msgstr "リレーを追加できませんでした。wss://relay.example.com のように、ホストを含む ws:// または wss:// の URL を入力してください。"
 
+msgid "Couldn't add this emoji. Its set no longer has it."
+msgstr "この絵文字を追加できませんでした。セットから削除されています。"
+
+msgid "Couldn't add this emoji. Please try again."
+msgstr "この絵文字を追加できませんでした。もう一度お試しください。"
+
 #, c-format
 msgid "Couldn't archive. %s"
 msgstr "チャットをアーカイブできませんでした。%s"
@@ -1659,6 +1681,9 @@ msgstr "チャットをエクスポートできませんでした。もう一度
 #, c-format
 msgid "Couldn't export the key. %s"
 msgstr "鍵をエクスポートできませんでした。%s"
+
+msgid "Couldn't find this emoji's set. Check your relay settings and try again."
+msgstr "この絵文字のセットが見つかりませんでした。リレー設定を確認して、もう一度お試しください。"
 
 msgid "Couldn't find your account on the relays. Check your relay settings and try again."
 msgstr "リレーでアカウントを見つけられませんでした。リレー設定を確認して、もう一度お試しください。"
@@ -2565,6 +2590,9 @@ msgstr "エミッション"
 msgid "Emoji"
 msgstr "絵文字"
 
+msgid "Emoji set"
+msgstr "絵文字セット"
+
 msgid "Emoji style"
 msgstr "絵文字のスタイル"
 
@@ -2739,6 +2767,9 @@ msgstr "外部ブラウザー、他のアプリ、Windows でのアプリ更新�
 
 msgid "FILES"
 msgstr "ファイル"
+
+msgid "FROM"
+msgstr "提供元"
 
 msgid "Failed"
 msgstr "失敗"
@@ -6787,6 +6818,10 @@ msgstr "昨日"
 msgid "You"
 msgstr "あなた"
 
+#, c-format
+msgid "You already have an emoji named :%s:."
+msgstr ":%s:という名前の絵文字はすでにあります。"
+
 msgid "You can find it in Archived and restore it to your chat list there."
 msgstr "アーカイブ済みからこのチャットを見つけて、チャットリストに戻すことができます。"
 
@@ -6883,6 +6918,9 @@ msgstr "ディスクの空きが少なくなっています"
 
 msgid "Your display name and profile are public."
 msgstr "表示名とプロフィールは公開されます。"
+
+msgid "Your emoji"
+msgstr "自分の絵文字"
 
 msgid "Your existing and new notes are deleted after this time."
 msgstr "既存のメモも新しいメモも、この時間が経つと削除されます。"

@@ -24,16 +24,23 @@
 set -euo pipefail
 
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/whitenoise-linux/dispatch"
-BASE=origin/master
+TARGET=develop
+export GIT_NO_REPLACE_OBJECTS=1
+source "$(dirname "$0")/native-check.sh"
 # Lines a tier 0 or 1 task may add or delete. A larger diff goes back for splitting.
 DIFF_BUDGET=300
 RESERVE_KIB=$((8 * 1024 * 1024))
 
 usage() {
-  echo "Usage: scripts/dispatch.sh claim <task> <path>... | intake <task> <worktree> | sent <task> <pr-id> | drop <task> | inbox" >&2
+  echo "Usage: scripts/dispatch.sh base | claim <task> <path>... | intake <task> <worktree> | send <task> <worktree> [--dry-run] | sent <task> <pr-id> | drop <task> | inbox" >&2
   exit 1
 }
 die() { echo "dispatch: $*" >&2; exit 1; }
+
+target_tip() {
+  git fetch --quiet --no-tags origin "refs/heads/$TARGET:refs/remotes/origin/$TARGET" || return 1
+  git rev-parse --verify "refs/remotes/origin/$TARGET^{commit}"
+}
 
 valid_task() {
   case "$1" in '' | *[!a-z0-9-]*) die "task names are [a-z0-9-]+: $1" ;; esac
@@ -87,9 +94,8 @@ limited() {
   ) &
   guard_pid=$!
   trap '[ -n "${guard_pid:-}" ] && kill "$guard_pid" 2>/dev/null || true' EXIT
-  # WN_TARGET would turn even `test` into a cross package, not a native suite.
   # The scope can start before the monitor samples memory, so check here too.
-  env WN_TARGET= systemd-run --user --scope --quiet --unit "$unit" \
+  systemd-run --user --scope --quiet --unit "$unit" \
     -p "CPUQuota=${quota}%" -p "MemoryMax=$((available - RESERVE_KIB - 512 * 1024))K" \
     bash -c '
       read -r _ available _ < <(grep -m1 "^MemAvailable:" /proc/meminfo)
@@ -124,7 +130,7 @@ claim() {
 }
 
 intake() {
-  local task=$1 worktree=$2 dir="$STATE/$1" start=$SECONDS path base candidate tree lines guard_pid snapshot
+  local task=$1 worktree=$2 dir="$STATE/$1" path base candidate tree lines guard_pid snapshot commit
   cd "$worktree"
   [ -z "$(git symbolic-ref -q HEAD)" ] || die "$task: intake works on a detached HEAD"
   # The claim must stay valid through publication: a later claim or drop
@@ -139,19 +145,18 @@ intake() {
   snapshot=$(cat "$dir/review.md")
   # The verdict is the exact first line, and it covers one tree.
   [ "$(head -n 1 <<<"$snapshot")" = 'Status: ACK' ] || die "$task needs 'Status: ACK' on the first line of review.md"
-  grep -q '^Tree: [0-9a-f]\{40\}$' <<<"$snapshot" || die "review.md needs 'Tree: <40 hex>' of the reviewed index tree"
-  grep -q '^Base: [0-9a-f]\{40\}$' <<<"$snapshot" || die "review.md needs 'Base: <40 hex>' of the reviewed base"
-  grep -q '^Local-Review: .\+' <<<"$snapshot" || die "review.md needs a 'Local-Review: <reviews>' line"
+  [[ $(grep -c '^Local-Review:' <<<"$snapshot") == 1 ]] &&
+    grep -q '^Local-Review: [^[:space:]]' <<<"$snapshot" || die "review.md needs one Local-Review line"
   [ -s "$dir/files" ] || die "$task claims no files"
   [ -s "$dir/commit-msg" ] || die "$task has no commit-msg"
-  base=$(git merge-base HEAD "$BASE")
-  [ "$base" = "$(git rev-parse HEAD)" ] || die "$task: the checkout has commits that are not on $BASE"
-  [ "$(grep -m1 '^Base: ' <<<"$snapshot")" = "Base: $base" ] || die "$task: review.md covers a different base"
+  base=$(target_tip)
+  [ "$base" = "$(git rev-parse HEAD)" ] || die "$task: restart from current origin/$TARGET and re-review"
+  [ "$(grep '^Base:' <<<"$snapshot")" = "Base: $base" ] || die "$task: review.md covers a different base"
   # Stage everything, then let the hook format before the review binding and
   # the path and size checks, so it cannot stage an unclaimed file later.
   git add -A
   candidate=$(git write-tree)
-  [ "$(grep -m1 '^Tree: ' <<<"$snapshot")" = "Tree: $candidate" ] || die "$task: review.md covers a different tree"
+  [ "$(grep '^Tree:' <<<"$snapshot")" = "Tree: $candidate" ] || die "$task: review.md covers a different tree"
   bash .githooks/pre-commit
   tree=$(git write-tree)
   [ "$tree" = "$candidate" ] || die "$task: the hook changed the candidate; re-review the formatted tree"
@@ -162,11 +167,11 @@ intake() {
   if ((lines > DIFF_BUDGET)) && [ "$(cat "$dir/tier" 2>/dev/null)" != 2 ]; then
     die "$task changes $lines lines; split it or mark it tier 2"
   fi
-  echo "==> $task: scripts/build.sh test"
+  echo "==> $task: scripts/native-check.sh"
   rm -f "$dir/.breach"
-  if ! limited bash scripts/build.sh test >"$dir/check.log" 2>&1; then
+  if ! limited bash scripts/native-check.sh >"$dir/check.log" 2>&1; then
     tail -n 40 "$dir/check.log" >&2
-    die "$task failed scripts/build.sh test; log in $dir/check.log"
+    die "$task failed native checks; log in $dir/check.log"
   fi
   kill "$guard_pid" 2>/dev/null || true
   wait "$guard_pid" 2>/dev/null || true
@@ -177,9 +182,12 @@ intake() {
   git -c status.renames=false status --porcelain -z --untracked-files=all |
     awk -v RS='\0' 'substr($0, 2, 1) != " " {bad = 1} END {exit bad}' ||
     die "$task: the check left unstaged or untracked files"
+  [ "$(target_tip)" = "$base" ] && [ "$(git rev-parse HEAD)" = "$base" ] ||
+    die "$task: base moved during checks; re-review on current origin/$TARGET"
   {
     cat "$dir/commit-msg"
-    printf '\nLocal-Checks: scripts/build.sh test (%ss, exit 0)\n' "$((SECONDS - start))"
+    printf '\n\n'
+    native_evidence "$base" "$candidate"
     grep -m1 '^Local-Review: .\+' <<<"$snapshot"
   } >"$dir/commit-msg.final"
   # commit-tree takes the checked tree, base and message verbatim: no second
@@ -187,15 +195,29 @@ intake() {
   commit=$(git commit-tree -S -p "$base" "$candidate" <"$dir/commit-msg.final")
   [ "$(git cat-file commit "$commit" | sed -n '1s/^tree //p')" = "$candidate" ] || die "$task: the commit has a different tree"
   [ "$(git cat-file commit "$commit" | sed -n '2s/^parent //p')" = "$base" ] || die "$task: the commit has a different parent"
-  git cat-file commit "$commit" | sed '1,/^$/d' | git interpret-trailers --parse | awk -F: '
-    tolower($1) == "local-checks" { checks++; if ($0 !~ /:[[:space:]]*[^[:space:]]/) bad = 1 }
-    tolower($1) == "local-review" { reviews++; if ($0 !~ /:[[:space:]]*[^[:space:]]/) bad = 1 }
-    END { exit !(checks == 1 && reviews == 1 && !bad) }
-  ' || die "$task: the commit does not satisfy the trailer gate"
+  native_trailers "$commit" || die "$task: the commit does not satisfy the trailer gate"
   git verify-commit "$commit" >/dev/null 2>&1 || die "$task: the candidate is not signed"
   git branch "pr/$task" "$commit"
   printf '%s\n' "$commit" >"$dir/commit"
   echo "==> $task: committed $(git rev-parse --short "$commit") on pr/$task"
+}
+
+send() {
+  local task=$1 dir="$STATE/$1" base commit
+  cd "$2"
+  [ ! -e "$dir/pr" ] || die "$task already sent"
+  commit=$(cat "$dir/commit")
+  [[ $commit =~ ^[0-9a-f]{40}$ && $commit == "$(git rev-parse --verify "refs/heads/pr/$task")" ]] ||
+    die "$task: branch is not the checked commit"
+  git verify-commit "$commit" >/dev/null 2>&1 || die "$task: invalid signature"
+  native_trailers "$commit" || die "$task: missing native checks"
+  [ -s "$dir/body.md" ] || die "$task: missing proposal body"
+  base=$(target_tip)
+  [ "$(git rev-parse "$commit^")" = "$base" ] ||
+    die "$task: origin/$TARGET moved; review and check the new candidate before sending"
+  local cmd=(ngit send "$base..$commit" --target-branch "$TARGET" --subject "$(git show -s --format=%s "$commit")"
+    --description "$(cat "$dir/body.md")" --force-pr --json)
+  if [[ ${3:-} == --dry-run ]]; then printf '%q ' "${cmd[@]}"; printf '\n'; else "${cmd[@]}"; fi
 }
 
 inbox() {
@@ -216,6 +238,8 @@ inbox() {
 }
 
 case "${1:-}" in
+  base) [ $# == 1 ] || usage; target_tip ;;
+  send) [[ $# == 3 || ( $# == 4 && $4 == --dry-run ) ]] || usage; valid_task "$2"; send "${@:2}" ;;
   claim) [ $# -ge 3 ] || usage; valid_task "$2"; claim "${@:2}" ;;
   intake) [ $# == 3 ] || usage; valid_task "$2"; intake "${@:2}" ;;
   sent) [ $# == 3 ] || usage; valid_task "$2"; mkdir -p "$STATE/$2"; printf '%s\n' "$3" >"$STATE/$2/pr" ;;

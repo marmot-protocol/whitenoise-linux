@@ -59,31 +59,11 @@ nip05_lookup :: proc(ref: string) -> string {
 	if name == "" {return ""}
 	url := fmt.aprintf("https://%s/.well-known/nostr.json?name=%s", domain, name)
 	defer delete(url)
-	// NIP-05 forbids redirects. Ignore curlrc so it cannot enable them.
-	state, out, stderr, err := tool_exec(
-		{
-			command = {
-				curl_path(),
-				"-q",
-				"-sf",
-				"--proto",
-				"=https",
-				"--max-time",
-				"10",
-				"--max-filesize",
-				"1048576",
-				"--write-out",
-				"\n%{http_code}",
-				"--",
-				url,
-			},
-		},
-		context.allocator,
-	)
+	// NIP-05 forbids redirects.
+	out := http_get(url, 1 << 20, 10)
 	defer delete(out)
-	defer delete(stderr)
-	if err != nil || state.exit_code != 0 || !strings.has_suffix(string(out), "\n200") {return ""}
-	return nip05_parse(out[:len(out) - 4], name)
+	if out == nil {return ""}
+	return nip05_parse(out, name)
 }
 
 @(private)

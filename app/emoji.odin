@@ -37,10 +37,8 @@ emoji_set: Emoji_Set
 @(private)
 emoji_pack: []u8
 
-// On-demand tile cache for arbitrary emoji (reaction chips): emoji to
-// texture from the active set, pack first, then its tile folder keyed
-// by the staged name (lowercase hex codepoints joined by '-', VS16
-// dropped). nil = no tile, caller falls back to the raw text glyph.
+// Pack tiles upload on demand. A pack miss waits for the preview worker
+// to look for PNG art. A cached nil means no art was found.
 emoji_tex_cache: map[string]^rl.Texture2D
 
 @(private = "file")
@@ -63,6 +61,7 @@ emoji_pixels: map[string][]u8
 // no set draws fall back to the text glyph.
 @(private)
 text_emoji :: proc(text: string) -> ^rl.Texture2D {
+	if len(text) == 0 || (len(text) == 1 && text[0] < 0x80) {return nil}
 	if strings.contains(text, "\uFE0E") {return nil}
 	r, _ := utf8.decode_rune_in_string(text)
 	if !unicode.is_emoji_extended_pictographic(r) &&
@@ -131,6 +130,7 @@ load_emoji_catalog :: proc() {
 		fmt.eprintfln("emoji: catalog missing: %v", err)
 		return
 	}
+	if cap(emoji_catalog) < 2048 {reserve(&emoji_catalog, 2048)}
 	catalog_append(data)
 	emoji_base_rows = len(emoji_catalog)
 }
@@ -156,6 +156,7 @@ catalog_append :: proc(data: []u8) {
 // and point the catalog at its pack. A missing pack leaves rows without
 // pixels (the picker hides them); tiles still load from the set folder.
 emoji_set_load :: proc(set: Emoji_Set) {
+	emoji_reflow()
 	emoji_set = set
 	picker_upload_count = 0
 	for &rows in emoji_group_rows {clear(&rows)}
@@ -186,7 +187,8 @@ emoji_set_load :: proc(set: Emoji_Set) {
 			fmt.eprintfln("emoji: couldn't read %s: %v", extras, err)
 		} else {
 			emoji_extras = data
-			catalog_append(data)
+			if cap(emoji_catalog) < 2048 {reserve(&emoji_catalog, 2048)}
+	catalog_append(data)
 		}
 	}
 
@@ -199,6 +201,7 @@ emoji_set_load :: proc(set: Emoji_Set) {
 		return
 	}
 	emoji_pack = pack
+	if cap(emoji_pixels) < len(emoji_catalog) {reserve(&emoji_pixels, len(emoji_catalog))}
 	group := Emoji_Group.Smileys
 	for &entry, i in emoji_catalog {
 		if i >= emoji_base_rows {
@@ -257,26 +260,19 @@ emoji_pack_valid :: proc(data: []u8, flags: []u8) -> bool {
 emoji_tex :: proc(emoji: string) -> ^rl.Texture2D {
 	// ":code:" is a custom emoji (recents, reaction chips); its own
 	// cache handles it, and removal stays visible without a stale entry.
-	if len(emoji) > 2 && emoji[0] == ':' && emoji[len(emoji) - 1] == ':' {
-		return custom_tex_by_code(emoji[1:len(emoji) - 1])
+	if code, custom := emoji_shortcode(emoji); custom {
+		return custom_tex_by_code(code)
 	}
 	if cached, ok := emoji_tex_cache[emoji]; ok {
 		return cached
 	}
 
 	pixels := emoji_pixels[emoji]
-	img: rl.Image
-	if len(pixels) > 0 {
-		img = {
-			data   = raw_data(pixels),
-			width  = EMOJI_SIDE,
-			height = EMOJI_SIDE,
-		}
-	} else {
-		img = emoji_image(emoji)
+	if len(pixels) == 0 {
+		emoji_preview_queue(.Other_Set, emoji)
+		return nil
 	}
-	tex := emoji_upload(img)
-	if len(pixels) == 0 {rl.UnloadImage(img)}
+	tex := emoji_upload({data = raw_data(pixels), width = EMOJI_SIDE, height = EMOJI_SIDE})
 	emoji_tex_cache[strings.clone(emoji)] = tex
 	return tex
 }

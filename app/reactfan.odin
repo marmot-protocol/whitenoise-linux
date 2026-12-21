@@ -35,6 +35,7 @@ FAN_PICK :: f32(1.25) // how much the cell under the pointer grows
 @(private = "file")
 Fan :: struct {
 	msg_id: string,
+	group:  string,
 	at:     [2]f32, // press point, layout coords
 	open:   f64, // when it opened
 	held:   f64, // when the press started, 0 for none
@@ -67,6 +68,7 @@ fan_open :: proc() -> bool {
 @(private)
 fan_cancel :: proc() {
 	delete(fan.msg_id)
+	delete(fan.group)
 	fan = {
 		hover = -1,
 	}
@@ -84,6 +86,11 @@ fan_cell :: proc(index, count: int) -> (x, y, t: f32) {
 // Watch the press: still for long enough over a message opens the fan,
 // and a release either picks a cell or drops it.
 handle_react_fan :: proc(ui: ^Ui_State, client: ^marmot.Client) {
+	if message_group_reinitialized(ui, fan.group) && fan.msg_id != "" {
+		if fan_open() && rl.IsMouseButtonReleased(.LEFT) {drag_moved = true}
+		fan_cancel()
+		return
+	}
 	if video_bar_active() {
 		fan_cancel()
 		return
@@ -93,7 +100,14 @@ handle_react_fan :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 
 	if rl.IsMouseButtonReleased(.LEFT) {
 		if fan_open() && fan.hover >= 0 && fan.hover < len(ui.prefs.quick_reactions) {
-			message_op(ui, client, .React, fan.msg_id, ui.prefs.quick_reactions[fan.hover])
+			message_op(
+				ui,
+				client,
+				.React,
+				fan.msg_id,
+				ui.prefs.quick_reactions[fan.hover],
+				fan.group,
+			)
 			drag_moved = true // this release was a gesture, not a click
 		}
 		fan_cancel()
@@ -118,6 +132,7 @@ handle_react_fan :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 	if rl.IsMouseButtonPressed(.LEFT) {
 		delete(fan.msg_id)
+		delete(fan.group)
 		fan = {
 			at    = at,
 			held  = rl.GetTime(),
@@ -130,8 +145,11 @@ handle_react_fan :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		}
 		fan.msg_id = ""
 		for msg, i in ui.messages {
-			if nendo.pointer_over(nendo.id("MsgRow", u32(i))) && !msg.deleted {
+			if nendo.pointer_over(nendo.id("MsgRow", u32(i))) &&
+			   !msg.deleted &&
+			   !message_group_reinitialized(ui, msg.group) {
 				fan.msg_id = strings.clone(msg.id)
+				fan.group = strings.clone(msg.group)
 				break
 			}
 		}
@@ -164,7 +182,7 @@ handle_react_fan :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 // The cells themselves, declared at the root so they cross whatever
 // they are over.
 fan_layer :: proc(ui: ^Ui_State) {
-	if !fan_open() {
+	if !fan_open() || message_group_reinitialized(ui, fan.group) {
 		return
 	}
 	count := len(ui.prefs.quick_reactions)

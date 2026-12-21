@@ -4,17 +4,15 @@ import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
-import "core:strings"
 import "core:sync"
 import "core:testing"
 import "nendo"
 import rl "sdlrl"
 
-// Run separately with SDL_VIDEODRIVER=dummy and
-// -define:ODIN_TEST_NAMES=theme_gallery_interactions, like settings_viewport.
+// tests/odin.sh app -- -tests:theme_gallery_interactions, like settings_viewport.
 @(test)
 theme_gallery_interactions :: proc(t: ^testing.T) {
-	if !test_isolated("theme_gallery_interactions") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	sync.lock(&test_home_lock)
 	defer sync.unlock(&test_home_lock)
@@ -75,19 +73,19 @@ theme_gallery_interactions :: proc(t: ^testing.T) {
 		for pack in theme_packs {
 			name := pack.custom ? pack.name : tr(pack.name)
 			if locale == "fi" && !pack.custom && pack.mode == "terminal" {name = "Pääte"}
-			query := strings.to_lower(name, context.temp_allocator)
+			query := local_search(name)
 			matches := 0
 			for task in SETTINGS_TASKS {
 				if task.anchor == "RowTheme" {
 					testing.expectf(
 						t,
-						settings_task_matches(&ui, task, query),
+						settings_task_rank(&ui, task, query) != .None,
 						"The theme picker must match its displayed name %s in %s",
 						name,
 						locale,
 					)
 				}
-				if settings_task_matches(&ui, task, "gallery custom") {
+				if settings_task_rank(&ui, task, local_search("gallery custom")) != .None {
 					matches += 1
 					testing.expect_value(t, task.anchor, "RowTheme")
 				}
@@ -98,9 +96,15 @@ theme_gallery_interactions :: proc(t: ^testing.T) {
 	set_locale("ja")
 	for task in SETTINGS_TASKS {
 		if task.anchor != "RowTheme" {continue}
-		testing.expect(t, settings_task_matches(&ui, task, "jazz"))
-		testing.expect(t, settings_task_matches(&ui, task, "theme gallery custom"))
-		testing.expect(t, !settings_task_matches(&ui, task, "absent-theme-name"))
+		testing.expect(t, settings_task_rank(&ui, task, local_search("jazz")) != .None)
+		testing.expect(
+			t,
+			settings_task_rank(&ui, task, local_search("theme gallery custom")) != .None,
+		)
+		testing.expect(
+			t,
+			settings_task_rank(&ui, task, local_search("absent-theme-name")) == .None,
+		)
 	}
 	testing.expect_value(t, ui.theme, native)
 	testing.expect(t, !ui.theme_preview_active, "Matching must not select or preview a theme")

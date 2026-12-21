@@ -6,9 +6,12 @@
 #define WN_IMAGE_INPUT_MAX (128u * 1024u * 1024u)
 #define WN_IMAGE_OUTPUT_MAX (256u * 1024u * 1024u)
 #define WN_IMAGE_DIM_MAX 32768u
+/* Longest edge a caller may ask an SVG to render at. */
+#define WN_IMAGE_VECTOR_MAX 4096u
 #define WN_IMAGE_MEMORY_MAX (1024u * 1024u * 1024u)
 #define WN_IMAGE_SECONDS 10u
 #define WN_IMAGE_HEADER 16u
+#define WN_IMAGE_REQUEST_HEADER 20u
 #define WN_ARCHIVE_INPUT_MAX WN_IMAGE_INPUT_MAX
 #define WN_ARCHIVE_ENTRY_MAX (64u * 1024u * 1024u)
 #define WN_ARCHIVE_LIST_MAX (8u * 1024u * 1024u)
@@ -50,9 +53,14 @@ static inline void wn_image_put(unsigned char *p, uint32_t n) {
 extern "C" {
 #endif
 
-/* Returns malloc-owned RGBA; on failure returns NULL and zeros both dimensions. */
+/* WNI2,size,max_dimension,max_bytes,vector_edge + source + EOF -> WNO1,width,height,bytes
+ * + straight RGBA + EOF. Returns malloc-owned RGBA; on failure returns NULL and zeros both
+ * dimensions. Raster images larger than max_dimension fail. SVG is drawn only when
+ * vector_edge is nonzero, with its longest edge at vector_edge (at most max_dimension
+ * and WN_IMAGE_VECTOR_MAX), within max_bytes. */
 unsigned char *wn_image_decode(const char *helper, const unsigned char *data, int size,
-                               int max_dimension, unsigned int max_bytes, int *width, int *height);
+                               int max_dimension, unsigned int max_bytes, unsigned int vector_edge,
+                               int *width, int *height);
 
 /* MAI1,size,font-size bits,ARGB,side,bytes + source + EOF -> MAO1,width,height,bytes
  * + straight RGBA + EOF. Source must not contain NUL. Failure zeros dimensions. */

@@ -5,7 +5,7 @@
 #
 # Build dependencies (the workflow installs them):
 #   pkg_add bash git cmake ninja gmake coreutils llvm%21 rust unzip-- \
-#     sdl3 libarchive libwebp mpv poppler cairo curl glib2 ffmpeg zenity libnotify zstd
+#     sdl3 libarchive libwebp mpv poppler cairo curl glib2 ffmpeg zenity zstd
 # Media libraries and desktop tools remain system packages; SDL is linked
 # statically below. Speech (reading aloud, dictation) is not built:
 # sherpa-onnx publishes no OpenBSD runtime.
@@ -18,8 +18,8 @@ ROOT=doas
 if command -v sudo >/dev/null 2>&1; then ROOT=sudo; fi
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$HERE/build/openbsd"
-ODIN_VERSION=dev-2026-10
-ODIN_COMMIT=84bc3fc2100b0f7880a3af37f71bccdcda41c6f9
+ODIN_VERSION=dev-2026-12
+ODIN_COMMIT=709b1cf510c95f4890976aae2f57e06e2efde230
 
 # Odin has no OpenBSD package: build the pinned release from source (~1 min).
 ODIN="$OUT/odin"

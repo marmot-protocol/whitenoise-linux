@@ -10,7 +10,7 @@ import rl "sdlrl"
 
 @(test)
 centered_chat_layout :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "centered_chat_layout" {return}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1600, 800, "Centered conversation")
 	defer rl.CloseWindow()

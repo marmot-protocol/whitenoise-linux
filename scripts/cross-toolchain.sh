@@ -35,7 +35,7 @@ case "$TARGET" in
     SYSTEM=Linux; CC="$TRIPLE-gcc"; CXX="$TRIPLE-g++"
     AR="$TRIPLE-ar"; STRIP="$TRIPLE-strip"; OBJCOPY="$TRIPLE-objcopy"
     SYSROOT="$OUT/sysroot"
-    SYSROOT_PACKAGES=libc6-dev,libstdc++-13-dev,libarchive-dev,libwebp-dev,libmpv-dev,libpoppler-glib-dev,libcairo2-dev,libcurl4-openssl-dev,libssl-dev,libglib2.0-dev,libfreetype-dev,libavformat-dev,libavcodec-dev,libavutil-dev,libswresample-dev,libwebkit2gtk-4.1-dev,libasound2-dev,libpulse-dev,libx11-dev,libxext-dev,libxcursor-dev,libxi-dev,libxfixes-dev,libxrandr-dev,libxss-dev,libxtst-dev,libwayland-dev,libxkbcommon-dev,libegl1-mesa-dev,libgbm-dev,curl,ca-certificates,gstreamer1.0-plugins-good,gstreamer1.0-libav
+    SYSROOT_PACKAGES=libc6-dev,libstdc++-13-dev,libarchive-dev,libwebp-dev,libmpv-dev,libpoppler-glib-dev,libcairo2-dev,libcurl4-openssl-dev,libglib2.0-dev,libfreetype-dev,libavformat-dev,libavcodec-dev,libavutil-dev,libswresample-dev,libasound2-dev,libpulse-dev,libx11-dev,libxext-dev,libxcursor-dev,libxi-dev,libxfixes-dev,libxrandr-dev,libxss-dev,libxtst-dev,libwayland-dev,libxkbcommon-dev,libegl1-mesa-dev,libgbm-dev,ca-certificates
     SYSROOT_STAMP="$(printf '%s\n' sysroot-v2 "$DEB_ARCH" "$UBUNTU_MIRROR" noble noble-updates noble-security main universe "$SYSROOT_PACKAGES" | sha256sum | cut -d' ' -f1)"
     # A complete extraction is reusable only for the same architecture/recipe.
     if ! stamp_fresh "$SYSROOT/usr" "$SYSROOT/.complete" "$SYSROOT_STAMP"; then

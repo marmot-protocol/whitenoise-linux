@@ -14,7 +14,6 @@
 package main
 
 import "core:crypto"
-import "core:crypto/chacha20poly1305"
 import "core:encoding/base64"
 import "core:encoding/json"
 import "core:fmt"
@@ -52,16 +51,7 @@ backup_seal :: proc(plain: []u8, password: string, allocator := context.allocato
 	sym: [32]u8
 	scrypt_r8p1(transmute([]u8)password, out[6:22], BACKUP_LOG_N, sym[:])
 
-	ctx: chacha20poly1305.Context
-	chacha20poly1305.init_xchacha(&ctx, sym[:])
-	chacha20poly1305.seal(
-		&ctx,
-		out[BACKUP_HEADER:],
-		out[46:62],
-		out[22:46],
-		out[0:BACKUP_AD_LEN],
-		plain,
-	)
+	xchacha_seal(sym[:], out[BACKUP_HEADER:], out[46:62], out[22:46], out[0:BACKUP_AD_LEN], plain)
 	return out
 }
 
@@ -80,10 +70,8 @@ backup_open :: proc(blob: []u8, password: string, allocator := context.allocator
 	scrypt_r8p1(transmute([]u8)password, blob[6:22], uint(blob[5]), sym[:])
 
 	plain := make([]u8, len(blob) - BACKUP_HEADER, allocator)
-	ctx: chacha20poly1305.Context
-	chacha20poly1305.init_xchacha(&ctx, sym[:])
-	if !chacha20poly1305.open(
-		&ctx,
+	if !xchacha_open(
+		sym[:],
 		plain,
 		blob[22:46],
 		blob[0:BACKUP_AD_LEN],
@@ -185,7 +173,7 @@ backup_restore :: proc(plain: []u8) -> (written: int, ok: bool) {
 		if !target_ok {
 			continue
 		}
-		bytes, dec_err := base64.decode(entry.data, base64.DEC_TABLE, nil, context.temp_allocator)
+		bytes, dec_err := base64.decode(entry.data, allocator = context.temp_allocator)
 		if dec_err != nil {
 			continue
 		}

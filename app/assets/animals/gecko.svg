@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240">
+  <defs>
+    <radialGradient id="skin" cx=".42" cy=".3" r=".8">
+      <stop offset="0" stop-color="#f9dc7c"/>
+      <stop offset="1" stop-color="#e8b43c"/>
+    </radialGradient>
+  </defs>
+  <path d="M120 72 C168 72 206 92 206 126 C206 160 172 196 120 200 C68 196 34 160 34 126 C34 92 72 72 120 72 Z" fill="url(#skin)"/>
+  <path d="M62 170 C84 186 102 192 120 192 C138 192 156 186 178 170 C164 190 144 200 120 200 C96 200 76 190 62 170 Z" fill="#fbefc4"/>
+  <path d="M108 84 c6 -4 12 0 10 6 c-3 5 -12 3 -10 -6 Z M134 92 c5 -2 9 3 6 7 c-4 3 -9 -2 -6 -7 Z M92 100 c4 -2 8 2 5 6 c-4 2 -8 -2 -5 -6 Z M146 76 c4 -1 6 3 3 5 c-4 2 -6 -3 -3 -5 Z M120 106 c4 -2 8 2 5 5 c-4 2 -8 -1 -5 -5 Z M54 146 c4 -2 8 2 5 6 c-4 2 -8 -2 -5 -6 Z M182 140 c5 -1 7 4 3 6 c-4 2 -7 -3 -3 -6 Z M64 162 c3 -1 5 2 3 4 c-3 1 -5 -2 -3 -4 Z M170 160 c3 -1 5 2 3 4 c-3 1 -5 -2 -3 -4 Z" fill="#4a3328"/>
+  <ellipse cx="113" cy="144" rx="2.4" ry="3.2" fill="#5a3e2a"/>
+  <ellipse cx="127" cy="144" rx="2.4" ry="3.2" fill="#5a3e2a"/>
+  <path d="M58 152 C84 172 156 172 182 152" stroke="#7a4e2a" stroke-width="4" fill="none" stroke-linecap="round"/>
+  <ellipse cx="76" cy="146" rx="11" ry="6" fill="#f08a7a" fill-opacity=".45"/>
+  <ellipse cx="164" cy="146" rx="11" ry="6" fill="#f08a7a" fill-opacity=".45"/>
+  <circle cx="78" cy="112" r="21" fill="url(#skin)"/>
+  <circle cx="78" cy="112" r="16" fill="#cfc6a8"/>
+  <circle cx="78" cy="112" r="16" fill="none" stroke="#8a7d5a" stroke-width="2"/>
+  <path d="M78 99 C83 107 83 117 78 125 C73 117 73 107 78 99 Z" fill="#241a2e"/>
+  <circle cx="72" cy="106" r="3.6" fill="#fff"/>
+  <circle cx="83" cy="118" r="1.7" fill="#fff" fill-opacity=".85"/>
+  <circle cx="162" cy="112" r="21" fill="url(#skin)"/>
+  <circle cx="162" cy="112" r="16" fill="#cfc6a8"/>
+  <circle cx="162" cy="112" r="16" fill="none" stroke="#8a7d5a" stroke-width="2"/>
+  <path d="M162 99 C167 107 167 117 162 125 C157 117 157 107 162 99 Z" fill="#241a2e"/>
+  <circle cx="156" cy="106" r="3.6" fill="#fff"/>
+  <circle cx="167" cy="118" r="1.7" fill="#fff" fill-opacity=".85"/>
+</svg>

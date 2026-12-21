@@ -146,8 +146,6 @@ kp_status_line :: proc(ui: ^Ui_State) -> string {
 	)
 }
 
-// Publish (republish the cached package) or rotate (mint a fresh one).
-// Both write the accepting-relay count.
 Kp_Publish :: enum {
 	Republish,
 	Fresh,
@@ -156,6 +154,29 @@ Kp_Publish :: enum {
 publish_key_package :: proc(ui: ^Ui_State, client: ^marmot.Client, kind: Kp_Publish) {
 	job := account_job_new(ui, client, .Key_Package); if job == nil {return}
 	job.fresh = kind == .Fresh; account_job_start(job)
+}
+
+@(private)
+kp_cleanup_control :: proc(ui: ^Ui_State, state: Settings_Control_State) {
+	confirm := ui.keys_confirm == "KpCleanup"
+	settings_button("KpCleanup", confirm ? tr("Confirm") : tr("Remove classical"), DANGER, state)
+	if confirm {
+		nendo.text(
+			tr(
+				"Ask relays to delete non-quantum key packages for all your devices. This keeps quantum-safe packages. People using older apps may not be able to invite you.",
+			),
+			{font = FONT_BODY, size = 12, color = DANGER},
+		)
+	}
+}
+
+@(private)
+kp_cleanup_clicked :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
+	if !clicked("KpCleanup") {return false}
+	if !settings_account_busy(ui) && armed(ui, "KpCleanup") {
+		account_job_start(account_job_new(ui, client, .Remove_Classical_Packages))
+	}
+	return true
 }
 
 // ── Danger zone secrets ─────────────────────────────────────────────
@@ -328,7 +349,15 @@ settings_account :: proc(ui: ^Ui_State) {
 		}
 		if nendo.box(nendo.id("NpubRow"))(npub_row) {
 			row_labels(tr("Public key (npub)"), tr("Safe to share. This is how people find you."))
-			if nendo.box(nendo.id_local("Actions"))(
+			if ui.profile_pending && !ui.profile.loaded {
+				if nendo.box(nendo.id("KeysProfileLoading"))({direction = .Column, gap = 4}) {
+					nendo.text(
+						tr("Loading your public key..."),
+						{font = FONT_BODY, size = 13, color = TEXT},
+					)
+					busy_bar("KeysProfileProgress")
+				}
+			} else if nendo.box(nendo.id_local("Actions"))(
 			{direction = .Wrap_Row, gap = 6, align = {x = .Right}},
 			) {
 				settings_nav_button("SettingsCopyNpub", tr("Copy"))
@@ -415,15 +444,40 @@ settings_account :: proc(ui: ^Ui_State) {
 				settings_button("KpRefresh", tr("Refresh"), state = account_action_state)
 			}
 		}
+		kp_cleanup_control(ui, account_action_state)
 		for row, i in ui.kp_list {
 			settings_divider()
 			if nendo.box(nendo.id("KpRow", u32(i)))(
 			{width = nendo.grow(), direction = .Column, gap = 3},
 			) {
-				nendo.text(
-					row.relay && row.id != "" ? short_hex(row.id) : tr("Not published yet"),
-					{font = FONT_MONO, size = 11, color = TEXT_LO},
-				)
+				if row.relay && row.id != "" {
+					stacked := body_width < 150
+					if nendo.box(nendo.id_local("PackageId"))(
+					{
+						width = nendo.grow(),
+						direction = stacked ? .Column : .Row,
+						gap = 6,
+						align = {x = .Right, y = .Center},
+					},
+					) {
+						if nendo.box(nendo.id_local("Value"))({width = nendo.grow()}) {
+							nendo.text(
+								short_hex(row.id),
+								{font = FONT_MONO, size = 11, color = TEXT_LO},
+							)
+						}
+						settings_row_icon(
+							nendo.id("KpCopy", nendo.id(row.id).id),
+							ICON_COPY,
+							tr("Copy key package ID"),
+						)
+					}
+				} else {
+					nendo.text(
+						tr("Not published yet"),
+						{font = FONT_MONO, size = 11, color = TEXT_LO},
+					)
+				}
 				nendo.text(row.at, {font = FONT_BODY, size = 11, color = TEXT_DIM})
 				nendo.text(kp_location(row), {font = FONT_BODY, size = 11, color = TEXT_DIM})
 			}
@@ -572,6 +626,15 @@ keys_public_action :: proc(ui: ^Ui_State, id: string) {
 }
 
 handle_keys :: proc(ui: ^Ui_State, client: ^marmot.Client) {
+	if kp_cleanup_clicked(ui, client) {return}
+	for row in ui.kp_list {
+		if row.relay &&
+		   row.id != "" &&
+		   nendo.pointer_over(nendo.id("KpCopy", nendo.id(row.id).id)) {
+			copy_text(ui, row.id, tr("Key package ID copied"))
+			return
+		}
+	}
 	if clicked("KpRefresh") {
 		if settings_account_busy(ui) {return}
 		fetch_key_packages(ui, client)

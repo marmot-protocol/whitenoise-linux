@@ -50,10 +50,11 @@ send_retryable :: proc(s: marmot.Status) -> bool {
 // On-disk shapes; media_type is re-derived from the name on load so
 // the Pending_Att keeps its static-literal contract.
 Offline_Att :: struct {
-	name:  string,
-	dim:   string, // "WxH", "" for non-images
-	data:  string, // base64 plaintext bytes
-	emoji: string, // NIP-30 shortcode, "" for ordinary attachments
+	name:      string,
+	dim:       string, // "WxH", "" for non-images
+	data:      string, // base64 plaintext bytes
+	emoji:     string, // NIP-30 shortcode, "" for ordinary attachments
+	emoji_set: string, // the set address the shortcode came from, ""
 }
 
 Offline_Item :: struct {
@@ -66,6 +67,8 @@ Offline_Item :: struct {
 	reply_to:           string,
 	thread:             string,
 	thread_unavailable: bool,
+	group_read_only:    bool,
+	failed:             bool,
 	attempts:           int,
 	atts:               [dynamic]Offline_Att,
 }
@@ -91,13 +94,29 @@ account_send_paused :: proc(ui: ^Ui_State, account: string) -> bool {
 	return account_departing(account) || (profile != nil && profile.unlink_check)
 }
 
-pending_send_allowed :: proc(ui: ^Ui_State, p: Pending_Send) -> bool {
+@(private)
+pending_send_owner_available :: proc(ui: ^Ui_State, p: Pending_Send) -> bool {
 	return(
 		!p.dismissed &&
 		!p.purged &&
-		!p.thread_unavailable &&
 		!account_departing(p.account_ref) &&
 		account_signed_in(ui, p.account_ref) \
+	)
+}
+
+@(private)
+pending_send_read_only :: proc(ui: ^Ui_State, p: Pending_Send) -> bool {
+	return(
+		p.group_read_only ||
+		(p.account_ref == ui.account_ref && chat_group_reinitialized(ui, p.group_id)) \
+	)
+}
+
+pending_send_allowed :: proc(ui: ^Ui_State, p: Pending_Send) -> bool {
+	return(
+		!p.thread_unavailable &&
+		pending_send_owner_available(ui, p) &&
+		!pending_send_read_only(ui, p) \
 	)
 }
 
@@ -112,6 +131,11 @@ pending_in_workspace :: proc(ui: ^Ui_State, p: Pending_Send, group: string) -> b
 	)
 }
 
+@(private)
+pending_in_timeline :: proc(ui: ^Ui_State, p: Pending_Send) -> bool {
+	return pending_in_workspace(ui, p, p.group_id) && timeline_group_matches(ui, p.group_id)
+}
+
 // Persist every pending row that has failed at least once (queued,
 // failed, or mid-retry). Fresh first sends stay memory-only; the file
 // is removed once the queue drains.
@@ -123,7 +147,8 @@ save_offline :: proc(ui: ^Ui_State) {
 		if p.dismissed || p.purged || p.gif != nil || p.forward != nil || p.account_ref == "" {
 			continue
 		}
-		if !p.queued && !p.failed && p.attempts == 0 {
+		failed := p.failed || p.retry_checkpoint != nil
+		if !p.queued && !failed && p.attempts == 0 {
 			continue
 		}
 		item := Offline_Item {
@@ -136,14 +161,22 @@ save_offline :: proc(ui: ^Ui_State) {
 			reply_to           = p.reply_to,
 			thread             = p.thread,
 			thread_unavailable = p.thread_unavailable,
-			attempts           = p.attempts,
+			group_read_only    = p.group_read_only,
+			failed             = failed,
+			attempts           = p.retry_checkpoint.? or_else p.attempts,
 		}
 		item.atts = make([dynamic]Offline_Att, context.temp_allocator)
 		for a in p.atts {
 			b64 := base64.encode(a.data, base64.ENC_TABLE, context.temp_allocator)
 			append(
 				&item.atts,
-				Offline_Att{name = a.name, dim = a.dim, data = b64, emoji = a.emoji},
+				Offline_Att {
+					name = a.name,
+					dim = a.dim,
+					data = b64,
+					emoji = a.emoji,
+					emoji_set = a.emoji_set,
+				},
 			)
 		}
 		append(&items, item)
@@ -165,9 +198,8 @@ save_offline :: proc(ui: ^Ui_State) {
 	_ = os.write_entire_file(path, sealed, perm = {.Read_User, .Write_User})
 }
 
-// Restore the queue as queued pending rows on boot; the first
-// flush_queued tick re-sends them. Image attachments re-decode their
-// thumbnail like the forward path.
+// Only queued sends resume automatically. Older files lack the failed
+// flag, but their attempt count still identifies an exhausted budget.
 load_offline :: proc(ui: ^Ui_State) {
 	sealed, read_err := os.read_entire_file(offline_path(), context.temp_allocator)
 	if read_err != nil {
@@ -204,8 +236,9 @@ load_offline :: proc(ui: ^Ui_State) {
 			reply_to           = item.reply_to,
 			thread             = item.thread,
 			thread_unavailable = item.thread_unavailable,
+			group_read_only    = item.group_read_only,
 			attempts           = item.attempts,
-			queued             = !item.thread_unavailable && !account_revoked(ui, item.account_ref),
+			queued             = !item.failed && item.attempts < MAX_SEND_ATTEMPTS && !item.thread_unavailable && !item.group_read_only && !account_revoked(ui, item.account_ref),
 		}
 		p.failed = !p.queued
 		for att in item.atts {
@@ -215,6 +248,7 @@ load_offline :: proc(ui: ^Ui_State) {
 				delete(att.name)
 				delete(att.dim)
 				delete(att.emoji)
+				delete(att.emoji_set)
 				continue
 			}
 			a := Pending_Att {
@@ -223,6 +257,7 @@ load_offline :: proc(ui: ^Ui_State) {
 				dim        = att.dim,
 				data       = bytes,
 				emoji      = att.emoji,
+				emoji_set  = att.emoji_set,
 			}
 			if strings.has_prefix(a.media_type, "image/") {
 				ext := strings.clone_to_cstring(
@@ -263,6 +298,7 @@ offline_clear :: proc(ui: ^Ui_State) {
 			delete(att.dim)
 			delete(att.data)
 			delete(att.emoji)
+			delete(att.emoji_set)
 		}
 		delete(item.atts)
 	}
@@ -273,7 +309,6 @@ offline_clear :: proc(ui: ^Ui_State) {
 
 offline_revoke :: proc(ui: ^Ui_State, account: string) {
 	if account == "" {return}
-	xdc_revoke(account)
 	for &p in ui.pending {
 		if p.account_ref == account && p.queued {
 			p.queued = false
@@ -291,7 +326,6 @@ offline_wipe_persist :: proc(ui: ^Ui_State, account: string) {
 
 offline_wipe :: proc(ui: ^Ui_State, account: string) {
 	if account == "" {return}
-	xdc_revoke(account)
 	for i := len(ui.pending) - 1; i >= 0; i -= 1 {
 		p := &ui.pending[i]
 		if p.account_ref != account {continue}
@@ -323,6 +357,28 @@ discard_pending :: proc(ui: ^Ui_State, index: int) {
 	ordered_remove(&ui.pending, index)
 }
 
+@(private)
+Retry_Trigger :: enum {
+	Timer,
+	Manual,
+}
+
+// Check eligibility before clearing the row's retry control. A blocked
+// request must not leave the row looking like a worker owns it.
+@(private)
+begin_pending_retry :: proc(ui: ^Ui_State, p: ^Pending_Send, trigger: Retry_Trigger) -> bool {
+	if trigger == .Timer ? !p.queued : !p.failed {return false}
+	if p.account_ref != ui.account_ref ||
+	   !pending_send_allowed(ui, p^) ||
+	   conversation_deleting(p.account_ref, p.group_id) {return false}
+	if trigger == .Manual {
+		p.retry_checkpoint = p.attempts
+		p.attempts = 0
+	}
+	p.queued, p.failed = false, false
+	return true
+}
+
 // Frame-loop tick: re-send every queued row on a fixed interval. The
 // zero next_flush makes the first pass after boot flush immediately.
 flush_queued :: proc(ui: ^Ui_State, client: ^marmot.Client) {
@@ -335,13 +391,6 @@ flush_queued :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	next_flush = time.time_add(time.now(), FLUSH_INTERVAL)
 
 	for &p in ui.pending {
-		if !p.queued ||
-		   p.account_ref != ui.account_ref ||
-		   !pending_send_allowed(ui, p) ||
-		   conversation_deleting(p.account_ref, p.group_id) {
-			continue
-		}
-		p.queued = false
-		spawn_send(ui, client, &p)
+		if begin_pending_retry(ui, &p, .Timer) {spawn_send(ui, client, &p)}
 	}
 }

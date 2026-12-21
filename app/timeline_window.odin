@@ -8,6 +8,7 @@ import "nendo"
 Reading_Place :: struct {
 	message: string,
 	offset:  f32,
+	group:   string,
 }
 
 @(private)
@@ -40,7 +41,7 @@ timeline_has_markers :: proc(shape: Timeline_Shape) -> bool {
 @(private)
 timeline_cached_height :: proc(ui: ^Ui_State, msg: ^Msg_Ui, shape: Timeline_Shape) -> f32 {
 	if msg.deleted ||
-	   msg.id == ui.jump_id ||
+	   jump_matches(ui, msg^) ||
 	   msg.row_measure != ui.timeline_metric ||
 	   msg.row_shape != shape ||
 	   (.Body in shape.parts && msg.row_height <= 0) {return 0}
@@ -86,6 +87,10 @@ timeline_measure :: proc(ui: ^Ui_State) {
 			index := u32(entry.index)
 			body: nendo.Rect
 			if has_body {body = nendo.element(nendo.id(msg.system ? "SysRow" : "MsgRow", index)).rect}
+			if body.height > 0 && body.y < view.rect.y + view.rect.height &&
+			   body.y + body.height > view.rect.y && quick_react_eligible(ui, msg) {
+				ui.quick_react_layout, ui.quick_react_layout_group = msg.id, msg.group
+			}
 			slot := body
 			if timeline_has_markers(
 				entry.shape,
@@ -137,7 +142,7 @@ reading_remember :: proc(ui: ^Ui_State) {
 	place, exists := ui.reading_places[key]
 	if ui.scroll_pending ||
 	   data.position.y <= -max(data.content.height - data.viewport.height, 0) + 1 {
-		if exists {delete(place.message); ui.reading_places[key] = {}}
+		if exists {delete(place.message); delete(place.group); ui.reading_places[key] = {}}
 		return
 	}
 	for msg, i in ui.messages {
@@ -145,8 +150,8 @@ reading_remember :: proc(ui: ^Ui_State) {
 		row := nendo.element(nendo.id("MsgRow", u32(i)))
 		if !row.found || row.rect.y + row.rect.height <= view.rect.y {continue}
 		if row.rect.y >= view.rect.y + view.rect.height {break}
-		if exists {delete(place.message)} else {key = strings.clone(key)}
-		ui.reading_places[key] = {strings.clone(msg.id), row.rect.y - view.rect.y}
+		if exists {delete(place.message); delete(place.group)} else {key = strings.clone(key)}
+		ui.reading_places[key] = {strings.clone(msg.id), row.rect.y - view.rect.y, strings.clone(msg.group)}
 		return
 	}
 }
@@ -154,13 +159,13 @@ reading_remember :: proc(ui: ^Ui_State) {
 @(private)
 reading_restore :: proc(ui: ^Ui_State) {
 	ui.reading_pending = {}
-	delete(ui.jump_id); ui.jump_id = ""
+	jump_clear(ui)
 	ui.gs_jump_pending, ui.scroll_pending = false, true
 	if ui.selected < 0 || ui.selected >= len(ui.chats) {return}
 	key := fmt.tprintf("%s:%s", ui.account_ref, ui.chats[ui.selected].group_id)
 	place := ui.reading_places[key]
 	if place.message == "" {return}
-	ui.jump_id = strings.clone(place.message)
+	jump_set(ui, place.message, place.group)
 	ui.reading_pending = place
 	ui.gs_jump_pending, ui.scroll_pending = true, false
 }
@@ -168,7 +173,7 @@ reading_restore :: proc(ui: ^Ui_State) {
 @(private)
 reading_clear :: proc(ui: ^Ui_State) {
 	ui.reading_pending = {}
-	for key, place in ui.reading_places {delete(key); delete(place.message)}
+	for key, place in ui.reading_places {delete(key); delete(place.message); delete(place.group)}
 	delete(ui.reading_places); ui.reading_places = nil
 }
 
@@ -176,10 +181,14 @@ reading_clear :: proc(ui: ^Ui_State) {
 timeline_scroll_apply :: proc(ui: ^Ui_State) {
 	if !ui.scroll_pending {ui.scroll_settle = 0}
 	if ui.reading_pending.message != ui.jump_id {ui.reading_pending = {}}
-	if ui.jump_id != "" && !ui.timeline_loading && !ui.timeline_paging && !gs_seek_jump(ui) {
+	// Cached rows can hold the target; one they lack waits for the fresh page.
+	if ui.jump_id != "" &&
+	   (!ui.timeline_loading || (timeline_rows_shown(ui) && timeline_has_jump(ui))) &&
+	   !ui.timeline_paging &&
+	   !gs_seek_jump(ui) {
 		aligned := true
 		for msg, i in ui.messages {
-			if msg.id != ui.jump_id {continue}
+			if !jump_matches(ui, msg) {continue}
 			row := nendo.element(nendo.id("MsgRow", u32(i)))
 			view := nendo.element(nendo.id("Timeline"))
 			data := nendo.scroll(nendo.id("Timeline"))
@@ -201,10 +210,10 @@ timeline_scroll_apply :: proc(ui: ^Ui_State) {
 			break
 		}
 		if !aligned {return}
-		delete(ui.jump_id); ui.jump_id = ""
+		jump_clear(ui)
 		ui.reading_pending = {}
 	}
-	if ui.scroll_pending && !ui.timeline_loading && !ui.timeline_paging {
+	if ui.scroll_pending && timeline_rows_shown(ui) && !ui.timeline_paging {
 		if data := nendo.scroll(nendo.id("Timeline")); data.found {
 			target := -max(data.content.height - data.viewport.height, 0)
 			// A jump realizes previously virtual rows. Give their actual heights
@@ -219,4 +228,15 @@ timeline_scroll_apply :: proc(ui: ^Ui_State) {
 			}
 		}
 	}
+}
+
+@(private = "file")
+timeline_has_jump :: proc(ui: ^Ui_State) -> bool {
+	for msg in ui.messages {if jump_matches(ui, msg) {return true}}
+	return false
+}
+
+@(private = "file")
+jump_matches :: proc(ui: ^Ui_State, msg: Msg_Ui) -> bool {
+	return msg.id != "" && msg.id == ui.jump_id && (ui.jump_group == "" || msg.group == ui.jump_group)
 }

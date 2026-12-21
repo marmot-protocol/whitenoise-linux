@@ -57,7 +57,7 @@ jobs:
           fi
 
           if ! git fetch --no-tags https://github.com/marmot-protocol/whitenoise-linux.git refs/heads/master ||
-             ! git archive FETCH_HEAD scripts/pr-gate.sh packaging/ci/team-signers.asc | tar -x -C "$policy"; then
+             ! git archive FETCH_HEAD scripts/pr-gate.sh scripts/native-check.sh packaging/ci/team-signers.asc | tar -x -C "$policy"; then
             build_lane 'master policy unavailable'
           fi
           if ! git fetch --no-tags "$repo" "refs/heads/$target" ||
@@ -91,7 +91,7 @@ jobs:
         run: |
           set -o pipefail
           # ngit retains only the tail of long job logs.
-          CI=true setpriv --bounding-set=-dac_override,-dac_read_search bash scripts/build.sh test 2>&1 |
+          setpriv --bounding-set=-dac_override,-dac_read_search bash scripts/native-check.sh 2>&1 |
             awk '
               { print; fflush() }
               /^==> Building release cdylib/ { bundle = 1 }

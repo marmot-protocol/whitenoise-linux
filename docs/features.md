@@ -44,10 +44,10 @@ One-to-one and group chats are end-to-end encrypted through Marmot's MLS, with s
 - **Open More actions on a message.** Hover over the message and select **⋯**, or press Tab until the button has focus and press Shift+F10 or Enter. Use Up and Down to choose an action, then Enter to run it. Escape returns focus to the message. Right-click opens the same menu.
 - **See who reacted to a message.** Hover over an emoji chip or focus it with Tab to preview the names and avatars of people who sent that emoji. For the full list, open **More actions** on the message and choose **View reactions**, or press Enter on a focused chip. Clicking a chip toggles your reaction.
 - **A thread stays readable when you can't reply.** You can reply to a parent outside the visible page if this device still has it and can place the reply in the thread. If not, the existing replies and your draft stay in place.
-- **Enter sends; Shift+Enter starts a new line.** You can also click **Send** at the right end of the toolbar. Click the checkmark to save an edit.
+- **Enter sends on desktop by default.** Shift+Enter starts a new line. To make Enter start a new line, turn on **Use Enter for new lines** under **Settings > Chats > Composer**. With that setting on, press Ctrl+Enter (Cmd+Enter on macOS) to send or save an edit. You can also click **Send** or click the checkmark to save an edit.
 - **Type `/` in an empty draft to open commands.** Keep typing to filter. Use the arrow keys and Enter or Tab, or click a command. Escape closes the menu without changing your draft. `/shrug` inserts a shrug without sending it.
 - **Choose what appears beside your draft.** Open **+ > Customize composer** or go to **Settings > Chats** and select **Customize** under **Composer**. Drag shortcuts in the preview to reorder them, or drag between **Left**, **Right**, and **+ menu**. Select a shortcut for placement and reorder buttons.
-- **Queued messages retry automatically.** If a message fails and offers **Retry**, click the button or press Tab to focus it, then Enter or Space.
+- **Queued messages retry automatically.** After eight failed attempts or a permanent error, the message waits for you to retry, even after you restart the app. Click **Retry** or press Tab to focus it, then Enter or Space.
 - **Write polls in the composer.** Type `/poll` or pick it from the command menu. Add a question and at least two options, then click the paper plane. Before sending, Escape or × returns you to your message draft. Chat search hides the poll form without discarding it.
 - **Forwards show their progress until they finish.** A status strip names the destination through preparation and sending, even if you switch chats.
 
@@ -263,7 +263,7 @@ Each folder and nested rule group can match all of its children or any one of th
 | Has pending sends | Has a message queued, sending, or waiting to retry |
 | Is a direct chat, Is a group chat | Has the selected conversation type |
 | Is accepted | Was started or accepted by you |
-| Is muted | Is currently muted |
+| Is muted | Has notifications set to **Nothing** |
 | Is pinned | Is pinned in your chat list |
 | Is archived | Is in Archive |
 
@@ -305,7 +305,7 @@ Attachments travel over Marmot's encrypted MIP-04 path. Profile pictures are the
 | Source files | Syntax highlighting |
 
 <details>
-<summary><b>Staging, PDF fullscreen, M4A files and GLB limits</b></summary>
+<summary><b>Staging, PDF fullscreen, M4A and SVG files, and GLB limits</b></summary>
 
 Staging:
 
@@ -321,6 +321,8 @@ PDFs:
 
 M4A files use the audio card and its Transcribe button, including attachments labeled `video/mp4` by another client.
 
+SVG attachments show as images in the album. Open one in the lightbox to see it larger or choose **Copy image** to copy it as a PNG. The drawing never runs scripts or loads anything outside the file: images embedded as `data:` URLs draw, while links to other files or addresses are left out. Text uses the bundled Liberation faces, so a font the drawing names falls back to them, and characters they lack (Chinese, Japanese or Korean, for example) do not draw.
+
 GLB attachments open as static 3D scenes with orbit, zoom, and the model inspector:
 
 - The viewer reads node transforms, material factors, and embedded PNG/JPEG textures on UV0.
@@ -332,10 +334,11 @@ GLB attachments open as static 3D scenes with orbit, zoom, and the model inspect
 ### Image links, YouTube, maps and call cards
 
 - **Direct image links show inline.** JPG, PNG, GIF, and WebP links show the image above its clickable URL.
-- **YouTube links play in White Noise.** On Linux with WebKitGTK and GStreamer media codecs, choose Play YouTube video. Watch URLs, `youtu.be` links, Shorts, and livestream links work. Choose Open in browser if the video does not allow embedding.
+- **YouTube links open in your browser.** The same external-link settings apply as for other websites.
 - **Map links become an OpenStreetMap card.** Android location shares and pasted map links get a card you can pan and zoom.
 - **Call links become a call card.** Signal call links and Jitsi Meet room links show a join button and a line saying the call runs outside White Noise.
-- **Link previews are on by default.** Turn them off in **Settings > Connection > Link previews** to stop new automatic preview requests, including supported-site cards. This does not affect attachment downloads.
+- **Link previews are off by default.** Turn them on in **Settings > Connection > Link previews** to load previews in accepted chats. If you used an older version, turn previews on again to keep using them.
+- Pending invitations show text without loading photos, attachments, or link previews. The preview setting does not control attachment downloads in accepted chats.
 
 Some cards contact third parties. This is who learns what:
 
@@ -386,10 +389,10 @@ Some cards contact third parties. This is who learns what:
 ### Sending a location
 
 1. Use the pin button beside the composer.
-2. Drag or zoom the map to choose a point, or choose Use current location to request permission through the Linux desktop's location portal.
+2. Drag or zoom the map to choose a point, or choose Use current location.
 3. Review the pin, then choose Send location.
 
-Current location needs a desktop portal backend and location service; if it is unavailable or denied, pick a point manually. Sending keeps your composer draft and staged attachments and uses Android's location message format.
+White Noise asks the Linux desktop portal for your location. If the portal service is missing, White Noise asks GeoClue directly, which may not show a permission prompt. If the portal refuses access or no location is available, pick a point manually. Sending keeps your composer draft and staged attachments and uses Android's location message format.
 
 ## Games
 
@@ -524,6 +527,18 @@ In **Account & devices**, use **Copy** to copy your full public key without disp
 In **Help & about**, select **Reach out to support** to open a private chat with White Noise support.
 
 Under **Notifications**, turning off desktop alerts disables their sound, preview, and test controls without resetting them. **Message tones** controls the sounds inside White Noise separately.
+
+Each chat has its own notification choice for each account, under **Notifications** in **Chat settings** or **Group settings**:
+
+| Choice | Ordinary message | Message that mentions you |
+| --- | --- | --- |
+| All messages | Alerts | Alerts |
+| Only mentions | Stays quiet | Alerts |
+| Nothing | Stays quiet | Stays quiet |
+
+**Nothing** mutes the chat, and the mute also applies on your linked devices. A chat muted on a linked device shows **Nothing** here. **All messages** and **Only mentions** apply on this device, and both unmute the chat. **Mute** in a chat's menu picks **Nothing**, and **Unmute** picks **All messages**.
+
+New chats start at **All messages**. Chats muted on this device before this choice existed start at **Nothing**. The choice only affects desktop alerts; unread counts stay the same.
 
 Some themes change more than colors:
 

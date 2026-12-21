@@ -3,6 +3,7 @@ package main
 import marmot "../marmot"
 import "core:mem"
 import "core:strings"
+import rl "sdlrl"
 
 // A reload may run inside a click handler. Keep the previous rows alive
 // until every handler and render command for that frame has finished.
@@ -18,6 +19,7 @@ message_matches :: proc(
 	label, picture: string,
 	mine: bool,
 	delivery: marmot.Delivery_State,
+	delivery_detail: Delivery_Detail,
 	origin: Message_Origin,
 ) -> bool {
 	if record.kind != KIND_CHAT_MESSAGE ||
@@ -47,6 +49,7 @@ message_matches :: proc(
 	   old.pic_url != picture ||
 	   old.mine != mine ||
 	   old.delivery != delivery ||
+	   old.delivery_detail != delivery_detail ||
 	   old.origin != origin {
 		return false
 	}
@@ -107,6 +110,7 @@ links_clone :: proc(
 				start = max(link.start, lo) - lo,
 				end = min(link.end, hi) - lo,
 				url = strings.clone(link.url),
+				policy = {link.policy.in_app, strings.clone(link.policy.confirm_site)},
 			},
 		)
 	}
@@ -118,6 +122,8 @@ links_free :: proc(links: [dynamic]Inline_Link) {
 	for link in links {
 		mem.zero_slice(transmute([]u8)link.url)
 		delete(link.url)
+		mem.zero_slice(transmute([]u8)link.policy.confirm_site)
+		delete(link.policy.confirm_site)
 	}
 	delete(links)
 }
@@ -132,7 +138,7 @@ message_origin_clone :: proc(origin: Message_Origin) -> Message_Origin {
 message_free :: proc(msg: Msg_Ui) {
 	sticker_ref_free(msg.sticker)
 	sticker_ref_free(msg.reply_sticker)
-	for value in ([]string{msg.id, msg.sender, msg.sender_id, msg.pic_url, msg.body, msg.event_summary.title, msg.event_summary.description, msg.event_summary.details, msg.reply_from, msg.reply_from_id, msg.reply_text, msg.reply_id, msg.reply_image, msg.at, msg.at_full, msg.day, msg.sys_text, msg.sys_added_hex, msg.theme_name, msg.theme_toml, msg.thread_of, msg.origin.slot, msg.origin.label}) {
+	for value in ([]string{msg.id, msg.group, msg.sender, msg.sender_id, msg.pic_url, msg.body, msg.event_summary.title, msg.event_summary.description, msg.event_summary.details, msg.reply_from, msg.reply_from_id, msg.reply_text, msg.reply_id, msg.reply_image, msg.at, msg.at_full, msg.day, msg.sys_text, msg.sys_added_hex, msg.theme_name, msg.theme_toml, msg.thread_of, msg.origin.slot, msg.origin.label}) {
 		mem.zero_slice(transmute([]u8)value)
 		delete(value)
 	}
@@ -155,10 +161,14 @@ message_free :: proc(msg: Msg_Ui) {
 		blocks_free(opt.blocks)
 	}
 	delete(msg.poll_opts)
-	// Views and textures belong to the session caches; slots own only strings.
+	// Full-size views belong to the session caches.
 	for slot in msg.attachments {
 		delete(slot.name)
 		delete(slot.key)
+		if slot.thumb != nil {
+			rl.UnloadTexture(slot.thumb.tex)
+			free(slot.thumb)
+		}
 	}
 	delete(msg.attachments)
 }
@@ -176,15 +186,13 @@ messages_collect :: proc() {
 messages_rebind :: proc(ui: ^Ui_State) {
 	reacting := ui.picker_target != ""
 	details := ui.reaction_details_id != ""
-	for target in ([]^string{&ui.replying, &ui.editing, &ui.picker_target, &ui.reaction_details_id}) {
-		id := target^
-		target^ = ""
-		if id == "" {
-			continue
-		}
+	for targets in ([][2]^string{{&ui.picker_target, &ui.picker_target_group}, {&ui.reaction_details_id, &ui.reaction_details_group}}) {
+		id, group := targets[0]^, targets[1]^
+		targets[0]^, targets[1]^ = "", ""
+		if id == "" {continue}
 		for msg in ui.messages {
-			if msg.id == id {
-				target^ = msg.id
+			if msg.id == id && msg.group == group {
+				targets[0]^, targets[1]^ = msg.id, msg.group
 				break
 			}
 		}

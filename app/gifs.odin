@@ -143,9 +143,9 @@ gif_valid :: proc(bytes: []u8) -> bool {
 @(private)
 giphy_message_url :: proc(body: string) -> string {
 	text := strings.trim_space(body)
+	if !strings.has_prefix(text, "https://") {return ""}
 	end, url, ok := url_at(text, 0)
 	if !ok ||
-	   !strings.has_prefix(url, "https://") ||
 	   end == len(text) ||
 	   text[end] > ' ' ||
 	   strings.trim_space(text[end:]) != "via GIPHY" {return ""}
@@ -166,26 +166,76 @@ giphy_message_url :: proc(body: string) -> string {
 }
 
 @(private)
-giphy_message :: proc(index: u32, body: string) -> bool {
-	if g_ui != nil && g_ui.prefs.disable_link_previews {
+giphy_load_id :: proc(message, group, url: string) -> nendo.Id {
+	return nendo.id("MsgGiphyLoad", nendo.id(url, message_seed(message, group)).id)
+}
+
+@(private = "file")
+giphy_ready :: proc(view: ^Video_View) -> bool {
+	return view != nil && !view.failed && view.w > 0 && view.h > 0
+}
+
+@(private)
+giphy_load :: proc(url: string, source: External_Gif) {
+	key := Media_Key{url, .Loop}
+	if media_inflight[key] {return}
+	if view, seen := video_views[key]; seen {
+		if source != .Manual || giphy_ready(view) {return}
+		old, _ := delete_key(&video_views, key)
+		delete(old.key)
+		if view != nil {video_view_free(view)}
+	}
+	job := new(Media_Job)
+	job^ = {
+		key          = strings.clone(url),
+		kind         = .Loop,
+		external_gif = source,
+		queued_at    = time.tick_now(),
+	}
+	media_inflight[Media_Key{job.key, .Loop}] = true
+	append(&media_jobs, job)
+}
+
+@(private)
+giphy_message :: proc(index: u32, load_id: nendo.Id, url: string) -> bool {
+	if g_ui == nil {return false}
+	key := Media_Key{url, .Loop}
+	view, seen := video_views[key]
+	if !giphy_ready(view) {
+		pending := media_inflight[key]
+		if !seen && !pending && g_ui.prefs.auto_load_gifs {
+			giphy_load(url, .Automatic)
+			pending = true
+		}
+		if pending {
+			if nendo.box(nendo.id("MsgGiphyPending", index))({direction = .Column, gap = 4}) {
+				nendo.text(
+					tr("Loading GIF from GIPHY…"),
+					{font = FONT_BODY, size = 12, color = TEXT_DIM},
+				)
+				busy_bar("MsgGiphyProgress", min(180, att_w()), index)
+			}
+		} else {
+			focused := g_ui.timeline_focus.id.id == load_id.id
+			target := tap_size() ? tap_min() : 0
+			if nendo.box(load_id)(
+			{
+				width = nendo.fit(min = target),
+				height = nendo.fit(min = target),
+				padding = nendo.pad(8),
+				align = {x = .Center, y = .Center},
+				color = hovered() ? HOVER : PLATE,
+				radius = rr(7),
+				border = focused ? kb_ring(ACCENT) : {color = FIELD_BORDER, width = bw()},
+			},
+			) {
+				label := seen ? tr("Retry GIF load") : tr("Load GIF")
+				nendo.text(label, {font = FONT_BODY, size = 12, color = TEXT})
+				if hovered() || focused {tooltip(tr("Load this GIF from GIPHY"), .Above)}
+			}
+		}
 		return false
 	}
-	url := giphy_message_url(body)
-	if url == "" {return false}
-	cached, seen := media_cached(.Loop, url)
-	if !seen && !media_inflight[Media_Key{url, .Loop}] {
-		job := new(Media_Job)
-		job^ = {
-			key          = strings.clone(url),
-			kind         = .Loop,
-			external_gif = true,
-			queued_at    = time.tick_now(),
-		}
-		media_inflight[Media_Key{job.key, .Loop}] = true
-		append(&media_jobs, job)
-	}
-	view := (^Video_View)(cached)
-	if view == nil || view.failed || view.w <= 0 || view.h <= 0 {return false}
 	ratio := f32(view.w) / f32(view.h)
 	if nendo.box(nendo.id("MsgGiphy", index))(
 	{
@@ -198,10 +248,7 @@ giphy_message :: proc(index: u32, body: string) -> bool {
 		if hovered() {video_hover = view}
 	}
 	if nendo.box(nendo.id("MsgGiphySource", index))({}) {
-		nendo.text(
-			strings.trim_space(strings.trim_space(body)[len(url):]),
-			{font = FONT_BODY, size = 11, color = TEXT_LO},
-		)
+		nendo.text("via GIPHY", {font = FONT_BODY, size = 11, color = TEXT_LO})
 		if hovered() {link_hover = url}
 	}
 	return true
@@ -559,7 +606,7 @@ gif_send :: proc(ui: ^Ui_State, client: ^marmot.Client, item: Gif_Item) {
 			ticket = send_ticket,
 			visible_since = time.tick_now(),
 			account_ref = strings.clone(ui.account_ref),
-			group_id = strings.clone(ui.chats[ui.selected].group_id),
+			group_id = strings.clone(composer_message_group(ui)),
 			sender = strings.clone(info.name != "" ? info.name : "you"),
 			body = strings.clone("GIF"),
 			reply_to = strings.clone(thread_cur(ui) == "" ? ui.replying : ""),
@@ -569,7 +616,7 @@ gif_send :: proc(ui: ^Ui_State, client: ^marmot.Client, item: Gif_Item) {
 	spawn_send(ui, client, &ui.pending[len(ui.pending) - 1])
 	close_picker(ui)
 	ui.scroll_pending = true
-	delete(ui.jump_id); ui.jump_id = ""
+	jump_clear(ui)
 	if ui.gif_view != nil {video_view_free(ui.gif_view); ui.gif_view = nil}
 }
 
@@ -611,20 +658,22 @@ gif_file_name :: proc(title, ext: string) -> string {
 
 @(private)
 drain_gif_sends :: proc(ui: ^Ui_State, client: ^marmot.Client) {
+	offline_changed := false
 	for i := len(ui.pending) - 1; i >= 0; i -= 1 {
 		p := &ui.pending[i]
 		job := p.gif
 		if job == nil || job.worker == nil || p.failed || !thread.is_done(job.worker) {continue}
 		if !p.dismissed && !p.purged && account_send_paused(ui, p.account_ref) {continue}
 		thread.join(job.worker)
-		if !pending_send_allowed(
-			ui,
-			p^,
-		) {free_pending(p); ordered_remove(&ui.pending, i); continue}
+		if !pending_send_owner_available(ui, p^) {
+			free_pending(p); ordered_remove(&ui.pending, i); continue
+		}
+		p.group_read_only = pending_send_read_only(ui, p^)
 		if job.error != "" {
 			p.failed = true
-			if p.account_ref ==
-			   ui.account_ref {set_status(ui, strings.clone(tr(job.error)), .Error)}
+			if !p.group_read_only && p.account_ref == ui.account_ref {
+				send_failure_notice(ui, strings.clone(tr(job.error)))
+			}
 			continue
 		}
 		name := gif_file_name(job.item.title, string(job.data[:4]) == "RIFF" ? ".webp" : ".gif")
@@ -647,8 +696,14 @@ drain_gif_sends :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		)
 		job.data = nil
 		gif_job_free(job); p.gif = nil
-		spawn_send(ui, client, p)
+		if p.group_read_only {
+			p.failed = true
+			offline_changed = true
+		} else {
+			spawn_send(ui, client, p)
+		}
 	}
+	if offline_changed {save_offline(ui)}
 }
 
 @(private)

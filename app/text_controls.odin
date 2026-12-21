@@ -82,7 +82,7 @@ scrollbar_metrics :: proc() -> (width, inset: f32) {
 // `z` must beat the container's own stacking context: the default sits
 // above base content, a scroll region inside a floating modal passes
 // something above the modal's zIndex or the thumb paints beneath it.
-scrollbar :: proc(container: nendo.Id, z: i16 = 5) {
+scrollbar :: proc(container: nendo.Id, z: i16 = 5, prominent: bool = false) {
 	data := nendo.scroll(container)
 	if data.found &&
 	   (data.content.width > data.viewport.width || data.content.height > data.viewport.height) {
@@ -117,10 +117,10 @@ scrollbar :: proc(container: nendo.Id, z: i16 = 5) {
 		data.position.y = -y / travel * span
 	}
 
-	// A relief theme draws the desktop scrollbar: a light track down the
-	// container's edge under a raised thumb. Others keep the hairline thumb.
+	// A track makes the thumb and the remaining scroll distance visible.
 	width, inset := scrollbar_metrics()
-	if RELIEF {
+	if prominent && !RELIEF {width, inset = 10, 0}
+	if RELIEF || prominent {
 		if nendo.box(nendo.id("ScrollTrack", container.id))(
 		{
 			width = nendo.fixed(width),
@@ -132,7 +132,7 @@ scrollbar :: proc(container: nendo.Id, z: i16 = 5) {
 				pointer = .Passthrough,
 				attach = {element = .Right_Top, parent = .Right_Top},
 			},
-			color = TOP_GLINT,
+			color = RELIEF ? TOP_GLINT : ROW_BG,
 		},
 		) {}
 	}
@@ -148,7 +148,7 @@ scrollbar :: proc(container: nendo.Id, z: i16 = 5) {
 			pointer = rl.TouchActive() ? .Passthrough : .Capture,
 			attach = {element = .Right_Top, parent = .Right_Top},
 		},
-		color = RELIEF ? PANEL : dragging || nendo.pointer_over(thumb_id) ? ACCENT : FIELD_BORDER,
+		color = RELIEF ? PANEL : dragging || nendo.pointer_over(thumb_id) ? ACCENT : prominent ? TEXT_DIM : FIELD_BORDER,
 		radius = rr(3),
 		border = RELIEF ? {color = CARD_BORDER, width = bw()} : {},
 	},

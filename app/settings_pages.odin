@@ -295,6 +295,26 @@ settings_button :: proc(
 }
 
 @(private)
+settings_row_icon :: proc(id: nendo.Id, icon, label: string, hover_ink: nendo.Color = TEXT_DIM) {
+	size := settings_tap_size(30)
+	if nendo.box(id)(
+	{
+		width = nendo.fixed(size),
+		height = nendo.fixed(size),
+		align = {x = .Center, y = .Center},
+		color = hovered() ? HOVER : {},
+		radius = rr(6),
+	},
+	) {
+		if hovered() {
+			tooltip(label)
+			cursor_raise(.Pointer)
+		}
+		nendo.text(icon, {font = FONT_ICON, size = 13, color = hovered() ? hover_ink : TEXT_DIM})
+	}
+}
+
+@(private)
 settings_nav_button :: proc(id, label: string, state: Settings_Control_State = .Enabled) {
 	if state == .Enabled {settings_register(id)}
 	settings_button(id, label, state = state)
@@ -732,34 +752,34 @@ settings_folders :: proc(ui: ^Ui_State, width: f32) {
 }
 
 @(private)
-settings_tts_download :: proc(ui: ^Ui_State, model: int) {
-	ready := ui.tts.ready[model]
-	size := TTS_MODEL_SIZES[model]
-	active := int(ui.tts.model) == model
-	if model == 0 {
-		ready = true
-		size = 0
-		for bytes, i in TTS_MODEL_SIZES {
-			size += bytes
-			ready = ready && ui.tts.ready[i]
-		}
-		active = true
+settings_tts_download :: proc(ui: ^Ui_State) {
+	ready := true
+	size: i64
+	for bytes, i in TTS_MODEL_SIZES {
+		size += bytes
+		ready = ready && ui.tts.ready[i]
 	}
+	active :=
+		ui.tts.file != nil &&
+		(ui.tts.download_only || ui.tts.status == 'D' || (!ready && ui.tts.status == 'W'))
+	failed := ui.tts.status == 'F' || ui.tts.status == 'E'
 	label := ready ? tr("Downloaded") : tr("Not downloaded")
-	fraction := f32(ui.tts.percent) / 100
+	fraction: f32
 	if active && ui.tts.status == 'D' {
-		if model == 0 {
-			bytes := f32(TTS_MODEL_SIZES[ui.tts.model]) * fraction
-			for i in 0 ..< int(ui.tts.model) {
-				bytes += f32(TTS_MODEL_SIZES[i])
-			}
-			fraction = bytes / f32(size)
+		bytes := f32(TTS_MODEL_SIZES[ui.tts.model]) * f32(ui.tts.percent) / 100
+		for i in 0 ..< int(ui.tts.model) {
+			bytes += f32(TTS_MODEL_SIZES[i])
 		}
+		fraction = bytes / f32(size)
 		label = fmt.tprintf(tr("Downloading: %d%%"), int(fraction * 100))
 		if ui.tts.percent == 100 {
 			label = tr("Verifying download...")
 		}
-	} else if active && ui.tts.status == 'F' {
+	} else if active {
+		label = tr("Preparing download...")
+	} else if ui.tts.status == 'E' {
+		label = tr("Couldn't start the speech model download. Please try again.")
+	} else if failed {
 		label = tr("Couldn't download speech files. Please try again.")
 	}
 	if nendo.box(nendo.id_local("DownloadStatus"))(
@@ -784,6 +804,25 @@ settings_tts_download :: proc(ui: ^Ui_State, model: int) {
 					) {}
 				}
 			}
+		} else if active {
+			busy_bar("TtsDownloadBusy")
+		} else if ui.tts.file == nil && (!ready || failed) {
+			settings_register("TtsDownload")
+			settings_button(
+				"TtsDownload",
+				failed ? tr("Retry download") : tr("Download model"),
+				ACCENT,
+			)
+		}
+		if active && ui.tts.download_only {
+			settings_register("TtsCancelDownload")
+			settings_button("TtsCancelDownload", tr("Cancel download"))
+		}
+		if ui.tts.pending.text != "" {
+			nendo.text(
+				tr("Speech will play after the download."),
+				{font = FONT_BODY, size = 11, color = TEXT_DIM},
+			)
 		}
 	}
 }
@@ -884,6 +923,17 @@ settings_language :: proc(ui: ^Ui_State) {
 @(private)
 settings_chats :: proc(ui: ^Ui_State) {
 	if nendo.box(nendo.id("RowComposer"))(settings_box()) {
+		settings_group(tr("Composer"))
+		settings_check(
+			"TgEnterNewline",
+			ui.prefs.enter_inserts_newline,
+			tr("Use Enter for new lines"),
+			fmt.tprintf(
+				tr("When on, use %s to send messages or save edits."),
+				tr(composer_submit_chord()),
+			),
+		)
+		settings_divider()
 		settings_nav_row(
 			"SettingsComposer",
 			tr("Customize composer"),
@@ -961,7 +1011,7 @@ settings_chats :: proc(ui: ^Ui_State) {
 
 	if nendo.box(nendo.id("CustomEmojiGroup"))(settings_box()) {
 		settings_group(tr("Custom emoji"))
-		emoji_busy := ui.emoji_sets_job != nil
+		emoji_busy := ui.emoji_sets_job != nil || ui.emoji_save != nil
 		row := settings_row()
 		row.direction = .Column
 		if nendo.box(nendo.id("RowEmoji"))(row) {
@@ -1025,11 +1075,15 @@ settings_chats :: proc(ui: ^Ui_State) {
 					"EmojiNameBox",
 					&ui.emoji_name,
 					"party_parrot",
-					ui.focus == .EmojiName,
+					ui.emoji_save == nil && ui.focus == .EmojiName,
 					single_pane() ? 0 : min(220, settings_body_width(ui) - 200),
 				)
 				if !emoji_busy {settings_button("EmojiSave", tr("Save"))}
-				settings_button("EmojiCancel", tr("Cancel"))
+				if !emoji_save_publishing(ui) {settings_button("EmojiCancel", tr("Cancel"))}
+			}
+			if ui.emoji_save != nil && !ui.emoji_save.canceled {
+				emoji_set_text(tr("Saving your emoji..."))
+				busy_bar("EmojiSaveBusy")
 			}
 		}
 		emoji_sets_panel(ui)
@@ -1115,6 +1169,7 @@ emoji_sets_feedback :: proc(ui: ^Ui_State) {
 			label := tr("Loading emoji sets...")
 			if job.op == .Preview {label = tr("Loading emoji previews...")}
 			if job.op == .Import {label = tr("Importing emoji...")}
+			if job.op == .Add {label = fmt.tprintf(tr("Adding :%s:..."), job.code)}
 			if nendo.box(nendo.id("EmojiSetsLoadLabel"))(
 			{width = nendo.grow(), gap = 10, align = {y = .Center}},
 			) {
@@ -1152,6 +1207,7 @@ emoji_sets_feedback :: proc(ui: ^Ui_State) {
 @(private)
 emoji_sets_panel :: proc(ui: ^Ui_State) {
 	busy := ui.emoji_sets_job != nil
+	import_busy := busy || ui.emoji_save != nil
 	if ui.emoji_sets_selected < 0 {
 		settings_button(
 			"EmojiSetsBrowse",
@@ -1171,8 +1227,13 @@ emoji_sets_panel :: proc(ui: ^Ui_State) {
 				ui,
 				"EmojiSetsQuery",
 				&ui.emoji_sets_query,
-				tr("Search set title, author, or shortcode"),
+				tr("Search or paste a link"),
 				ui.focus == .EmojiSetsQuery,
+			)
+			emoji_set_text(
+				tr(
+					"Search by title, author, or shortcode. To look up a set, paste its share link or the address from that link, then choose Refresh.",
+				),
 			)
 			if nendo.box(nendo.id("EmojiSetsToolbar"))(
 			{
@@ -1190,7 +1251,6 @@ emoji_sets_panel :: proc(ui: ^Ui_State) {
 			emoji_set_text(
 				tr("Recent sets from your event-fetch relays. Previews contact image hosts."),
 			)
-			emoji_set_text(tr("Paste an emoji set naddr, then choose Refresh."))
 			emoji_sets_feedback(ui)
 			if nendo.box(nendo.id("EmojiSetsContactFilter"))(settings_row()) {
 				settings_check(
@@ -1298,7 +1358,11 @@ emoji_sets_panel :: proc(ui: ^Ui_State) {
 		if set.description !=
 		   "" {emoji_set_text(text_ellipsis(set.description, settings_body_width(ui) - 48, FONT_BODY, 12))}
 		if nendo.box(nendo.id("EmojiSetActions"))(settings_choices(nendo.id("EmojiSetActions"))) {
-			settings_button("EmojiSetsImport", tr("Import set"), busy ? TEXT_DIM : nendo.Color{})
+			settings_button(
+				"EmojiSetsImport",
+				tr("Import set"),
+				import_busy ? TEXT_DIM : nendo.Color{},
+			)
 			if hovered() {tooltip(tr("Existing shortcodes are never replaced."))}
 			settings_button(
 				"EmojiSetsPreview",
@@ -1362,7 +1426,7 @@ emoji_sets_panel :: proc(ui: ^Ui_State) {
 							width = nendo.fixed(import_size),
 							height = nendo.fixed(import_size),
 							align = {x = .Center, y = .Center},
-							color = busy ? ROW_BG : (hovered() ? ACCENT_DIM : ACCENT),
+							color = import_busy ? ROW_BG : (hovered() ? ACCENT_DIM : ACCENT),
 							radius = rr(5),
 						},
 						) {
@@ -1375,7 +1439,7 @@ emoji_sets_panel :: proc(ui: ^Ui_State) {
 									{
 										font = FONT_TITLE,
 										size = 16,
-										color = busy ? TEXT_DIM : ink_on(ACCENT),
+										color = import_busy ? TEXT_DIM : ink_on(ACCENT),
 									},
 								)}
 							if hovered() {tooltip(fmt.tprintf(tr("Import :%s:"), item.code))}
@@ -1836,14 +1900,18 @@ lang_modal :: proc(ui: ^Ui_State) {
 }
 
 SHORTCUTS := [][2]string {
-	{"Enter", N_("Send the message")},
+	{"Enter", N_("Send the message or save the edit")},
 	{"Shift + Enter", N_("Insert a new line")},
 	{"↑", N_("Edit your last message (empty composer)")},
 	{"Esc", N_("Cancel edit / reply, close panels")},
 	{"Ctrl + K", N_("Search everywhere")},
 	{"Ctrl + P", N_("Command palette")},
+	{"↑ / ↓", N_("Highlight chats (overview)")},
+	{"Enter", N_("Open highlighted chat (overview)")},
 	{"Ctrl + Tab", N_("Next chat")},
 	{"Ctrl + Shift + Tab", N_("Previous chat")},
+	{"Ctrl + Shift + ↓", N_("Next chat")},
+	{"Ctrl + Shift + ↑", N_("Previous chat")},
 	{"Ctrl + +", N_("Zoom in")},
 	{"Ctrl + -", N_("Zoom out")},
 	{"Ctrl + 0", N_("Reset zoom")},
@@ -1900,8 +1968,18 @@ shortcuts_modal :: proc(ui: ^Ui_State) {
 			clip = {y = true, scroll = true},
 		},
 		) {
-			for pair, i in SHORTCUTS {
+			for entry, i in SHORTCUTS {
+				pair := entry
 				if rl.HasTouch() && pair[0] == N_("Right click") {continue}
+				if i == 0 {
+					if ui.prefs.enter_inserts_newline {
+						pair[0] = composer_submit_chord()
+					} else if rl.HasTouch() {
+						continue
+					}
+				} else if i == 1 && (ui.prefs.enter_inserts_newline || rl.HasTouch()) {
+					pair[0] = "Enter"
+				}
 				if nendo.box(nendo.id("ShortRow", u32(i)))(
 				{
 					width = nendo.grow(),
@@ -2119,6 +2197,9 @@ settings_flip :: proc(ui: ^Ui_State, client: ^marmot.Client, id: string) {
 	switch id {
 	case "SettingsComposer":
 		settings_open(ui, client, .Composer, anchor = "ComposerSettings", jump = .Keep_Search)
+	case "TgEnterNewline":
+		ui.prefs.enter_inserts_newline = !ui.prefs.enter_inserts_newline
+		save_settings(ui, background = true)
 	case "SettingsFolderNew":
 		folder_board_create(ui)
 	case "SettingsFolderRestore":
@@ -2165,6 +2246,10 @@ settings_flip :: proc(ui: ^Ui_State, client: ^marmot.Client, id: string) {
 		if !ui.prefs.tts_enabled {
 			tts_stop(ui)
 		}
+	case "TtsDownload":
+		tts_download(ui)
+	case "TtsCancelDownload":
+		if ui.tts.download_only {tts_stop(ui)}
 	case "TgLaunch":
 		when ODIN_OS != .OpenBSD && ODIN_PLATFORM_SUBTARGET != .Android {
 			flip(ui, &ui.prefs.launch_at_login)
@@ -2221,7 +2306,15 @@ settings_flip :: proc(ui: ^Ui_State, client: ^marmot.Client, id: string) {
 			ui.settings_dirty = true
 		}
 	case "TgLinkPreviews":
-		flip(ui, &ui.prefs.disable_link_previews)
+		flip(ui, &ui.prefs.link_previews)
+		// Reaction emoji skipped while previews were off may link a
+		// public image; let the next timeline load fetch them.
+		if ui.prefs.link_previews {
+			for code in remote_emoji_missed {delete(code)}
+			clear(&remote_emoji_missed)
+		}
+	case "TgAutoLoadGifs":
+		flip(ui, &ui.prefs.auto_load_gifs)
 	case "TgMaps":
 		flip(ui, &ui.prefs.map_consent)
 	case "TgTelemetry":
@@ -2481,6 +2574,8 @@ handle_settings :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if !mouse_released() {
 		return
 	}
+	model_press := speech_model_press
+	speech_model_press = ""
 	// A click that does not arm or fire a danger control disarms whatever
 	// was waiting. confirm_touch advances the serial when the arm changes.
 	serial := confirm_serial
@@ -2491,6 +2586,7 @@ handle_settings :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 
 	for id in settings_check_ids[:settings_check_count] {
+		if (id == "TtsDownload" || id == "TtsCancelDownload") && model_press != id {continue}
 		if clicked(id) {
 			settings_flip(ui, client, id)
 			return
@@ -2533,7 +2629,7 @@ handle_settings :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				}
 			}
 		}
-		if ui.prefs.tts_enabled {
+		if TTS_AVAILABLE && ui.prefs.tts_enabled {
 			for _, i in TTS_VOICES {
 				if clicked(fmt.tprintf("TtsPreview%d", i)) {
 					ui.prefs.tts_voice = i
@@ -2542,7 +2638,7 @@ handle_settings :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 					return
 				}
 				if nendo.pointer_over(nendo.id("TtsVoice", u32(i))) {
-					tts_stop(ui)
+					tts_stop(ui, keep_download = true)
 					ui.prefs.tts_voice = i
 					save_settings(ui)
 					return
@@ -2581,9 +2677,11 @@ handle_settings :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			index := ui.emoji_sets_selected
 			if index >= 0 && index < len(ui.emoji_sets) {
 				if clicked("EmojiSetsPreview") {emoji_sets_job_start(ui, .Preview, index); return}
-				if clicked("EmojiSetsImport") {emoji_sets_job_start(ui, .Import, index); return}
+				if ui.emoji_save == nil &&
+				   clicked("EmojiSetsImport") {emoji_sets_job_start(ui, .Import, index); return}
 				for _, i in ui.emoji_sets[index].items {
-					if nendo.pointer_over(nendo.id("EmojiSetImportItem", u32(i))) {
+					if ui.emoji_save == nil &&
+					   nendo.pointer_over(nendo.id("EmojiSetImportItem", u32(i))) {
 						emoji_sets_job_start(ui, .Import, index, i)
 						return
 					}
@@ -2615,12 +2713,14 @@ handle_settings :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			return
 		}
 		for name, i in custom_emoji_names {
-			if ui.emoji_sets_job == nil && nendo.pointer_over(nendo.id("EmojiChip", u32(i))) {
+			if ui.emoji_save == nil &&
+			   ui.emoji_sets_job == nil &&
+			   nendo.pointer_over(nendo.id("EmojiChip", u32(i))) {
 				emoji_remove(ui, name)
 				return
 			}
 		}
-		if clicked("EmojiAdd") && ui.emoji_sets_job == nil {
+		if clicked("EmojiAdd") && ui.emoji_sets_job == nil && ui.emoji_save == nil {
 			ui.picking_emoji = true
 			rl.OpenFileDialog(true)
 			return
@@ -2629,7 +2729,7 @@ handle_settings :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			save_staged_emoji(ui)
 			return
 		}
-		if clicked("EmojiCancel") {
+		if !emoji_save_publishing(ui) && clicked("EmojiCancel") {
 			cancel_staged_emoji(ui)
 			return
 		}
@@ -2684,13 +2784,17 @@ settings_fields :: proc(ui: ^Ui_State) {
 		if field_mouse(ui, &ui.gm_input, "GmBox", 14) {
 			ui.focus = .Gm
 		}
-		if len(ui.emoji_staged) > 0 && field_mouse(ui, &ui.emoji_name, "EmojiNameBox", 14) {
+		if ui.emoji_save == nil &&
+		   len(ui.emoji_staged) > 0 &&
+		   field_mouse(ui, &ui.emoji_name, "EmojiNameBox", 14) {
 			ui.focus = .EmojiName
 		}
 	}
 	if ui.new_chat_open {return}
 	#partial switch ui.focus {
-	case .Relay, .Inbox, .Fetch, .Client, .Gm, .KP, .EmojiName:
+	case .EmojiName:
+		if ui.emoji_save == nil {edit_text(ui, &ui.emoji_name)}
+	case .Relay, .Inbox, .Fetch, .Client, .Gm, .KP:
 		edit_text(ui, active_buf(ui))
 	case .Socks5, .Socks5User, .Socks5Password:
 		if ui.socks5_job == nil {edit_text(ui, active_buf(ui))}

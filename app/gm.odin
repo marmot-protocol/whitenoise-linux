@@ -48,7 +48,7 @@ gm_send :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if text == "" {text = GM_DEFAULT}
 	send_arc(ui, text)
 	queue_send(ui, client, text)
-	ui.replying = ""
+	clear_reply(ui)
 	fx_send_armed(ui)
 	play_sound(.Send)
 	save_settings(ui, background = true)

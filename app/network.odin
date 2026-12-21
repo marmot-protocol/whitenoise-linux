@@ -71,26 +71,44 @@ settings_account_busy :: proc(ui: ^Ui_State) -> bool {
 }
 
 @(private = "file")
-relay_add_valid :: proc(value: []u8, focus: Focus) -> bool {
-	url := strings.trim_space(string(value))
-	host := url
+relay_authority :: proc(url: string) -> string {
+	rest: string
 	if len(url) >= 6 && strings.equal_fold(url[:6], "wss://") {
-		host = url[6:]
+		rest = url[6:]
 	} else if len(url) >= 5 && strings.equal_fold(url[:5], "ws://") {
-		host = url[5:]
-	} else {
-		host = ""
+		rest = url[5:]
 	}
-	end := len(host)
-	for ch, i in host {
-		if ch == '/' || ch == '?' || ch == '#' {end = i; break}
-	}
-	host = host[:end]
+	if end := strings.index_any(rest, "/?#"); end >= 0 {return rest[:end]}
+	return rest
+}
+
+@(private = "file")
+published_onion_warning :: proc() -> string {
+	return tr(
+		"Onion relays aren't supported in published relay lists, even with a SOCKS5 proxy. Choose another relay.",
+	)
+}
+
+@(private = "file")
+relay_add_valid :: proc(ui: ^Ui_State, client: ^marmot.Client, value: []u8, focus: Focus) -> bool {
+	url := strings.trim_space(string(value))
+	host := relay_authority(url)
 	valid :=
 		host != "" &&
 		!strings.contains_any(url, " \t\r\n") &&
 		!strings.contains(host, "@") &&
 		host[0] != ':'
+	if valid {
+		switch relay_onion_policy(client, url) {
+		case .Onion:
+			ui.focus = focus
+			set_status(ui, published_onion_warning(), .Error)
+			return false
+		case .Malformed:
+			valid = false
+		case .Other, .Invalid:
+		}
+	}
 	if !valid {
 		relay_error_focus = focus
 		relay_error_hash = hash.fnv64a(value)
@@ -102,8 +120,78 @@ relay_add_valid :: proc(value: []u8, focus: Focus) -> bool {
 relay_input_error :: proc(focus: Focus, value: []u8) {
 	if relay_error_focus != focus || relay_error_hash != hash.fnv64a(value) {return}
 	nendo.text(
-		tr("Couldn't add that relay. Enter an address that starts with wss:// and try again."),
+		tr("Couldn't add that relay. Enter a valid address such as wss://relay.example.com."),
 		{font = FONT_BODY, size = 12, color = DANGER},
+	)
+}
+
+@(private = "file")
+relay_host_is_onion :: proc(url: string) -> bool {
+	host := relay_authority(strings.trim_space(url))
+	// WebSocket URL parsers treat a backslash as a path separator.
+	if end := strings.index_byte(host, '\\'); end >= 0 {host = host[:end]}
+	if at := strings.last_index_byte(host, '@'); at >= 0 {host = host[at + 1:]}
+	if host == "" || host[0] == '[' {return false}
+	if port := strings.index_byte(host, ':'); port >= 0 {host = host[:port]}
+	if strings.contains(host, "%") {
+		decoded, ok := net.percent_decode(host, context.temp_allocator)
+		if !ok {return false}
+		host = decoded
+	}
+	host = strings.trim_right(host, ".")
+	return(
+		len(host) > len(".onion") &&
+		strings.equal_fold(host[len(host) - len(".onion"):], ".onion") \
+	)
+}
+
+@(private)
+Relay_Onion_Policy :: enum {
+	Other,
+	Invalid,
+	Malformed,
+	Onion,
+}
+
+@(private)
+relay_onion_policy :: proc(client: ^marmot.Client, url: string) -> Relay_Onion_Policy {
+	// Use the same parser as published and signer relay admission, without dialing.
+	if client != nil && strings.index_byte(url, 0) < 0 {
+		endpoint := [1]cstring{strings.clone_to_cstring(url, context.temp_allocator)}
+		result: ^marmot.Relay_Endpoint_Classification_List
+		if marmot.classify_relay_endpoints(client, raw_data(endpoint[:]), 1, &result) == .OK {
+			defer marmot.relay_endpoint_classification_list_free(result)
+			entry := &result.items[0]
+			if entry.normalized_endpoint != nil {
+				return relay_host_is_onion(string(entry.normalized_endpoint)) ? .Onion : .Other
+			}
+			return relay_host_is_onion(url) ? .Malformed : .Invalid
+		}
+	}
+	return .Other
+}
+
+@(private = "file")
+fetch_onion_warning :: proc(ui: ^Ui_State) -> string {
+	// Curl may inherit another proxy. Even a configured proxy may not support Tor.
+	active := os.get_env("WN_SOCKS5_PROXY", context.temp_allocator)
+	if socks5_proxy_valid(active) {
+		if active != ui.prefs.socks5_proxy {
+			return tr(
+				"Your saved SOCKS5 changes won't apply until you restart White Noise. This onion relay needs a proxy that can reach Tor.",
+			)
+		}
+		return tr(
+			"The SOCKS5 proxy from startup is active. Saved changes take effect after you restart White Noise. This onion relay needs a proxy that can reach Tor.",
+		)
+	}
+	if socks5_proxy_valid(ui.prefs.socks5_proxy) {
+		return tr(
+			"Your saved SOCKS5 proxy isn't active yet. Restart White Noise to apply it. This onion relay needs a proxy that can reach Tor.",
+		)
+	}
+	return tr(
+		"White Noise has no active SOCKS5 proxy configured. This onion relay needs a proxy that can reach Tor.",
 	)
 }
 
@@ -111,7 +199,7 @@ relay_input_error :: proc(focus: Focus, value: []u8) {
 
 settings_network :: proc(ui: ^Ui_State) {
 	account_busy := settings_account_busy(ui)
-	if !account_busy {
+	if !account_busy && !ui.profile_pending {
 		if relay_list_contains(ui.profile.nip65[:], ui.relay_input[:]) {clear(&ui.relay_input)}
 		if relay_list_contains(ui.profile.inbox[:], ui.inbox_input[:]) {clear(&ui.inbox_input)}
 	}
@@ -146,17 +234,26 @@ settings_network :: proc(ui: ^Ui_State) {
 		}
 	}
 
+	remove_outbox := ui.profile_pending ? "" : "RelayRemove"
+	remove_inbox := ui.profile_pending ? "" : "InboxRemove"
+	relay_action: Settings_Control_State = ui.profile_pending ? .Disabled : .Enabled
 	settings_group(tr("Published outbox relays"))
 	if nendo.box(nendo.id("NetworkOutboxGroup"))(settings_box()) {
 		nendo.text(tr("Where you publish."), {font = FONT_BODY, size = 11, color = TEXT_DIM})
-		if len(ui.profile.nip65) == 0 {
+		if ui.profile_pending {
+			nendo.text(
+				tr("Loading your outbox relays..."),
+				{font = FONT_BODY, size = 13, color = TEXT},
+			)
+			busy_bar("OutboxLoadProgress")
+		} else if len(ui.profile.nip65) == 0 {
 			nendo.text(
 				tr("No relay list published."),
 				{font = FONT_BODY, size = 13, color = TEXT_DIM},
 			)
 		}
 		for relay, i in ui.profile.nip65 {
-			relay_row("RelayRow", "RelayRemove", u32(i), relay)
+			relay_row("RelayRow", "RelayCopy", remove_outbox, u32(i), relay)
 		}
 		if nendo.box(nendo.id("AddRelayRow"))(
 		{
@@ -173,7 +270,7 @@ settings_network :: proc(ui: ^Ui_State) {
 				tr("Enter a relay URL (wss://…)"),
 				ui.focus == .Relay,
 			)
-			settings_button("AddRelayBtn", tr("Add"))
+			settings_button("AddRelayBtn", tr("Add"), state = relay_action)
 		}
 		relay_input_error(.Relay, ui.relay_input[:])
 	}
@@ -181,11 +278,17 @@ settings_network :: proc(ui: ^Ui_State) {
 	settings_group(tr("Published inbox relays"))
 	if nendo.box(nendo.id("NetworkInboxGroup"))(settings_box()) {
 		nendo.text(tr("Where peers reach you."), {font = FONT_BODY, size = 11, color = TEXT_DIM})
-		if len(ui.profile.inbox) == 0 {
+		if ui.profile_pending {
+			nendo.text(
+				tr("Loading your inbox relays..."),
+				{font = FONT_BODY, size = 13, color = TEXT},
+			)
+			busy_bar("InboxLoadProgress")
+		} else if len(ui.profile.inbox) == 0 {
 			nendo.text(tr("No inbox relays."), {font = FONT_BODY, size = 13, color = TEXT_DIM})
 		}
 		for relay, i in ui.profile.inbox {
-			relay_row("InboxRow", "InboxRemove", u32(i), relay)
+			relay_row("InboxRow", "InboxCopy", remove_inbox, u32(i), relay)
 		}
 		if nendo.box(nendo.id("AddInboxRow"))(
 		{
@@ -202,7 +305,7 @@ settings_network :: proc(ui: ^Ui_State) {
 				tr("Enter a relay URL (wss://…)"),
 				ui.focus == .Inbox,
 			)
-			settings_button("AddInboxBtn", tr("Add"))
+			settings_button("AddInboxBtn", tr("Add"), state = relay_action)
 		}
 		relay_input_error(.Inbox, ui.inbox_input[:])
 	}
@@ -235,7 +338,7 @@ settings_network :: proc(ui: ^Ui_State) {
 			{font = FONT_BODY, size = 11, color = TEXT_DIM},
 		)
 		for relay, i in ui.prefs.fetch_relays {
-			relay_row("FetchRow", "FetchRemove", u32(i), relay)
+			relay_row("FetchRow", "FetchCopy", "FetchRemove", u32(i), relay)
 		}
 		if nendo.box(nendo.id("AddFetchRow"))(
 		{
@@ -686,7 +789,8 @@ settings_input :: proc(
 	}
 }
 
-relay_row :: proc(row_id: string, remove_id: string, index: u32, relay: string) {
+@(private)
+relay_row :: proc(row_id, copy_id, remove_id: string, index: u32, relay: string) {
 	row := settings_row()
 	row.direction = .Row
 	row.gap = 8
@@ -709,25 +813,23 @@ relay_row :: proc(row_id: string, remove_id: string, index: u32, relay: string) 
 			}
 		}
 		scrollbar(nendo.id_local("RelayAddress"))
-		if nendo.box(nendo.id(remove_id, index))(
-		{
-			width = nendo.fixed(settings_tap_size(30)),
-			height = nendo.fixed(settings_tap_size(30)),
-			align = {x = .Center, y = .Center},
-			color = hovered() ? HOVER : {},
-			radius = rr(6),
-		},
-		) {
-			if hovered() {
-				tooltip(tr("Remove"))
-				cursor_raise(.Pointer)
-			}
-			nendo.text(
-				ICON_TRASH,
-				{font = FONT_ICON, size = 13, color = hovered() ? DANGER : TEXT_DIM},
+		if copy_id != "" {
+			settings_row_icon(
+				relay_copy_id(copy_id, relay, index),
+				ICON_COPY,
+				tr("Copy relay URL"),
 			)
 		}
+		if remove_id != "" {
+			settings_row_icon(nendo.id(remove_id, index), ICON_TRASH, tr("Remove"), DANGER)
+		}
 	}
+}
+
+@(private)
+relay_copy_id :: proc(group, url: string, index: u32) -> nendo.Id {
+	// Fetch relays are local prefs and can contain duplicate URLs.
+	return nendo.id(group, nendo.id(url, group == "FetchCopy" ? index : 0).id)
 }
 
 // "5 of 6 connected", or the pre-poll placeholder.
@@ -817,16 +919,12 @@ relay_list_contains :: proc(relays: []string, input: []u8) -> bool {
 	return false
 }
 
-// Fetch endpoints bypass the SDK's relay-list validation. Keep local ws://
-// relays, ports and paths, but reject malformed authorities before saving.
+// Check syntax without resolving hosts. MDK separately enforces dial policy.
 @(private)
-fetch_relay_valid :: proc(url: string) -> bool {
-	rest: string
-	if len(url) >= 6 &&
-	   strings.equal_fold(
-		   url[:6],
-		   "wss://",
-	   ) {rest = url[6:]} else if len(url) >= 5 && strings.equal_fold(url[:5], "ws://") {rest = url[5:]} else {return false}
+relay_url_valid :: proc(url: string, strict_config := false) -> bool {
+	authority := relay_authority(url)
+	if authority == "" {return false}
+	if strict_config && strings.count(url, "://") > 1 {return false}
 	for ch, i in url {
 		if unicode.is_space(ch) ||
 		   unicode.is_control(ch) ||
@@ -840,13 +938,8 @@ fetch_relay_valid :: proc(url: string) -> bool {
 			}
 		}
 	}
-	end := len(rest)
-	for ch, i in rest {
-		if ch == '/' || ch == '?' || ch == '#' {end = i; break}
-	}
-	authority := rest[:end]
 	if at := strings.index_byte(authority, '@'); at >= 0 {
-		if strings.count(authority, "@") != 1 {return false}
+		if strict_config || strings.count(authority, "@") != 1 {return false}
 		authority = authority[at + 1:]
 	}
 	if len(authority) == 0 {return false}
@@ -869,19 +962,24 @@ fetch_relay_valid :: proc(url: string) -> bool {
 			if len(port) == 0 {return false}
 		}
 		if len(host) == 0 {return false}
-		for i := 0; i < len(host); i += 1 {
-			ch := host[i]
-			if ch == '%' {
-				ch = 0
-				for digit in host[i + 1:i + 3] {
-					value := digit >= '0' && digit <= '9' ? digit - '0' : (digit | 32) - 'a' + 10
-					ch = ch * 16 + u8(value)
+		if strict_config {
+			if !boot_relay_host_valid(host) {return false}
+		} else {
+			for i := 0; i < len(host); i += 1 {
+				ch := host[i]
+				if ch == '%' {
+					ch = 0
+					for digit in host[i + 1:i + 3] {
+						value :=
+							digit >= '0' && digit <= '9' ? digit - '0' : (digit | 32) - 'a' + 10
+						ch = ch * 16 + u8(value)
+					}
+					i += 2
 				}
-				i += 2
+				if ch <= ' ' ||
+				   ch == 127 ||
+				   strings.index_byte(":[]/\\?#@<>\"{}|^`", ch) >= 0 {return false}
 			}
-			if ch <= ' ' ||
-			   ch == 127 ||
-			   strings.index_byte(":[]/\\?#@<>\"{}|^`", ch) >= 0 {return false}
 		}
 	}
 	if len(port) > 0 {
@@ -895,18 +993,39 @@ fetch_relay_valid :: proc(url: string) -> bool {
 	return true
 }
 
-reload_profile :: proc(ui: ^Ui_State, client: ^marmot.Client) {
-	// load_profile only writes fields the cache has, so a field removed
-	// upstream must be emptied here or the old value would stay.
-	p := &ui.profile
-	delete(p.npub); delete(p.name); delete(p.username)
-	delete(p.about); delete(p.nip05); delete(p.lud16)
-	p.npub, p.name, p.username, p.about, p.nip05, p.lud16 = "", "", "", "", "", ""
-	p.pic_set = false
-	p.loaded = false
-	clear(&p.nip65)
-	clear(&p.inbox)
-	load_profile(client, ui)
+// Boot accepts plain ASCII DNS labels, without IDNA conversion or IPv4
+// shorthand. Bracketed IPv6 is checked by relay_url_valid.
+@(private = "file")
+boot_relay_host_valid :: proc(host: string) -> bool {
+	if len(host) > 253 || strings.has_suffix(host, ".") {return false}
+	last := host[strings.last_index_byte(host, '.') + 1:]
+	decimal := strings.trim_left(last, "0123456789") == ""
+	hex :=
+		len(last) >= 2 &&
+		strings.equal_fold(last[:2], "0x") &&
+		strings.trim_left(last[2:], "0123456789abcdefABCDEF") == ""
+	if decimal || hex {
+		if strings.count(host, ".") != 3 {return false}
+		_, ok := net.parse_ip4_address(host)
+		return ok
+	}
+
+	labels := host
+	for label in strings.split_iterator(&labels, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label) - 1] == '-' {
+			return false
+		}
+		if len(label) >= 4 && strings.equal_fold(label[:4], "xn--") {return false}
+		for ch in label {
+			if !(ch >= 'a' && ch <= 'z' ||
+				   ch >= 'A' && ch <= 'Z' ||
+				   ch >= '0' && ch <= '9' ||
+				   ch == '-') {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 @(private)
@@ -921,9 +1040,21 @@ network_sync_event_client :: proc(ui: ^Ui_State) {
 // ── Clicks ──────────────────────────────────────────────────────────
 
 handle_network :: proc(ui: ^Ui_State, client: ^marmot.Client) {
-	if clicked("AddRelayBtn") &&
+	for list in ([3]struct {
+			id:   string,
+			urls: []string,
+		}{{"RelayCopy", ui.profile.nip65[:]}, {"InboxCopy", ui.profile.inbox[:]}, {"FetchCopy", ui.prefs.fetch_relays[:]}}) {
+		for relay, i in list.urls {
+			if nendo.pointer_over(relay_copy_id(list.id, relay, u32(i))) {
+				copy_text(ui, relay, tr("Relay URL copied"))
+				return
+			}
+		}
+	}
+	if !ui.profile_pending &&
+	   clicked("AddRelayBtn") &&
 	   strings.trim_space(string(ui.relay_input[:])) != "" &&
-	   !relay_add_valid(ui.relay_input[:], .Relay) {return}
+	   !relay_add_valid(ui, client, ui.relay_input[:], .Relay) {return}
 	if clicked("SaveSocks5") {
 		save_socks5(ui)
 		return
@@ -937,14 +1068,14 @@ handle_network :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		republish_relay_lists(ui, client)
 		return
 	}
-	if clicked("AddInboxBtn") {
+	if !ui.profile_pending && clicked("AddInboxBtn") {
 		if strings.trim_space(string(ui.inbox_input[:])) == "" {
 			ui.focus = .Inbox
 			ui.banner_seen = ""
 			set_status(ui, tr("Enter a relay URL before adding it."), .Error)
 			return
 		}
-		if !relay_add_valid(ui.inbox_input[:], .Inbox) {return}
+		if !relay_add_valid(ui, client, ui.inbox_input[:], .Inbox) {return}
 		if relay_list_contains(ui.profile.inbox[:], ui.inbox_input[:]) {
 			ui.focus = .Inbox
 			ui.banner_seen = ""
@@ -964,7 +1095,7 @@ handle_network :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 	for relay, i in ui.profile.inbox {
 		if nendo.pointer_over(nendo.id("InboxRemove", u32(i))) {
-			confirm_ask(ui, .Remove_Inbox, relay, relay, i)
+			confirm_ask(ui, .Remove_Inbox, relay, relay)
 			return
 		}
 	}
@@ -977,7 +1108,7 @@ handle_network :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			set_status(ui, tr("Enter a relay URL before adding it."), .Error)
 			return
 		}
-		if !fetch_relay_valid(relay) {
+		if !relay_url_valid(relay) {
 			relay_error_focus = .Fetch
 			relay_error_hash = hash.fnv64a(ui.fetch_input[:])
 			ui.focus = .Fetch
@@ -993,9 +1124,13 @@ handle_network :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		}
 		// The websocket shim selects TLS using the lowercase scheme.
 		scheme := relay[2] == ':' ? "ws://" : "wss://"
+		// Only classify the authority. Event-fetch paths aren't subject to SDK relay rules.
+		host_url := relay[:len(scheme) + len(relay_authority(relay))]
+		onion := relay_onion_policy(client, host_url) == .Onion
 		append(&ui.prefs.fetch_relays, strings.concatenate({scheme, relay[len(scheme):]}))
 		clear(&ui.fetch_input)
 		save_settings(ui)
+		if onion {set_status(ui, fetch_onion_warning(ui), .Info)}
 		return
 	}
 	for i in 0 ..< len(ui.prefs.fetch_relays) {

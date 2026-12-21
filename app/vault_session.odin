@@ -81,6 +81,7 @@ session_stop_worker :: proc(t: ^thread.Thread) {
 	socks5_stop(ui)
 	local_timing_bind(nil)
 	nip46_cancel_all()
+	marmot.local_signer_cancel_all()
 	account_deletes_finish(ui)
 	if client != nil {marmot.client_shutdown(client)}
 	account_wipes_finish(ui)
@@ -90,11 +91,9 @@ session_stop_worker :: proc(t: ^thread.Thread) {
 	tts_stop(ui)
 	translation_stop(ui)
 	translation_clear(ui)
-	web_disconnect()
-	xdc_stop()
-	xdc_session_clear()
 	save_settings(ui)
 	settings_stop(ui)
+	backup_stop(ui)
 	auth_stop()
 	stage_files_stop()
 	account_jobs_stop()
@@ -103,14 +102,21 @@ session_stop_worker :: proc(t: ^thread.Thread) {
 	offline_clear(ui)
 	stop_gimg_worker()
 	stop_pic_worker()
+	profile_load_stop(ui)
 	photo_crop_stop()
 	contact_import_stop(ui)
 	retention_stop()
 	voice_cancel()
 	for worker in send_threads {thread.join(worker); thread.destroy(worker)}
 	delete(send_threads); send_threads = {}
+	pdf_flips_stop()
+	gemoji_stop()
+	clipboard_copy_stop()
 	timeline_stop()
 	members_stop()
+	member_list_stop()
+	contacts_stop()
+	fetch_stop()
 	group_files_stop()
 	export_stop(ui)
 	search_stop()
@@ -130,14 +136,17 @@ session_stop_worker :: proc(t: ^thread.Thread) {
 		nip46_stop()
 		marmot.client_free(client)
 	}
+	local_signer_stop()
 	vault_lock()
 }
 
 @(private)
 session_stop :: proc(ui: ^Ui_State, client: ^marmot.Client, live: ^Live) {
 	// Detach the preview on the frame thread before joining pixel-only jobs.
+	contact_nickname_close(ui)
 	contact_edit_close(ui)
 	contact_store_stop()
+	close_link_prompt(ui)
 	photo_cancel(ui)
 	location_cancel(ui)
 	if auth_job != nil {
@@ -149,7 +158,16 @@ session_stop :: proc(ui: ^Ui_State, client: ^marmot.Client, live: ^Live) {
 	worker.data = &job
 	thread.start(worker)
 	if ui.lock_requested {
-		for !thread.is_done(worker) {
+		stop_done := false
+		for dev_resume() {
+			if !stop_done && thread.is_done(worker) {
+				thread.join(worker)
+				stop_done = true
+			}
+			if stop_done {
+				emoji_save_advance(ui, .Discard)
+				if ui.emoji_save == nil || ui.emoji_save.phase == .Done {break}
+			}
 			// Consume close events, but do not destroy the window until every
 			// client borrower has joined. The gate observes close afterwards.
 			rl.WindowShouldClose()
@@ -157,6 +175,7 @@ session_stop :: proc(ui: ^Ui_State, client: ^marmot.Client, live: ^Live) {
 			if !rl.IsWindowVisible() {rl.Wait(IDLE_REFRESH_MS)}
 			lock_wait_frame()
 		}
+		dev_begin_cleanup()
 	}
 	thread.join(worker)
 	thread.destroy(worker)
@@ -195,8 +214,13 @@ editor_forget :: proc(ui: ^Ui_State) {
 
 @(private)
 lock_scrub_ui :: proc(ui: ^Ui_State) {
+	undo_clear(ui)
+	notes_clear(ui)
+	notes_probes_free(&ui.notes_probes)
 	if ui.photo.pending {rl.DiscardFileDialogResult()}
+	contact_nickname_close(ui)
 	contact_edit_close(ui)
+	message_details_clear(ui)
 	photo_cancel(ui)
 	login_pair_clear(ui)
 	editor_forget(ui)
@@ -237,15 +261,10 @@ lock_scrub_ui :: proc(ui: ^Ui_State) {
 	mem.zero_slice(ui.gemoji_pic.data); pic_draft_free(&ui.gemoji_pic)
 	mem.zero_slice(ui.nc_pic.data); pic_draft_free(&ui.nc_pic)
 	mem.zero_slice(pending_blob); delete(pending_blob); pending_blob = nil
-	for text in ([]^string{&pending_save.group, &pending_save.msg_id, &pending_save.name}) {session_string_forget(text)}
+	for text in ([]^string{&pending_save.group, &pending_save.msg_id, &pending_save.name, &pending_save_account}) {session_string_forget(text)}
 	pending_save = {}
-	if ui.profile.qr !=
-	   nil {rl.UnloadTexture(ui.profile.qr^); free(ui.profile.qr); ui.profile.qr = nil}
+	profile_load_reset(ui)
 	if ui.qr_tex != nil {rl.UnloadTexture(ui.qr_tex^); free(ui.qr_tex); ui.qr_tex = nil}
-	for text in ([]^string{&ui.profile.npub, &ui.profile.name, &ui.profile.about, &ui.profile.username, &ui.profile.nip05, &ui.profile.lud16, &ui.profile.nsec}) {session_string_forget(text)}
-	session_strings_forget(&ui.profile.nip65)
-	session_strings_forget(&ui.profile.inbox)
-	ui.profile = {}
 	session_contact_forget(&ui.profile_contact)
 	for &contact in ui.contacts {session_contact_forget(&contact)}
 	delete(ui.contacts); ui.contacts = {}
@@ -256,8 +275,11 @@ lock_scrub_ui :: proc(ui: ^Ui_State) {
 	for hit in ui.gs_hits {mem.zero_slice(transmute([]u8)hit.snippet); gs_free_hit(hit)}
 	delete(ui.gs_hits); ui.gs_hits = {}
 	gs_layout_free(&ui.gs_layout)
+	ui.gs_result = 0
+	ui.gs_sender_match, ui.gs_sender_explicit = .Matched, false
 	for chat in ui.gs_chats {chat_free(chat)}
 	delete(ui.gs_chats); ui.gs_chats = {}
+	ui.gs_catalog_revision = nil
 	for id in ui.gs_senders {delete(id)}
 	delete(ui.gs_senders); ui.gs_senders = {}
 	session_string_forget(&ui.gs_flash_id)
@@ -295,7 +317,15 @@ lock_scrub_ui :: proc(ui: ^Ui_State) {
 	session_string_forget(&ui.sticker_account)
 	ui.sticker_loaded = false
 	event_data_close(&ui.event_data)
-	for text in ([]^string{&ui.account_ref, &ui.raw_json, &ui.reply_hint, &ui.sel_copy, &ui.group_desc, &ui.debug_json, &ui.debug_text, &ui.kp_own_json, &ui.kp_peer_json}) {session_string_forget(text)}
+	quick_react_clear(ui)
+	session_string_forget(&ui.quick_react_visible)
+	session_string_forget(&ui.quick_react_visible_group)
+	clear_edit_target(ui)
+	clear_reply(ui)
+	jump_clear(ui)
+	session_string_forget(&ui.gs_flash_id)
+	session_string_forget(&ui.gs_flash_group)
+	for text in ([]^string{&ui.account_ref, &ui.raw_json, &ui.sel_copy, &ui.group_desc, &ui.debug_json, &ui.debug_text, &ui.kp_own_json, &ui.kp_peer_json}) {session_string_forget(text)}
 	for &pending in ui.pending {
 		mem.zero_slice(transmute([]u8)pending.body)
 		for attachment in pending.atts {mem.zero_slice(attachment.data)}
@@ -324,7 +354,7 @@ session_string_forget :: proc(text: ^string) {
 	text^ = ""
 }
 
-@(private = "file")
+@(private)
 session_strings_forget :: proc(items: ^[dynamic]string) {
 	for &text in items^ {session_string_forget(&text)}
 	delete(items^)
@@ -340,15 +370,6 @@ session_contact_forget :: proc(contact: ^Contact_Ui) {
 	}
 	delete(contact.groups)
 	contact^ = {}
-}
-
-@(private = "file")
-xdc_session_clear :: proc() {
-	for text in ([]^string{&xdc.session, &xdc.group_id, &xdc.self_addr, &xdc.self_name, &xdc.token}) {session_string_forget(text)}
-	for items in ([]^[dynamic]string{&xdc.updates, &xdc.outbox, &xdc.staging, &xdc.pending}) {session_strings_forget(items)}
-	xdc.view = nil
-	xdc.serving = false
-	xdc.port = 0
 }
 
 @(private)
@@ -381,19 +402,14 @@ session_media_clear :: proc() {
 	for _, view in code_views {if view != nil {mem.zero_slice(transmute([]u8)view.src); code_view_free(view)}}
 	for _, view in ttf_views {if view != nil {ttf_view_free(view)}}
 	for _, view in nes_views {if view != nil {mem.zero_slice(view.rom); delete(view.rom); free(view)}}
-	for _, view in xdc_views {
-		if view == nil {continue}
-		session_arc_free(view.arc)
-		delete(view.name)
-		if view.has_icon {rl.UnloadTexture(view.icon)}
-		free(view)
-	}
 	clear(&video_views); clear(&stl_views); clear(&pdf_views); clear(&tor_views)
 	clear(&gcode_views); clear(&arc_views); clear(&txt_views); clear(&code_views)
-	clear(&ttf_views); clear(&nes_views); clear(&xdc_views)
+	clear(&ttf_views); clear(&nes_views)
 	session_textures_clear(&media_textures)
 	session_textures_clear(&original_textures)
 	session_textures_clear(&remote_emoji_tex)
+	for code, set in remote_emoji_sets {delete(code); delete(set)}
+	clear(&remote_emoji_sets)
 	session_textures_clear(&picker_pack_icons)
 	profile_session_clear()
 	clear(&blob_sizes)
@@ -408,11 +424,12 @@ session_media_clear :: proc() {
 	tor_open_hover, tor_magnet_hover, tor_hash_hover = nil, nil, nil
 	model_hover, code_hover = {}, {}
 	img_hover = {}
-	xdc_hover = {}
 	nes_hover = {}
 	stt_hover = {}
 	att_hover = {}
 	mention_hover, link_hover, img_link_hover, profile_card_hover = "", "", "", ""
+	link_hover_policy = {}
+	reaction_peek_hover = {}
 	img_link_cells = nil
 	md_code_hover = ""
 }

@@ -1,5 +1,6 @@
-mdk-commit = 7b5f842689ba62a9554a6bde7652249f94a94666
+mdk-commit = 17ed88612429cab69d16886fd2660a4572bbfd75
 ufbx-commit = fcc5d6ba444cfd3eb80677dba5e37e493941abe5
+odin-dev-src-file = c8a856c67d07dbc7990b965fa6cf39b9843a3af1883db466da9dfeffd2ae562f https://codeload.github.com/odin-lang/Odin/tar.gz/709b1cf510c95f4890976aae2f57e06e2efde230
 bragi-commit = a1453738905ae074e17f03341d1136081be242ac
 crop-circles-commit = 0401a246a35fd28669e0872ee5043ad89332b355
 vcpkg-commit = 10541e317a660f4165ba4ac2851ab54a8d4577b1
@@ -35,7 +36,6 @@ appimageupdate-commit = a211784dfc746fdb6d8d32d6bb39add451c1ddeb
 appimageupdate-zsync2-commit = fc62ae7851ef28dc390a57fbdbe90b0afc5e3102
 appimageupdate-libappimage-commit = d326d15c8a9299d3f135be8282f6545b32805996
 appimageupdate-cpr-commit = 3139b2682f0b1d6af8c7ae48cf400f9d9988deec
-appimageupdate-args-commit = 114200a9ad5fe06c8dea76e15d92325695cf3e34
 appimageupdate-xdgutils-commit = d7da7ed523fafa5ddd8ec6e2208714de99c7c233
 orchard-source-file = 6a67db0dcb5f07d9e3295eb54ca9468d5d3f12d3d17f36e1a2f7ab8c2aadb8d9 https://codeload.github.com/Letdown2491/orchard/tar.gz/0b28f1d64b4f2d2453a7c289ad3e40e89a195ca0
 llama-source-file = 716cfd50fba450a43816cd0b0306d2a6b1dbb38686fbe93d205d94ab39267ebe https://codeload.github.com/ggml-org/llama.cpp/tar.gz/7790a9231d85b8af26e87ee60d8ed7373f9713f0

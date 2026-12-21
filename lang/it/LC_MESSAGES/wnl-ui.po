@@ -160,6 +160,14 @@ msgid "%d published, so people can invite you."
 msgstr "%d pubblicati, così gli altri possono invitarti."
 
 #, c-format
+msgid "%d reaction"
+msgstr "%d reazione"
+
+#, c-format
+msgid "%d reactions"
+msgstr "%d reazioni"
+
+#, c-format
 msgid "%d replies"
 msgstr "%d risposte"
 
@@ -554,8 +562,16 @@ msgstr "Aggiungi a tutte le chat"
 msgid "Add to group"
 msgstr "Aggiungi a un gruppo"
 
+#, c-format
+msgid "Added :%s: to your emoji."
+msgstr "Hai aggiunto :%s: alle tue emoji."
+
 msgid "Added to your stickers"
 msgstr "Aggiunto ai tuoi adesivi"
+
+#, c-format
+msgid "Adding :%s:..."
+msgstr "Aggiunta di :%s:..."
 
 msgid "Adding…"
 msgstr "Aggiunta…"
@@ -1513,6 +1529,12 @@ msgstr "Impossibile aggiungere il pacchetto. Riprova."
 msgid "Couldn't add the relay. Enter a ws:// or wss:// URL with a host, such as wss://relay.example.com."
 msgstr "Impossibile aggiungere il relay. Inserisci un URL ws:// o wss:// con un host, come wss://relay.example.com."
 
+msgid "Couldn't add this emoji. Its set no longer has it."
+msgstr "Impossibile aggiungere questa emoji. Non è più nel suo set."
+
+msgid "Couldn't add this emoji. Please try again."
+msgstr "Impossibile aggiungere questa emoji. Riprova."
+
 #, c-format
 msgid "Couldn't archive. %s"
 msgstr "Impossibile archiviare la chat. %s"
@@ -1659,6 +1681,9 @@ msgstr "Impossibile esportare la chat. Riprova."
 #, c-format
 msgid "Couldn't export the key. %s"
 msgstr "Impossibile esportare la chiave. %s"
+
+msgid "Couldn't find this emoji's set. Check your relay settings and try again."
+msgstr "Impossibile trovare il set di questa emoji. Controlla le impostazioni dei relay e riprova."
 
 msgid "Couldn't find your account on the relays. Check your relay settings and try again."
 msgstr "Impossibile trovare il tuo account sui relay. Controlla le impostazioni dei relay e riprova."
@@ -2565,6 +2590,9 @@ msgstr "Emissione"
 msgid "Emoji"
 msgstr "Emoji"
 
+msgid "Emoji set"
+msgstr "Set di emoji"
+
 msgid "Emoji style"
 msgstr "Stile delle emoji"
 
@@ -2739,6 +2767,9 @@ msgstr "I browser esterni, le altre app e gli aggiornamenti dell'app su Windows 
 
 msgid "FILES"
 msgstr "FILE"
+
+msgid "FROM"
+msgstr "ORIGINE"
 
 msgid "Failed"
 msgstr "Non riuscito"
@@ -6787,6 +6818,10 @@ msgstr "Ieri"
 msgid "You"
 msgstr "Tu"
 
+#, c-format
+msgid "You already have an emoji named :%s:."
+msgstr "Hai già un'emoji chiamata :%s:."
+
 msgid "You can find it in Archived and restore it to your chat list there."
 msgstr "La trovi in Archiviate, dove puoi ripristinarla nella tua lista delle chat."
 
@@ -6883,6 +6918,9 @@ msgstr "Il disco si sta riempiendo"
 
 msgid "Your display name and profile are public."
 msgstr "Il tuo nome visualizzato e il tuo profilo sono pubblici."
+
+msgid "Your emoji"
+msgstr "Le tue emoji"
 
 msgid "Your existing and new notes are deleted after this time."
 msgstr "Le tue note già presenti e quelle nuove vengono eliminate dopo questo tempo."

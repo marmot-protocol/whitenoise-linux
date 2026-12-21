@@ -14,7 +14,7 @@
 # AppImage: linuxdeploy copies the binary's shared-library dependencies
 # into the AppDir (SDL3, libmpv and its codec deps, poppler, cairo,
 # libarchive). Flatpak: packaging/flatpak/*.yml builds those libraries as
-# modules on the GNOME 50 runtime (freedesktop 25.08 base).
+# modules on the Freedesktop 25.08 runtime.
 name: Production candidate
 
 on:
@@ -45,7 +45,7 @@ env:
   CARGO_BUILD_JOBS: "6"
   WN_BUILD_JOBS: "6"
   CMAKE_BUILD_PARALLEL_LEVEL: "6"
-  ODIN_VERSION: dev-2026-10
+  ODIN_VERSION: dev-2026-12
   SDL_VERSION: "3.4.14"
   FLATPAK_ID: dev.ipf.whitenoise
   # The AppImage tooling, pinned by tag and sha256 like everything else
@@ -475,7 +475,7 @@ jobs:
 
       # Install the archived bytes, not the preparer's internal layout. Remove
       # only the app already tested above so Flatpak cannot reuse that install;
-      # leave its GNOME 50 runtime available for the OCI installation.
+      # leave its Freedesktop 25.08 runtime available for the OCI installation.
       - name: Install and run the Orchard archive headless
         run: |
           set -euo pipefail

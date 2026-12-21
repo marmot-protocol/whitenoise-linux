@@ -40,7 +40,14 @@ Fwd_Row_Hit :: struct {
 @(private = "file")
 fwd_visible :: proc(ui: ^Ui_State, index: int, filter: string, title: ^strings.Builder) -> bool {
 	chat := &ui.chats[index]
-	if chat.pending || (ui.fwd_kind == .Message && index == ui.selected) {
+	older_note :=
+		ui.notes_primary != "" &&
+		chat.group_id != ui.notes_primary &&
+		notes_have_group(ui, chat.group_id)
+	if chat.pending ||
+	   chat.reinitialized ||
+	   older_note ||
+	   (ui.fwd_kind == .Message && index == ui.selected) {
 		return false
 	}
 	if ui.fwd_kind == .Add_Member && chat.conversation_kind != .GROUP {return false}
@@ -216,8 +223,10 @@ forward_modal :: proc(ui: ^Ui_State) {
 Forward_Job :: struct {
 	client:          ^marmot.Client,
 	account, source: cstring,
+	msg_id:          cstring,
 	refs:            []marmot.Media_Attachment_Reference,
 	emoji:           []string, // NIP-30 shortcode per ref, "" for ordinary attachments
+	emoji_set:       []string, // the set address its emoji tag names, ""
 	invalid:         bool,
 	mutex:           sync.Mutex,
 	done, ok:        bool,
@@ -227,10 +236,10 @@ Forward_Job :: struct {
 
 @(private)
 forward_source :: proc(ui: ^Ui_State) -> int {
-	if ui.selected < 0 ||
-	   ui.selected >= len(ui.chats) ||
-	   ui.chats[ui.selected].group_id != ui.fwd_source {return -1}
-	for msg, i in ui.messages {if msg.id == ui.fwd_msg {return i}}
+	if !timeline_group_matches(ui, ui.fwd_source) {return -1}
+	for msg, i in ui.messages {
+		if msg.id == ui.fwd_msg && msg.group == ui.fwd_source {return i}
+	}
 	return -1
 }
 
@@ -241,37 +250,29 @@ forward_snapshot :: proc(ui: ^Ui_State, client: ^marmot.Client) -> ^Forward_Job 
 	job.account = strings.clone_to_cstring(ui.account_ref)
 	job.source = strings.clone_to_cstring(ui.fwd_source)
 	job.invalid = true
-	if timeline_page == nil {return job}
-	for &record in timeline_page.messages[:timeline_page.messages_len] {
-		if string(record.message_id_hex) != ui.fwd_msg {continue}
+	if !timeline_group_matches(ui, ui.fwd_source) {return job}
+	if record := timeline_record(ui.fwd_source, ui.fwd_msg); record != nil && !record.deleted {
 		job.invalid = record.media_len == 0
+		job.msg_id = strings.clone_to_cstring(ui.fwd_msg)
 		job.refs = make([]marmot.Media_Attachment_Reference, record.media_len)
 		job.emoji = make([]string, record.media_len)
+		job.emoji_set = make([]string, record.media_len)
 		for &r, i in job.refs {
-			ref := media_reference(&record, i)
+			ref := media_reference(record, i)
 			if ref == nil {job.invalid = true; continue}
-			job.emoji[i] = strings.clone(emoji_tag_code(record.tags[:record.tags_len], ref))
-			r = ref^
-			for field in ([]^cstring{&r.ciphertext_sha256, &r.plaintext_sha256, &r.nonce_hex, &r.file_name, &r.media_type, &r.source_epoch_identity, &r.dim, &r.thumbhash}) {
-				if field^ != nil {field^ = strings.clone_to_cstring(string(field^))}
-			}
-			locators := make([]marmot.Media_Locator, r.locators_len)
-			for locator, j in r.locators[:r.locators_len] {
-				locators[j] = {
-					strings.clone_to_cstring(string(locator.kind)),
-					strings.clone_to_cstring(string(locator.value)),
-				}
-			}
-			r.locators = raw_data(locators)
+			code, set := emoji_tag_code(record.tags[:record.tags_len], ref)
+			job.emoji[i], job.emoji_set[i] = strings.clone(code), strings.clone(set)
+			r = media_ref_clone(ref)
 		}
-		break
 	}
 	return job
 }
 
 @(private)
 forward_payload_clear :: proc(job: ^Forward_Job) {
-	for a in job.atts {delete(a.name); delete(a.dim); delete(a.data); delete(a.emoji)}
+	for a in job.atts {
+		delete(a.name); delete(a.dim); delete(a.data); delete(a.emoji); delete(a.emoji_set)
+	}
 	delete(job.atts); job.atts = {}
 	for image in job.images {if image.data != nil {rl.UnloadImage(image)}}
 	delete(job.images); job.images = {}
@@ -281,15 +282,31 @@ forward_payload_clear :: proc(job: ^Forward_Job) {
 forward_free :: proc(job: ^Forward_Job) {
 	if job == nil {return}
 	forward_payload_clear(job)
-	for &r in job.refs {
-		for field in ([]cstring{r.ciphertext_sha256, r.plaintext_sha256, r.nonce_hex, r.file_name, r.media_type, r.source_epoch_identity, r.dim, r.thumbhash}) {
-			if field != nil {delete(field)}
-		}
-		for locator in r.locators[:r.locators_len] {delete(locator.kind); delete(locator.value)}
-		delete(r.locators[:r.locators_len])
-	}
+	for &r in job.refs {media_ref_free(&r)}
 	for code in job.emoji {delete(code)}
-	delete(job.emoji); delete(job.refs); delete(job.account); delete(job.source); free(job)
+	for set in job.emoji_set {delete(set)}
+	delete(job.emoji); delete(job.emoji_set)
+	delete(job.refs); delete(job.account); delete(job.source); delete(job.msg_id); free(job)
+}
+
+@(private)
+forward_attachment :: proc(
+	result: ^marmot.Media_Download_Result,
+	dim, emoji, emoji_set: string,
+) -> Pending_Att {
+	verification := &result.verification
+	name := string(verification.file_name)
+	bytes := result.plaintext[:result.plaintext_len]
+	att := Pending_Att {
+		media_type = verified_attachment_mime(verification.kind),
+		data       = make([]u8, result.plaintext_len),
+		dim        = strings.clone(dim),
+		emoji      = strings.clone(emoji),
+		emoji_set  = strings.clone(emoji_set),
+	}
+	copy(att.data, bytes)
+	att.name = strings.clone(name != "" ? name : "attachment")
+	return att
 }
 
 @(private)
@@ -304,21 +321,20 @@ forward_worker :: proc(t: ^thread.Thread) {
 	if job.invalid {return}
 	for &reference, i in job.refs {
 		result: ^marmot.Media_Download_Result
-		if marmot.download_media(job.client, job.account, job.source, &reference, &result) != .OK {
+		if marmot.download_media(
+			   job.client,
+			   job.account,
+			   job.source,
+			   job.msg_id,
+			   &reference,
+			   &result,
+		   ) !=
+		   .OK {
 			fmt.eprintfln("forward: download failed: %s", marmot.last_error())
 			forward_payload_clear(job)
 			return
 		}
-		name :=
-			result.file_name != nil && len(string(result.file_name)) > 0 ? string(result.file_name) : "attachment"
-		att := Pending_Att {
-			name       = strings.clone(name),
-			media_type = media_type_for(name),
-			data       = make([]u8, result.plaintext_len),
-			dim        = strings.clone(string(reference.dim)),
-			emoji      = strings.clone(job.emoji[i]),
-		}
-		copy(att.data, result.plaintext[:result.plaintext_len])
+		att := forward_attachment(result, string(reference.dim), job.emoji[i], job.emoji_set[i])
 		marmot.media_download_result_free(result)
 		image: rl.Image
 		if strings.has_prefix(att.media_type, "image/") && len(att.data) <= 64 * 1024 * 1024 {
@@ -354,6 +370,7 @@ forward_start :: proc(p: ^Pending_Send) {
 // on a partial download failure; retry still owns the original source refs.
 @(private)
 drain_forwards :: proc(ui: ^Ui_State, client: ^marmot.Client) {
+	offline_changed := false
 	for i := len(ui.pending) - 1; i >= 0; i -= 1 {
 		p := &ui.pending[i]
 		job := p.forward
@@ -361,16 +378,17 @@ drain_forwards :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		sync.lock(&job.mutex); done := job.done; sync.unlock(&job.mutex)
 		if !done {continue}
 		if !p.dismissed && !p.purged && account_send_paused(ui, p.account_ref) {continue}
-		if !pending_send_allowed(ui, p^) {
+		if !pending_send_owner_available(ui, p^) {
 			forward_settled(ui, p, .Cancelled)
 			free_pending(p)
 			ordered_remove(&ui.pending, i)
 			continue
 		}
+		p.group_read_only = pending_send_read_only(ui, p^)
 		if !job.ok {
 			p.failed = true
-			if p.account_ref == ui.account_ref {
-				set_status(ui, strings.clone(tr("Couldn't forward. Please try again.")), .Error)
+			if !p.group_read_only && p.account_ref == ui.account_ref {
+				send_failure_notice(ui, strings.clone(tr("Couldn't forward. Please try again.")))
 			}
 			continue
 		}
@@ -385,6 +403,11 @@ drain_forwards :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			att.tex^ = is_sticker ? sticker_texture_load(image) : rl.LoadTextureFromImage(image)
 		}
 		forward_free(job); p.forward = nil
+		if p.group_read_only {
+			p.failed = true
+			offline_changed = true
+			continue
+		}
 		// Text and album remain separate sends, with the effect on the album.
 		// Emoji images go with the text whose :code: they draw (NIP-30 tags
 		// on the same kind-9); an all-emoji forward stays one send.
@@ -419,11 +442,12 @@ drain_forwards :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			append(&ui.pending, text)
 		}
 	}
+	if offline_changed {save_offline(ui)}
 }
 
 do_forward :: proc(ui: ^Ui_State, client: ^marmot.Client, dest: int) {
 	index := forward_source(ui)
-	if index < 0 || dest < 0 || dest >= len(ui.chats) {return}
+	if index < 0 || dest < 0 || dest >= len(ui.chats) || ui.chats[dest].reinitialized {return}
 	if new_send_paused(ui) {return}
 	msg := ui.messages[index]
 	if msg.body == "" && len(msg.attachments) == 0 && msg.sticker.pack == "" {return}
@@ -490,13 +514,24 @@ forward_progress :: proc(ui: ^Ui_State) {
 	if nendo.box(nendo.id("ForwardProgress"))(
 	{width = nendo.grow(), padding = nendo.pad(8), gap = 8, align = {y = .Center}, color = CARD},
 	) {
-		label :=
-			p.failed ? tr("Couldn't forward to %s. Open the chat to retry.") : p.forward != nil ? tr("Preparing attachments for %s…") : tr("Forwarding to %s…")
+		read_only := (p.failed || p.queued) && pending_send_read_only(ui, p)
+		failed := p.failed || read_only
+		label: string
+		switch {
+		case read_only:
+			label = tr("Couldn't forward to %s. This chat is read-only.")
+		case p.failed:
+			label = tr("Couldn't forward to %s. Open the chat to retry.")
+		case p.forward != nil:
+			label = tr("Preparing attachments for %s…")
+		case:
+			label = tr("Forwarding to %s…")
+		}
 		nendo.text(
 			fmt.tprintf(label, p.forward_title),
-			{font = FONT_BODY, size = 12, color = p.failed ? DANGER : TEXT_DIM},
+			{font = FONT_BODY, size = 12, color = failed ? DANGER : TEXT_DIM},
 		)
-		if !p.failed {
+		if !failed {
 			anim_moving += 1
 			if nendo.box(nendo.id("ForwardTrack"))(
 			{width = nendo.fixed(100), height = nendo.fixed(3), color = FIELD_BORDER},

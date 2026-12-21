@@ -1,10 +1,145 @@
 #!/usr/bin/env bash
 # Content keys and output manifests shared by native and cross build stages.
 # GNU coreutils are installed on every build host, including macos-setup.sh.
+# Use one Python process per key when available, otherwise GNU coreutils.
+_build_cache_py() {
+  python3 -S - "$@" <<'PY'
+import hashlib
+import os
+import stat as stmod
+import sys
+
+EXCLUDED = {".git", ".hg", ".svn", ".env"}
+
+def is_excluded_path(p):
+    for part in p.split("/"):
+        if part in EXCLUDED or part.endswith(".env"):
+            return True
+    return False
+
+mode = sys.argv[1]
+identity = sys.argv[2]
+inputs = sys.argv[3:]
+strict = mode == "manifest"
+
+def walk_deref(root, seen_paths, ancestors, parent=None):
+    # Follow symlinks like `find -L`, detecting directory cycles and excluding
+    # .git/.hg/.svn/.env/*.env without ever opening excluded files.
+    if root in seen_paths:
+        return
+    try:
+        lst = os.lstat(root)
+    except FileNotFoundError:
+        sys.stderr.write(f"Missing cache input: {root}\n")
+        sys.exit(1)
+    except OSError as e:
+        sys.stderr.write(f"Cannot inspect cache input {root}: {e}\n")
+        sys.exit(1)
+
+    try:
+        link = stmod.S_ISLNK(lst.st_mode)
+        st = os.stat(root) if link else lst
+    except FileNotFoundError:
+        if strict:
+            sys.stderr.write(f"Missing cache output: {root}\n")
+            sys.exit(1)
+        st = None
+    except OSError as e:
+        sys.stderr.write(f"Cannot inspect cache input {root}: {e}\n")
+        sys.exit(1)
+
+    if parent is None or link:
+        real = os.path.realpath(root)
+        if is_excluded_path(real):
+            if strict:
+                sys.stderr.write(f"Excluded node in cache outputs: {root}\n")
+                sys.exit(1)
+            return
+    else:
+        real = os.path.join(parent, os.path.basename(root))
+
+    if st is not None and stmod.S_ISDIR(st.st_mode):
+        dev_ino = (st.st_dev, st.st_ino)
+        if dev_ino in ancestors:
+            sys.stderr.write(f"Directory symlink cycle: {root}\n")
+            sys.exit(1)
+        seen_paths[root] = (lst, st, real)
+        ancestors.add(dev_ino)
+        try:
+            with os.scandir(root) as it:
+                entries = list(it)
+        except OSError as e:
+            sys.stderr.write(f"Cannot scan directory {root}: {e}\n")
+            sys.exit(1)
+        for entry in entries:
+            name = entry.name
+            child = root.rstrip("/") + "/" + name if root != "/" else "/" + name
+            if name in EXCLUDED or name.endswith(".env"):
+                if strict:
+                    sys.stderr.write(f"Excluded node in cache outputs: {child}\n")
+                    sys.exit(1)
+                continue
+            walk_deref(child, seen_paths, ancestors, real)
+        ancestors.remove(dev_ino)
+    else:
+        seen_paths[root] = (lst, st, real)
+
+def hash_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(1 << 20)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.digest()
+
+seen = {}
+for p in inputs:
+    if is_excluded_path(p):
+        if strict:
+            sys.stderr.write(f"Excluded node in cache outputs: {p}\n")
+            sys.exit(1)
+        continue
+    walk_deref(p, seen, set())
+
+items = sorted(seen.keys())
+out = hashlib.sha256()
+out.update(b"wn-cache-v4\0")
+out.update(identity.encode("utf-8", "surrogateescape"))
+out.update(b"\0")
+for p in items:
+    lst, st, real = seen[p]
+    pb = p.encode("utf-8", "surrogateescape")
+    rb = real.encode("utf-8", "surrogateescape")
+    out.update(pb)
+    out.update(b"\0")
+    out.update(rb)
+    out.update(b"\0")
+    out.update(f"{lst.st_mode:x}".encode("ascii"))
+    out.update(b"\0")
+    if stmod.S_ISLNK(lst.st_mode):
+        out.update(os.readlink(p).encode("utf-8", "surrogateescape"))
+    out.update(b"\0")
+    if st is not None:
+        out.update(f"{st.st_mode:x}".encode("ascii"))
+        out.update(b"\0")
+        if stmod.S_ISREG(st.st_mode):
+            out.update(hash_file(p))
+        elif not stmod.S_ISDIR(st.st_mode):
+            sys.exit(f"Unsupported cache input: {p}")
+    out.update(b"\0")
+print(out.hexdigest())
+PY
+}
 build_cache_key() (
   set -o pipefail
   local identity="$1" path real item dir hash=sha256sum sort=sort stat=stat resolve=realpath
   shift
+  if command -v python3 >/dev/null 2>&1; then
+    _build_cache_py key "$identity" "$@"
+    return
+  fi
   command -v gsha256sum >/dev/null 2>&1 && hash=gsha256sum
   command -v gsort >/dev/null 2>&1 && sort=gsort
   command -v gstat >/dev/null 2>&1 && stat=gstat
@@ -63,6 +198,13 @@ build_cache_key() (
 )
 build_cache_manifest() (
   local dir path item real resolve=realpath
+  if command -v python3 >/dev/null 2>&1; then
+    for path in "$@"; do
+      [ -e "$path" ] || return 1
+    done
+    _build_cache_py manifest outputs "$@"
+    return
+  fi
   command -v grealpath >/dev/null 2>&1 && resolve=grealpath
   dir="$(mktemp -d)" || return
   trap 'rm -rf "$dir"' EXIT

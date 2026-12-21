@@ -62,6 +62,7 @@ chat_head_menu :: proc(ui: ^Ui_State, chat: Chat_Row_Ui) {
 
 chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 	active := ui.page == .Chats
+	hold_media := chat_holds_media(chat)
 	// A phone header is one row: Back, the title, Search and an overflow
 	// menu for the remaining chips.
 	phone := single_pane()
@@ -75,9 +76,7 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 				if msg := context_message(ui); msg != nil {context_menu(ui, msg^)}
 			}
 		}
-		if open_now(nendo.id("HistModal"), ui.hist_open) &&
-		   ui.hist_msg >= 0 &&
-		   ui.hist_msg < len(ui.messages) {
+		if open_now(nendo.id("HistModal"), ui.hist_open) {
 			edit_history_modal(ui)
 		}
 		if open_now(nendo.id("RawModal"), ui.raw_open) {
@@ -122,7 +121,7 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 				padding = {left = 4, right = 8, top = 2, bottom = 2},
 				gap = 6,
 				align = {y = .Center},
-				color = hovered() ? HOVER : {},
+				color = !hold_media && hovered() ? HOVER : {},
 				radius = rr(8),
 			},
 			) {
@@ -155,7 +154,7 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 						)
 					}
 				}
-				if hovered() {
+				if !hold_media && hovered() {
 					tooltip(chat_is_dm(chat) ? tr("Chat details") : tr("Group settings"))
 					cursor_raise(.Pointer)
 				}
@@ -186,24 +185,26 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 			}
 			if phone {
 				header_icon("SearchBtn", ICON_SEARCH, tr("Search"))
-				header_icon("ChatHeadMore", "\u00b7\u00b7\u00b7", tr("Chat options"))
+				if !hold_media {header_icon("ChatHeadMore", "\u00b7\u00b7\u00b7", tr("Chat options"))}
 			} else if nendo.box(nendo.id("ChatHeadActions"))({gap = 6, align = {y = .Center}}) {
-				header_chip("FilesBtn", ICON_FOLDER, ui.group_files_open, tr("Files"))
+				if !hold_media {header_chip("FilesBtn", ICON_FOLDER, ui.group_files_open, tr("Files"))}
 				header_chip("SearchBtn", ICON_SEARCH, ui.search_open, tr("Search"))
-				bell_chip(ui)
-				header_chip(
-					"GroupSettingsBtn",
-					ICON_SETTINGS,
-					ui.show_members && ui.info_tab == .Settings,
-					tr("Settings"),
-				)
-				if !chat_is_dm(chat) {
+				if !hold_media {
+					bell_chip(ui)
 					header_chip(
-						"MembersBtn",
-						ICON_PEOPLE,
-						ui.show_members && ui.info_tab == .Members,
-						tr("Members"),
+						"GroupSettingsBtn",
+						ICON_SETTINGS,
+						ui.show_members && ui.info_tab == .Settings,
+						tr("Settings"),
 					)
+					if !chat_is_dm(chat) {
+						header_chip(
+							"MembersBtn",
+							ICON_PEOPLE,
+							ui.show_members && ui.info_tab == .Members,
+							tr("Members"),
+						)
+					}
 				}
 			}
 			// The chrome floats over the timeline; only the bottom-most
@@ -212,7 +213,7 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 				cast_shade(nendo.id("ChatHeader"), .Down, 14, 0.35)
 			}
 		}
-		if phone && ui.chat_head_menu {chat_head_menu(ui, chat)}
+		if phone && !hold_media && ui.chat_head_menu {chat_head_menu(ui, chat)}
 		// A nested if: nendo.box's deferred close runs for its enclosing scope,
 		// so it must not sit behind a short-circuited condition.
 		if ui.search_open {if nendo.box(nendo.id("SearchBar"))({width = nendo.grow(), direction = .Column, padding = {left = 8, right = 8, top = 6, bottom = 6}, gap = 4}) {
@@ -276,10 +277,16 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 				color = CARD,
 			},
 			) {
-				nendo.text(
-					chat_is_dm(chat) ? tr("You were invited to this chat.") : tr("You were invited to this group."),
-					{font = FONT_BODY, size = 14, color = TEXT},
-				)
+				if nendo.box()({width = nendo.grow(), direction = .Column, gap = 4}) {
+					nendo.text(
+						chat_is_dm(chat) ? tr("You were invited to this chat.") : tr("You were invited to this group."),
+						{font = FONT_BODY, size = 14, color = TEXT},
+					)
+					nendo.text(
+						tr("Photos, attachments, and link previews stay hidden until you accept."),
+						{font = FONT_BODY, size = 12, color = TEXT_DIM},
+					)
+				}
 				if nendo.box(nendo.id("InviteActions"))(
 				{
 					width = single_pane() ? nendo.grow() : nendo.fit(),
@@ -298,9 +305,9 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 		) {
 			// Group info takes the whole conversation area, like the
 			// thread route; page_view_key plays the swap transition.
-			if ui.group_files_open {
+			if !hold_media && ui.group_files_open {
 				group_files_panel(ui)
-			} else if ui.show_members {
+			} else if !hold_media && ui.show_members {
 				members_panel(ui)
 			} else if nendo.box(nendo.id("ChatColumn"))(
 			{
@@ -346,7 +353,7 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 							)
 						}
 					}
-					if ui.timeline_loading {
+					if !timeline_rows_shown(ui) {
 						if nendo.box(nendo.id("TimelineLoading"))(
 						{padding = nendo.pad(16), gap = 10, direction = .Column},
 						) {
@@ -388,7 +395,8 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 					} else if len(messages) == 0 {
 						has_pending := false
 						for p in ui.pending {
-							if p.thread == cur && pending_in_workspace(ui, p, chat.group_id) {
+							if thread_contains(ui, p.thread, p.group_id) &&
+							   pending_in_timeline(ui, p) {
 								has_pending = true
 								break
 							}
@@ -399,12 +407,13 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 					// view shows unthreaded rows, a thread view shows its
 					// pinned root and the rows tagged to it.
 					if len(cur) > 0 {
-						thread_root_plate(ui)
+						thread_root_plate(ui, hold_media)
 					}
-					timeline_rows(ui, messages, cur, profile)
+					timeline_rows(ui, messages, profile)
 					// Keep pending sends at the tail until the timeline catches up.
 					for p, i in ui.pending {
-						if p.thread == cur && pending_in_workspace(ui, p, chat.group_id) {
+						if thread_contains(ui, p.thread, p.group_id) &&
+						   pending_in_timeline(ui, p) {
 							pending_row(u32(i), ui, p)
 						}
 					}
@@ -413,7 +422,7 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 				scrollbar(nendo.id("Timeline"))
 				jump_latest_button()
 
-				if !chat.pending || !single_pane() {chat_composer(ui)}
+				if !hold_media {chat_composer(ui)}
 			}
 		}
 		chat_drop_overlay(ui)
@@ -421,22 +430,17 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 }
 
 @(private = "file")
-timeline_rows :: proc(
-	ui: ^Ui_State,
-	messages: []Msg_Ui,
-	thread: string,
-	profile: ^Device_Profile,
-) {
+timeline_rows :: proc(ui: ^Ui_State, messages: []Msg_Ui, profile: ^Device_Profile) {
 	ui.timeline_metric = {body_wrap_w(), UI_SCALE, R_SCALE, chip_h()}
 	rows := make([dynamic]Timeline_Entry, 0, len(messages), context.temp_allocator)
 	run: Msg_Run
 	blocked_at, last_import := -1, -1
 	for &msg, i in messages {
-		if msg.thread_of != thread {continue}
+		if !thread_contains(ui, msg.thread_of, msg.group) {continue}
 		row := Timeline_Entry {
 			index = i,
 		}
-		if ui.unread_mark_id != "" && msg.id == ui.unread_mark_id {row.shape.parts += {.Unread}}
+		if message_is_unread_anchor(ui, msg) {row.shape.parts += {.Unread}}
 		if i == 0 || msg.day != messages[i - 1].day {row.shape.parts += {.Day}}
 		if row.shape.parts != {} {run, blocked_at = {}, -1}
 
@@ -450,7 +454,8 @@ timeline_rows :: proc(
 				blocked_at, run = i, {}
 				row.shape.blocked = blocked_run_len(ui, i)
 			}
-			if !ui.blocked_open[messages[blocked_at].id] {
+			first := messages[blocked_at]
+			if !ui.blocked_open[message_scope_key(first.group, first.id)] {
 				msg.row_height = 0
 				if timeline_has_markers(row.shape) {append(&rows, row)}
 				continue
@@ -460,7 +465,7 @@ timeline_rows :: proc(
 		   !msg.system &&
 		   !msg.deleted &&
 		   !blocked &&
-		   !ui.hidden[msg.id] {
+		   !message_hidden(ui.hidden, msg.group, msg.id) {
 			if last_import >= 0 {
 				origin := &messages[last_import].origin
 				if origin.kind != msg.origin.kind || origin.slot != msg.origin.slot {
@@ -471,7 +476,7 @@ timeline_rows :: proc(
 			last_import = msg.origin.kind == .None ? -1 : i
 		}
 		row.shape.parts += {.Body}
-		row.shape.head = msg_run_step(&run, msg, ui.timeline_metric.x)
+		row.shape.head = msg_run_step_cached(&run, &msg, ui.timeline_metric.x)
 		append(&rows, row)
 	}
 	if len(rows) == 0 {return}
@@ -532,7 +537,7 @@ timeline_draw_entry :: proc(
 	msg := &messages[row.index]
 	index := u32(row.index)
 	if !timeline_has_markers(row.shape) {
-		timeline_draw_body(index, msg^, row.shape.head)
+		timeline_draw_body(index, msg^, row.shape.head, chat_holds_media(ui.chats[ui.selected]))
 		return
 	}
 	if nendo.box(nendo.id("TimelineEntry", index))(
@@ -571,17 +576,50 @@ timeline_draw_entry :: proc(
 			}
 		}
 		if row.shape.blocked >
-		   0 {blocked_run_row(index, row.shape.blocked, ui.blocked_open[msg.id])}
+		   0 {blocked_run_row(index, row.shape.blocked, ui.blocked_open[message_scope_key(msg.group, msg.id)])}
 		if .Import in row.shape.parts {
-			history_import_divider(msg.id, messages[row.import_from].origin, profile)
+			history_import_divider(
+				message_scope_key(msg.group, msg.id),
+				messages[row.import_from].origin,
+				profile,
+			)
 		}
-		if .Body in row.shape.parts {timeline_draw_body(index, msg^, row.shape.head)}
+		if .Body in row.shape.parts {
+			timeline_draw_body(
+				index,
+				msg^,
+				row.shape.head,
+				chat_holds_media(ui.chats[ui.selected]),
+			)
+		}
 	}
 }
 
-@(private = "file")
-timeline_draw_body :: proc(index: u32, msg: Msg_Ui, head: Msg_Head) {
-	if msg.system {system_row(index, msg)} else {message_row(index, msg, head)}
+@(private)
+timeline_draw_body :: proc(index: u32, msg: Msg_Ui, head: Msg_Head, hold_media: bool) {
+	if hold_media {
+		if nendo.box(nendo.id(msg.system ? "SysRow" : "MsgRow", index))(
+		{
+			width = nendo.grow(),
+			padding = {left = 16, right = 16, top = 6, bottom = 6},
+			direction = .Column,
+			gap = 4,
+			clip = {x = true},
+		},
+		) {
+			if msg.sender != "" {
+				nendo.text(msg.sender, {font = FONT_TITLE, size = 14, color = TEXT})
+			}
+			cover, _ := hidden_message(msg.body)
+			text :=
+				msg.deleted ? tr("This message was deleted") : msg.theme_name != "" ? msg.theme_name : cover
+			nendo.text(text, {font = FONT_BODY, size = 14, color = TEXT})
+		}
+	} else if msg.system {
+		system_row(index, msg)
+	} else {
+		message_row(index, msg, head)
+	}
 }
 
 @(private = "file")
@@ -600,7 +638,7 @@ history_import_progress :: proc(profile: ^Device_Profile, group: string) {
 				retrying ? tr("Still trying to bring earlier messages from your other device…") : tr("Bringing earlier messages from your other device…"),
 				{font = FONT_BODY, size = 12, color = TEXT},
 			)
-			busy_bar("HistoryImportBusy")
+			loading_stages("HistoryImportSteps", 1, HISTORY_STAGES[:])
 		}
 	}
 }
@@ -704,6 +742,11 @@ compose_view: struct {
 	row:          u32,
 }
 
+@(private)
+compose_reveal_caret :: proc() {
+	compose_view.head = -1
+}
+
 // Follow edits and caret moves, but leave manual scrolling alone.
 @(private)
 compose_scroll :: proc(ui: ^Ui_State) {
@@ -724,7 +767,7 @@ compose_scroll :: proc(ui: ^Ui_State) {
 	}
 	data := nendo.scroll(nendo.id("ComposeClip"))
 	if ui.focus != focus || !data.found {
-		compose_view.head = -1
+		compose_reveal_caret()
 		return
 	}
 	_, _, head := field_sel(ui, buf)
@@ -912,9 +955,11 @@ conversation_exit_kind :: proc(ui: ^Ui_State) -> Confirm_Kind {
 // Settings: the group's face, then its controls and destructive action.
 @(private = "file")
 info_settings_page :: proc(ui: ^Ui_State, col_w: f32) {
-	admin := self_is_admin(ui)
 	dm := selected_chat_is_dm(ui)
-	notes := ui.selected >= 0 && ui.chats[ui.selected].group_id == ui.prefs.notes_group
+	self := dm ? nil : self_member(ui, require_current = true)
+	admin := self != nil && self.is_admin
+	notes := ui.selected >= 0 && ui.chats[ui.selected].group_id == ui.notes_primary
+	merged_notes := notes && len(ui.notes_groups) > 1
 	if nendo.box(nendo.id("InfoHeroCard"))(info_card()) {
 		group_hero(ui)
 		if notes {
@@ -926,39 +971,49 @@ info_settings_page :: proc(ui: ^Ui_State, col_w: f32) {
 	}
 
 	activation_card(ui, info_card())
-	if admin && !dm {
+	if !dm {
 		if nendo.box(nendo.id("InfoNameCard"))(info_card()) {
 			row_labels(
 				notes ? tr("Notes name") : tr("Group name"),
-				notes ? tr("Only you see this name.") : tr("Everyone in the group sees the new name."),
+				admin ? (notes ? tr("Only you see this name.") : tr("Everyone in the group sees the new name.")) : self != nil ? tr("Only admins can change this name.") : "",
 			)
-			info_field(
-				ui,
-				"RenameBox",
-				&ui.rename_input,
-				tr("New name"),
-				.Rename,
-				"RenameBtn",
-				tr("Rename"),
-			)
+			if self == nil {
+				info_unknown_role(ui)
+			} else if admin {
+				info_field(
+					ui,
+					"RenameBox",
+					&ui.rename_input,
+					tr("New name"),
+					.Rename,
+					"RenameBtn",
+					tr("Rename"),
+				)
+			}
 		}
 	}
+	if !notes {info_notify_card(ui)}
 
 	// Group timer, an MLS setting shared by every member; MDK
 	// stamps each new message and prunes after expiry.
 	if nendo.box(nendo.id("InfoTimerCard"))(info_card()) {
 		row_labels(
 			tr("Disappearing messages"),
-			notes ? tr("Your existing and new notes are deleted after this time.") : tr("Messages already in the chat, and new ones, are deleted for everyone after this time."),
+			merged_notes ? tr("This timer applies to the shared notes group. Earlier copies keep their own timers.") : notes ? tr("Your existing and new notes are deleted after this time.") : tr("Messages already in the chat, and new ones, are deleted for everyone after this time."),
 		)
-		// Members see the current timer without controls to change it.
-		if !admin {
+		if admin {
+			retention_choices("RetentionRow", DETAIL_RETENTION_KEYS, ui.group_retention)
+		} else if dm || len(ui.members) > 0 || ui.group_relays_status == .Ready {
 			nendo.text(
 				retention_text(ui.group_retention),
 				{font = FONT_TITLE, size = 12, color = TEXT_DIM},
 			)
-		} else {
-			retention_choices("RetentionRow", DETAIL_RETENTION_KEYS, ui.group_retention)
+		}
+		if !dm && self != nil && !admin {
+			nendo.text(
+				tr("Only admins can change the timer."),
+				{font = FONT_BODY, size = 12, color = TEXT_DIM},
+			)
 		}
 	}
 
@@ -977,6 +1032,25 @@ info_settings_page :: proc(ui: ^Ui_State, col_w: f32) {
 			if nendo.box(nendo.id("ExportButtons"))({gap = 8}) {
 				micro_button("ExportHtmlBtn", "HTML")
 				micro_button("ExportMdBtn", "Markdown")
+			}
+		}
+		if ui.prefs.dev_mode {
+			if nendo.box(nendo.id("CopyMembersRow"))(
+			{
+				width = nendo.grow(),
+				direction = single_pane() ? .Column : .Row,
+				gap = 8,
+				align = {y = .Center},
+			},
+			) {
+				row_labels(
+					tr("Copy member list"),
+					tr("Copy each member's npub, profile names and admin status as CSV."),
+				)
+				micro_button(
+					"CopyMembersBtn",
+					member_list_copying() ? tr("Copying…") : tr("Copy"),
+				)
 			}
 		}
 	}
@@ -1000,7 +1074,11 @@ info_settings_page :: proc(ui: ^Ui_State, col_w: f32) {
 	) {
 		nendo.text(deleting ? ICON_TRASH : ICON_BAN, {font = FONT_ICON, size = 15, color = DANGER})
 		if deleting {
-			row_labels(tr("Delete group"), tr("Remove the conversation from this device."), DANGER)
+			row_labels(
+				merged_notes ? tr("Delete shared group") : tr("Delete group"),
+				merged_notes ? tr("Remove the shared group from this device. Notes from earlier copies stay available.") : tr("Remove the conversation from this device."),
+				DANGER,
+			)
 		} else {
 			row_labels(
 				dm ? tr("Leave chat") : tr("Leave group"),
@@ -1009,6 +1087,43 @@ info_settings_page :: proc(ui: ^Ui_State, col_w: f32) {
 			)
 		}
 		if hovered() {cursor_raise(.Pointer)}
+	}
+}
+
+// The chat's alert choice for the signed-in account. Only desktop alerts
+// follow it; unread counts and badges stay the same.
+@(private = "file")
+info_notify_card :: proc(ui: ^Ui_State) {
+	if ui.selected < 0 || ui.selected >= len(ui.chats) {return}
+	if nendo.box(nendo.id("InfoNotifyCard"))(info_card()) {
+		row_labels(
+			tr("Notifications"),
+			ui.prefs.notify_desktop ? tr("Choose which new messages in this chat alert you. Nothing also mutes it on your linked devices.") : tr("Desktop notifications are off in Settings. This choice applies when you turn them on."),
+		)
+		current := chat_notify_mode(ui, ui.chats[ui.selected], notify_now_ms())
+		labels := [Chat_Notify_Mode]string {
+			.All      = tr("All messages"),
+			.Mentions = tr("Only mentions"),
+			.Nothing  = tr("Nothing"),
+		}
+		for mode in Chat_Notify_Mode {
+			selected := mode == current
+			if nendo.box(nendo.id("NotifyMode", u32(mode)))(
+			{
+				width = nendo.grow(),
+				height = nendo.fit(min = tap_size() ? tap_min() : 0),
+				padding = nendo.pad(8),
+				gap = 8,
+				align = {y = .Center},
+				color = hovered() ? HOVER : ROW_BG,
+				radius = rr(8),
+			},
+			) {
+				settings_radio_mark(selected)
+				nendo.text(labels[mode], {font = FONT_BODY, size = 13, color = TEXT})
+				if hovered() && !selected {cursor_raise(.Pointer)}
+			}
+		}
 	}
 }
 
@@ -1089,25 +1204,49 @@ MEMBER_NICK_HEIGHT :: 28
 @(private = "file")
 MEMBER_CARD_PAD :: 8
 
-// Only admins can invite, so the member list decides whether you see the
-// invite box. False while the list is still loading.
-@(private)
-self_is_admin :: proc(ui: ^Ui_State) -> bool {
-	for member in ui.members {
-		if member.is_self {
-			return member.is_admin
-		}
+@(private = "file")
+self_member :: proc(ui: ^Ui_State, require_current: bool) -> ^Member_Ui {
+	// Relays and the roster come from the same account- and chat-scoped result.
+	// While it refreshes, the old roster can still be read but can't confirm a role.
+	if require_current && ui.group_relays_status != .Ready {return nil}
+	for &member in ui.members {
+		if member.is_self {return &member}
 	}
-	return false
+	return nil
+}
+
+@(private)
+self_is_admin :: proc(ui: ^Ui_State, require_current := false) -> bool {
+	self := self_member(ui, require_current)
+	return self != nil && self.is_admin
+}
+
+@(private = "file")
+info_unknown_role :: proc(ui: ^Ui_State) {
+	loading :=
+		members_job != nil &&
+		string(members_job.account) == ui.account_ref &&
+		string(members_job.group) == ui.chats[ui.selected].group_id
+	nendo.text(
+		loading ? tr("Checking your group role…") : tr("Your group role is unavailable."),
+		{font = FONT_BODY, size = 12, color = TEXT_DIM},
+	)
+	if loading {busy_bar("InfoRoleBusy")}
 }
 
 // Members: inviting someone (admins only), then everyone in the group.
 @(private = "file")
 info_members_page :: proc(ui: ^Ui_State, col_w: f32) {
 	if selected_chat_is_dm(ui) {return}
-	if self_is_admin(ui) {
-		if nendo.box(nendo.id("InfoInviteCard"))(info_card()) {
-			row_labels(tr("Add member"), "")
+	self := self_member(ui, require_current = true)
+	if nendo.box(nendo.id("InfoInviteCard"))(info_card()) {
+		row_labels(
+			tr("Add member"),
+			self != nil && !self.is_admin ? tr("Only admins can invite people. Ask someone marked Admin.") : "",
+		)
+		if self == nil {
+			info_unknown_role(ui)
+		} else if self.is_admin {
 			info_field(
 				ui,
 				"InviteBox",
@@ -1120,13 +1259,11 @@ info_members_page :: proc(ui: ^Ui_State, col_w: f32) {
 		}
 	}
 
+	if len(ui.members) == 0 {return}
 	// Rows carry their own inset and hover fill, so the list card hugs them.
 	list_card := info_card()
 	list_card.padding = nendo.pad(MEMBER_CARD_PAD)
 	if nendo.box(nendo.id("InfoMembersCard"))(list_card) {
-		if members_job != nil && len(ui.members) == 0 {
-			nendo.text(tr("Loading…"), {font = FONT_BODY, size = 13, color = TEXT_DIM})
-		}
 		if nendo.box(nendo.id("MembersList"))(
 		{width = nendo.grow(), direction = .Column, gap = MEMBER_GAP},
 		) {
@@ -1393,6 +1530,7 @@ SHARED_MEDIA_COLS :: 3
 shared_media_grid :: proc(ui: ^Ui_State, col_w: f32) {
 	Thumb :: struct {
 		msg_id: string,
+		group:  string,
 		att:    int,
 		tex:    ^rl.Texture2D,
 	}
@@ -1404,7 +1542,7 @@ shared_media_grid :: proc(ui: ^Ui_State, col_w: f32) {
 			tex := slot.view.(^rl.Texture2D) or_continue
 			total += 1
 			if len(thumbs) < SHARED_MEDIA_CAP {
-				append(&thumbs, Thumb{ui.messages[i].id, att, tex})
+				append(&thumbs, Thumb{ui.messages[i].id, ui.messages[i].group, att, tex})
 			}
 		}
 	}
@@ -1432,6 +1570,7 @@ shared_media_grid :: proc(ui: ^Ui_State, col_w: f32) {
 							if hovered() {
 								img_hover = {
 									msg_id = t.msg_id,
+									group  = t.group,
 									att    = t.att,
 								}
 							}
@@ -1557,13 +1696,13 @@ input_box :: proc(
 // An applied search that matched nothing says so and offers the way
 // back, instead of claiming the chat itself is empty.
 empty_timeline :: proc(ui: ^Ui_State) {
-	notes := ui.selected >= 0 && ui.chats[ui.selected].group_id == ui.prefs.notes_group
+	notes := ui.selected >= 0 && ui.chats[ui.selected].group_id == ui.notes_primary
 	searched := timeline_job != nil && len(timeline_job.search) > 0
 	title, hint := tr("No messages yet"), tr("Send the first message to start the conversation.")
 	if notes {
 		title, hint =
 			tr("Your own notepad"),
-			tr("Anything you write here stays between you and this device's key.")
+			tr("Your notes are private and can sync to your linked devices.")
 	}
 	if searched {
 		title, hint = tr("No matching messages"), tr("Try a different search.")
@@ -1594,7 +1733,9 @@ empty_timeline :: proc(ui: ^Ui_State) {
 			)
 		}
 		nendo.text(title, {font = FONT_TITLE, size = 18, color = TEXT})
-		nendo.text(hint, {font = FONT_BODY, size = 13, color = TEXT_DIM})
+		if searched || !composer_reinitialized(ui) {
+			nendo.text(hint, {font = FONT_BODY, size = 13, color = TEXT_DIM})
+		}
 		if searched {
 			micro_button("TimelineClearSearch", tr("Clear search"))
 		}
@@ -2109,6 +2250,12 @@ new_chat_pane :: proc(ui: ^Ui_State) {
 					tr("New group"),
 					tr("Start a group and invite people."),
 				)
+				nc_action_row(
+					"NCNotes",
+					ICON_PENCIL,
+					tr("Notes to self"),
+					tr("Open your private notepad."),
+				)
 				nc_contact_list(ui)
 			} else {
 				if nendo.box(nendo.id("NCForm"))(
@@ -2283,14 +2430,14 @@ multiline_field :: proc(
 
 @(private)
 chat_composer :: proc(ui: ^Ui_State) {
-	if ui.selected >= 0 && ui.chats[ui.selected].archived {
-		if nendo.box(nendo.id("ArchivedCompose"))(
+	reinitialized := composer_reinitialized(ui)
+	if reinitialized || (ui.selected >= 0 && ui.chats[ui.selected].archived) {
+		text := REINITIALIZED_SEND_TEXT
+		if !reinitialized {text = N_("This chat is archived. Restore it from Archive to send messages.")}
+		if nendo.box(nendo.id(reinitialized ? "ReinitializedCompose" : "ArchivedCompose"))(
 		{width = nendo.grow(), padding = nendo.pad(16), color = RAIL_BG},
 		) {
-			nendo.text(
-				tr("This chat is archived. Restore it from Archive to send messages."),
-				{font = FONT_BODY, size = 13, color = TEXT_DIM},
-			)
+			nendo.text(tr(text), {font = FONT_BODY, size = 13, color = TEXT_DIM})
 		}
 		return
 	}
@@ -2301,6 +2448,7 @@ chat_composer :: proc(ui: ^Ui_State) {
 	placement := ui.editing != "" ? Thread_Placement.Ready : thread_placement_state(ui)
 	poll_suspended := ui.poll_open && ui.search_open
 	if (poll_suspended && ui.poll_ticket == 0) || (ui.timestamp.open && ui.search_open) {return}
+	reacting := !ui.poll_open && !ui.timestamp.open && len(ui.staged) == 0 && quick_react_draft(ui)
 	// Edit banner: the composer holds a sent message, not a new one.
 	// It stands in for the reply banner, which returns once the edit ends.
 	if len(ui.editing) > 0 {
@@ -2317,7 +2465,7 @@ chat_composer :: proc(ui: ^Ui_State) {
 			nendo.text(tr("Editing message"), {font = FONT_BODY, size = 12, color = TEXT_DIM})
 			action_chip("EditCancel", 0, tr("Cancel"))
 		}
-	} else if !ui.poll_open && len(ui.replying) > 0 {
+	} else if !ui.poll_open && (len(ui.replying) > 0 || reacting) {
 		if nendo.box(nendo.id("ReplyBanner"))(
 		{
 			width = nendo.grow(),
@@ -2329,11 +2477,20 @@ chat_composer :: proc(ui: ^Ui_State) {
 		},
 		) {
 			from, snippet := tr("Replying"), ui.reply_hint
-			for msg in ui.messages {
-				if msg.id != ui.replying {continue}
-				from, snippet = msg.sender, msg_preview(msg)
-				if nick := ui.nicknames[msg.sender_id]; nick != "" {from = nick}
-				break
+			if reacting {
+				from, snippet = tr("Choose a message to react to."), ""
+				if target := quick_react_message(ui); target != nil {
+					sender := ui.nicknames[target.sender_id]
+					if sender == "" {sender = target.sender}
+					from, snippet = fmt.tprintf(tr("Reacting to %s"), sender), msg_preview(target^)
+				}
+			} else {
+				for msg in ui.messages {
+					if msg.id != ui.replying || msg.group != ui.replying_group {continue}
+					from, snippet = msg.sender, msg_preview(msg)
+					if nick := ui.nicknames[msg.sender_id]; nick != "" {from = nick}
+					break
+				}
 			}
 			if nendo.box(nendo.id("ReplyBannerText"))(
 			{width = nendo.grow(), direction = .Column, gap = 2, clip = {x = true}},
@@ -2342,12 +2499,14 @@ chat_composer :: proc(ui: ^Ui_State) {
 					text_ellipsis(from, max(1, page_w(ui) - 90), FONT_TITLE, 12),
 					{font = FONT_TITLE, size = 12, color = ACCENT, wrap = .None},
 				)
-				nendo.text(
-					text_ellipsis(snippet, max(1, page_w(ui) - 90), FONT_BODY, 12),
-					{font = FONT_BODY, size = 12, color = TEXT_DIM, wrap = .None},
-				)
+				if snippet != "" {
+					nendo.text(
+						text_ellipsis(snippet, max(1, page_w(ui) - 90), FONT_BODY, 12),
+						{font = FONT_BODY, size = 12, color = TEXT_DIM, wrap = .None},
+					)
+				}
 			}
-			header_icon("ReplyCancel", ICON_CLOSE, tr("Cancel reply"))
+			if ui.replying != "" {header_icon("ReplyCancel", ICON_CLOSE, tr("Cancel reply"))}
 		}
 	}
 
@@ -2486,15 +2645,17 @@ composer_edit :: proc(ui: ^Ui_State, width: f32, can_send: bool) {
 			if slash_open(ui) {slash_popover(ui)}
 			if open_now(nendo.id("FxPanel"), ui.fx_open) {effect_picker(ui)}
 		}
+		jumps: Composer_Jumps
 		if !inline {
-			composer_draft(
-				ui,
-				buf,
-				focus,
-				placeholder,
-				width,
-				compose_draft_height(24 + plan.size),
-			)
+			height := compose_draft_height(24 + plan.size)
+			if len(text) > 0 &&
+			   !ui.poll_open &&
+			   (ui.stt.file == nil || ui.stt.message != "") &&
+			   nendo.element(nendo.id("ComposeText")).rect.height > height {
+				jumps = composer_measure_jumps(&plan, width)
+				composer_fit_tools(ui, &plan, width - jumps.width - f32(plan.gap))
+			}
+			composer_draft(ui, buf, focus, placeholder, width, height)
 		}
 		if nendo.box(nendo.id("ComposeTools"))(
 		{
@@ -2522,7 +2683,10 @@ composer_edit :: proc(ui: ^Ui_State, width: f32, can_send: bool) {
 			}
 			if inline {
 				composer_draft(ui, buf, focus, placeholder, inline_width, 20)
-			} else if nendo.box(nendo.id("ComposeGap"))({width = nendo.grow()}) {}
+			} else {
+				if jumps.width > 0 {composer_jumps(jumps, plan)}
+				if nendo.box(nendo.id("ComposeGap"))({width = nendo.grow()}) {}
+			}
 			if !ui.poll_open && can_send {composer_tools(ui, plan, .Right)}
 			if can_send {composer_primary(ui, plan)}
 		}

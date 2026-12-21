@@ -22,11 +22,19 @@ Activation_Advisory :: enum {
 }
 
 @(private)
+Activation_Phase :: enum {
+	Submitting,
+	Catching_Up,
+	Settling,
+}
+
+@(private)
 Activation_Pending :: struct {
 	key:      Activation_Key,
 	ticket:   int,
 	revision: u64,
-	settling: bool,
+	phase:    Activation_Phase,
+	retry:    bool, // a recovery event can arrive before the operation result
 	baseline: map[string]bool,
 }
 
@@ -72,6 +80,7 @@ activation_key_free :: proc(key: Activation_Key) {
 @(private)
 activation_reset :: proc(ui: ^Ui_State) {
 	a := &ui.activation
+	if a.pending[a.key].phase == .Catching_Up {activation_remove(a, a.key)}
 	activation_key_free(a.key)
 	a.key = {}
 	if a.report != nil {marmot.account_devices_readiness_free(a.report); a.report = nil}
@@ -99,6 +108,23 @@ activation_focus :: proc(ui: ^Ui_State) {
 	if activation_key(ui) in ui.activation.pending {activation_refresh(ui)}
 }
 
+@(private = "file")
+activation_in_scope :: proc(ui: ^Ui_State, key: Activation_Key) -> bool {
+	return key.group != "" &&
+	       ui.page == .Chats && ui.show_members &&
+	       ui.activation.key == key && activation_key(ui) == key &&
+	       !account_revoked(ui, key.account) && !account_departing(key.account) &&
+	       !conversation_deleting(key.account, key.group)
+}
+
+@(private)
+activation_cancel_wait :: proc(ui: ^Ui_State) {
+	a := &ui.activation
+	if a.pending[a.key].phase != .Catching_Up {return}
+	activation_remove(a, a.key)
+	a.dirty = true
+}
+
 @(private)
 activation_confirmation :: proc(kind: Confirm_Kind) -> bool {
 	return kind == .Enable_Account_Devices || kind == .Activation_Undelivered
@@ -112,13 +138,9 @@ activation_wait :: proc(ui: ^Ui_State) {
 
 @(private)
 activation_can_submit :: proc(ui: ^Ui_State, c: Confirm) -> bool {
-	if ui.page != .Chats || !ui.show_members || c.account == "" || c.arg == "" {return false}
 	key := Activation_Key{c.account, c.arg}
 	a := &ui.activation
-	if key != activation_key(ui) ||
-	   key != a.key ||
-	   key in a.pending ||
-	   account_revoked(ui, key.account) {return false}
+	if !activation_in_scope(ui, key) || key in a.pending {return false}
 	#partial switch c.kind {
 	case .Enable_Account_Devices:
 		return a.advisory == .None && a.known && a.eligibility == .ELIGIBLE
@@ -179,9 +201,16 @@ activation_departed :: proc(ui: ^Ui_State, account: string) {
 @(private)
 activation_live :: proc(ui: ^Ui_State, group: Live_Change) {
 	if !group.activation_signal {return}
-	key := Activation_Key{group.account, group.group}
 	a := &ui.activation
-	if a.key == key && activation_key(ui) == key {a.dirty = true}
+	key := a.key
+	if key.group == "" || key.account != group.account ||
+	   (group.group != "" && group.group != key.group) || activation_key(ui) != key {return}
+	if pending, found := &a.pending[key]; found {
+		if pending.phase != .Settling {pending.retry = true}
+	} else if group.group == "" {
+		return // Account-level recovery only wakes an activation already requested.
+	}
+	a.dirty = true
 }
 
 @(private)
@@ -197,17 +226,22 @@ activation_complete :: proc(ui: ^Ui_State, client: ^marmot.Client, done: Op_Done
 		return
 	}
 	current := activation_key(ui) == key && a.key == key
-	consent_scope := current && a.revision == pending.revision && ui.show_members
+	consent_scope := a.revision == pending.revision && activation_in_scope(ui, key)
 	if current {
 		a.dirty = true
 		if ui.show_members && client != nil {load_members(client, ui)}
 	}
 	if result.status == .OK && result.disposition != .PUBLISHED {
-		pending.settling = true
+		pending.phase = .Settling
 		pending.baseline = result.baseline
 		return
 	}
 	activation_free_failures(result.baseline)
+	if result.status == .GROUP_CATCHING_UP && consent_scope {
+		pending.phase = .Catching_Up
+		a.acknowledged = {}
+		return
+	}
 	activation_remove(a, key)
 	if !current {return}
 	#partial switch result.status {
@@ -219,11 +253,8 @@ activation_complete :: proc(ui: ^Ui_State, client: ^marmot.Client, done: Op_Done
 	case .ACCOUNT_DEVICES_ACTIVATION_REFUSED:
 		a.reread_refusal = true
 		return
-	case .CLOSED:
+	case .CLOSED, .GROUP_CATCHING_UP:
 		if !consent_scope {return}
-	case .GROUP_CATCHING_UP:
-		a.notice = N_("Wait for this chat to finish catching up, then try again.")
-		return
 	case .GROUP_COMMIT_UNDELIVERED:
 		if !consent_scope {return}
 		if .Undelivered not_in a.acknowledged {
@@ -271,7 +302,7 @@ activation_apply_read :: proc(ui: ^Ui_State, work: ^Activation_Read) {
 	}
 	a.eligibility = work.eligibility
 	a.report, work.report = work.report, nil
-	if pending, found := &a.pending[key]; found && pending.settling {
+	if pending, found := &a.pending[key]; found && pending.phase == .Settling {
 		if work.eligibility == .ALREADY_ENABLED {
 			activation_remove(a, key)
 			a.notice = activation_blocker(.ALREADY_ENABLED)
@@ -285,6 +316,10 @@ activation_apply_read :: proc(ui: ^Ui_State, work: ^Activation_Read) {
 				return
 			}
 		}
+	}
+	if a.pending[key].phase == .Catching_Up && work.eligibility != .ELIGIBLE {
+		activation_remove(a, key)
+		a.notice = activation_blocker(work.eligibility)
 	}
 	if a.reread_refusal {
 		a.notice = activation_blocker(work.eligibility)
@@ -333,6 +368,15 @@ activation_read_free :: proc(work: ^Activation_Read) {
 activation_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	a := &ui.activation
 	if a.key.group != "" && a.key != activation_key(ui) {activation_reset(ui)}
+	if pending, found := &a.pending[a.key]; found && pending.phase == .Catching_Up {
+		if !activation_in_scope(ui, a.key) {
+			activation_cancel_wait(ui)
+		} else if pending.retry && client != nil {
+			// Retry the original request, not any prior advisory acknowledgement.
+			pending.phase, pending.retry = .Submitting, false
+			pending.ticket = spawn_op(ui, client, .Enable_Account_Devices, "", "")
+		}
+	}
 	if work := a.read; work != nil && thread.is_done(work.worker) {
 		if !a.dirty {activation_apply_read(ui, work)}
 		activation_read_free(work)
@@ -348,7 +392,7 @@ activation_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	work.account = strings.clone_to_cstring(a.key.account)
 	work.group = strings.clone_to_cstring(a.key.group)
 	work.revision = a.revision
-	if pending.settling {work.ticket = pending.ticket}
+	if pending.phase == .Settling {work.ticket = pending.ticket}
 	work.worker = thread.create(activation_read_worker)
 	work.worker.data = work
 	a.read, a.dirty = work, false
@@ -416,11 +460,20 @@ activation_card :: proc(ui: ^Ui_State, card: nendo.Box) {
 			)
 		}
 		if active {
-			if !pending.settling || checking {
-				label :=
-					pending.settling ? tr("Checking whether linked devices are on…") : tr("Turning on linked devices…")
+			if pending.phase != .Settling || checking {
+				label := tr("Turning on linked devices…")
+				switch pending.phase {
+				case .Submitting:
+				case .Catching_Up:
+					label = tr("Waiting for this chat to finish catching up…")
+				case .Settling:
+					label = tr("Checking whether linked devices are on…")
+				}
 				nendo.text(label, {font = FONT_BODY, size = 13, color = TEXT_DIM})
 				busy_bar("InfoLinkedDevicesProgress")
+				if pending.phase == .Catching_Up {
+					micro_button("CancelAccountDevicesWait", tr("Cancel request"))
+				}
 			} else {
 				text :=
 					a.known ? tr("The linked devices change isn't confirmed yet.") : tr("Couldn't check linked devices for this chat. Please try again.")

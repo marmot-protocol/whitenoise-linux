@@ -38,6 +38,16 @@ static void check_frame(const unsigned char *wire, size_t size, size_t cap, long
 }
 
 int main(void) {
+    // The limit also applies to chunked bodies with no declared length.
+    unsigned char bytes[4] = {0};
+    struct http_buffer body = {bytes, 0, sizeof bytes};
+    assert(http_write("ab", 1, 2, &body) == 2);
+    assert(http_write("cde", 1, 3, &body) == 0);
+    assert(http_write("cd", 1, 2, &body) == 2);
+    assert(http_write("e", 1, 1, &body) == 0);
+    assert(body.len == 4 && !memcmp(body.bytes, "abcd", 4));
+    assert(wn_http_get("file:///dev/null", bytes, sizeof bytes, 500, 0, 1, NULL, NULL) < 0);
+
     const unsigned char fragmented[] = {0x01, 2, 'a', 'b', 0x80, 2, 'c', 'd'};
     check_frame(fragmented, sizeof fragmented, 4, 4, "abcd");
     check_frame(fragmented, sizeof fragmented, 3, 0, NULL);

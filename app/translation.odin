@@ -35,6 +35,7 @@ Translation_Key :: struct {
 	id:         string,
 	source:     Translation_Source,
 	attachment: int,
+	group:      string,
 }
 
 @(private)
@@ -75,7 +76,7 @@ Translation_State :: struct {
 	account, group, source, target: string,
 	active:                         ^Translation_Result,
 	results:                        map[Translation_Key]^Translation_Result,
-	auto_cancelled:                 map[string]bool,
+	auto_cancelled:                 map[[2]string]bool,
 	order:                          u64,
 	language_menu:                  int,
 	language_choice:                int,
@@ -157,13 +158,13 @@ translation_cancel_queued :: proc(ui: ^Ui_State) {
 	for _, result in ui.translation.results {
 		if result.phase != .Queued {continue}
 		result.phase = .Cancelled
-		translation_reflow(ui, result.key.id)
+		translation_reflow(ui, result.key.id, result.key.group)
 	}
 }
 
 @(private)
 translation_clear_auto :: proc(s: ^Translation_State) {
-	for id in s.auto_cancelled {delete(id)}
+	for key in s.auto_cancelled {delete(key[0]); delete(key[1])}
 	delete(s.auto_cancelled)
 	s.auto_cancelled = nil
 }
@@ -181,7 +182,7 @@ translation_cancel :: proc(ui: ^Ui_State) {
 
 @(private)
 translation_free :: proc(result: ^Translation_Result) {
-	for value in ([]string{result.key.id, result.original, result.text}) {
+	for value in ([]string{result.key.id, result.key.group, result.original, result.text}) {
 		mem.zero_slice(transmute([]u8)value)
 		delete(value)
 	}
@@ -227,7 +228,7 @@ translation_lookup :: proc(
 	attachment: int = 0,
 ) -> ^Translation_Result {
 	if !translation_eligible(ui, msg, source, attachment) {return nil}
-	result := ui.translation.results[Translation_Key{msg.id, source, attachment}]
+	result := ui.translation.results[Translation_Key{msg.id, source, attachment, msg.group}]
 	if result != nil &&
 	   result.original == translation_text(msg, source, attachment) {return result}
 	return nil
@@ -243,7 +244,7 @@ translation_request :: proc(
 	if !translation_eligible(ui, msg, source, attachment) {return}
 	translation_bind(ui)
 	s := &ui.translation
-	key := Translation_Key{msg.id, source, attachment}
+	key := Translation_Key{msg.id, source, attachment, msg.group}
 	text := translation_text(msg, source, attachment)
 	if old := s.results[key]; old != nil {
 		if old.original == text &&
@@ -261,20 +262,22 @@ translation_request :: proc(
 		}
 		if oldest == nil {return}
 		delete_key(&s.results, oldest.key)
-		translation_reflow(ui, oldest.key.id)
+		translation_reflow(ui, oldest.key.id, oldest.key.group)
 		translation_free(oldest)
 	}
 	s.order += 1
 	result := new(Translation_Result)
 	result^ = {
-		key      = {strings.clone(msg.id), source, attachment},
+		key      = {strings.clone(msg.id), source, attachment, strings.clone(msg.group)},
 		original = strings.clone(text),
 		phase    = .Queued,
 		show     = true,
 		order    = s.order,
 	}
 	s.results[result.key] = result
-	for &row in ui.messages {if row.id == msg.id {row.row_measure = {}}}
+	for &row in ui.messages {
+		if row.id == msg.id && row.group == msg.group {row.row_measure = {}; break}
+	}
 }
 
 @(private)
@@ -407,7 +410,7 @@ translation_tick :: proc(ui: ^Ui_State) {
 		for source in Translation_Source {
 			count := source == .Body ? 1 : len(msg.attachments)
 			for attachment in 0 ..< count {
-				result := s.results[Translation_Key{msg.id, source, attachment}]
+				result := s.results[Translation_Key{msg.id, source, attachment, msg.group}]
 				if result == nil {continue}
 				result.current =
 					result.original == translation_text(msg, source, attachment) &&
@@ -419,7 +422,7 @@ translation_tick :: proc(ui: ^Ui_State) {
 		if result.current {continue}
 		if s.active == result {translation_stop(ui)}
 		delete_key(&s.results, result.key)
-		translation_reflow(ui, result.key.id)
+		translation_reflow(ui, result.key.id, result.key.group)
 		translation_free(result)
 	}
 	if s.file != nil {
@@ -480,7 +483,7 @@ translation_tick :: proc(ui: ^Ui_State) {
 		   .Ready {translation_fail(ui, result, err == nil ? int(state.exit_code) : 2)}
 		wn_ipc_close(s.file)
 		s.file, s.child, s.active = nil, {}, nil
-		translation_reflow(ui, result.key.id)
+		translation_reflow(ui, result.key.id, result.key.group)
 	}
 	if s.paused {return}
 	translation_visible(ui, .Queue)
@@ -510,26 +513,27 @@ translation_visible :: proc(ui: ^Ui_State, action: Translation_Viewport_Action) 
 	view := nendo.scroll(nendo.id("Timeline"))
 	if !view.found {return}
 	s := &ui.translation
-	if action == .Remember {s.auto_cancelled = make(map[string]bool)}
+	if action == .Remember {s.auto_cancelled = make(map[[2]string]bool)}
 	thread := thread_cur(ui)
 	for msg in ui.messages {
 		y := msg.row_top + view.position.y
 		if msg.mine ||
-		   (msg.thread_of != thread && msg.id != thread) ||
+		   (!thread_contains(ui, msg.thread_of, msg.group) &&
+			   (msg.id != thread || msg.group != thread_source(ui))) ||
 		   msg.row_measure != ui.timeline_metric ||
 		   msg.row_height <= 0 ||
 		   y + msg.row_height < 0 ||
 		   y > view.viewport.height {continue}
-		if s.auto_cancelled[msg.id] {continue}
+		if s.auto_cancelled[{msg.group, msg.id}] {continue}
 		if action == .Remember {
-			s.auto_cancelled[strings.clone(msg.id)] = true
+			s.auto_cancelled[{strings.clone(msg.group), strings.clone(msg.id)}] = true
 			continue
 		}
-		if s.results[Translation_Key{id = msg.id}] == nil {translation_request(ui, msg)}
+		if s.results[Translation_Key{id = msg.id, group = msg.group}] == nil {translation_request(ui, msg)}
 		for _, attachment in msg.attachments {
 			audio := msg_audio(msg, attachment)
 			if audio == nil || !audio.transcript_open {continue}
-			key := Translation_Key{msg.id, .Transcript, attachment}
+			key := Translation_Key{msg.id, .Transcript, attachment, msg.group}
 			if s.results[key] == nil {translation_request(ui, msg, .Transcript, attachment)}
 		}
 	}
@@ -613,7 +617,7 @@ translation_action :: proc(
 	if result == nil {return false}
 	if clicked(fmt.tprintf("%sToggle%d", prefix, index)) && result.phase == .Ready {
 		result.show = !result.show
-		translation_reflow(ui, msg.id)
+		translation_reflow(ui, msg.id, msg.group)
 		return true
 	}
 	if clicked(fmt.tprintf("%sRetry%d", prefix, index)) {
@@ -631,9 +635,9 @@ translation_action :: proc(
 // Markdown and plain bodies share a row's 4096-ID band. Their byte offsets
 // cannot survive replacing the displayed text with another language.
 @(private)
-translation_reflow :: proc(ui: ^Ui_State, id: string) {
+translation_reflow :: proc(ui: ^Ui_State, id: string, group := "") {
 	for &msg, i in ui.messages {
-		if msg.id != id {continue}
+		if msg.id != id || msg.group != group {continue}
 		msg.row_measure = {}
 		if ui.sel_on && ui.sel_block / 4096 == u32(i) {sel_clear(ui)}
 		return

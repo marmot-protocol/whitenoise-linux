@@ -4,12 +4,6 @@ package nendo
 // command generation.
 
 @(private)
-float_equal :: proc(left, right: f32) -> bool {
-	subtracted := left - right
-	return subtracted < EPSILON && subtracted > -EPSILON
-}
-
-@(private)
 get_element_sizing :: proc(element: ^Layout_Element, x_axis: bool) -> Size {
 	if element.is_text_element {
 		return Size{}
@@ -26,12 +20,6 @@ grid_content_height :: proc(element: ^Layout_Element) -> f32 {
 		f32(rows) * element.config.grid.row_height +
 		f32(cmax(rows - 1, 0)) * f32(element.config.gap) \
 	)
-}
-
-@(private)
-resolve_percent :: proc(size: Size, available: f32) -> f32 {
-	length := cmax(f32(0), available) * size.percent
-	return size.max > 0 ? cmin(length, size.max) : length
 }
 
 @(private)
@@ -124,13 +112,6 @@ attach_y :: proc(point: Attach_Point, height: f32) -> f32 {
 		return height
 	}
 	return 0
-}
-
-@(private)
-Layout_Pass :: enum {
-	Static,
-	Target,
-	Animated,
 }
 
 // Writes out the location of text elements to layout elements buffer 1
@@ -530,22 +511,6 @@ size_containers_along_axis :: proc(
 }
 
 @(private)
-add_render_command :: proc(render_command: Render_Command) {
-	ctx := active_context
-	if ctx.render_commands.length < ctx.render_commands.capacity - 1 {
-		array_add(&ctx.render_commands, render_command)
-	} else {
-		if !ctx.warnings.max_render_commands_exceeded {
-			ctx.warnings.max_render_commands_exceeded = true
-			report_error(
-				.Elements_Capacity_Exceeded,
-				"nendo ran out of capacity while attempting to create render commands. This is usually caused by a large amount of wrapping text elements while close to the max element capacity. Try using nendo.set_max_element_count() with a higher value.",
-			)
-		}
-	}
-}
-
-@(private)
 element_is_offscreen :: proc(bounding_box: ^Rect) -> bool {
 	ctx := active_context
 	return(
@@ -557,10 +522,10 @@ element_is_offscreen :: proc(bounding_box: ^Rect) -> bool {
 }
 
 @(private)
-calculate_final_layout :: proc(pass: Layout_Pass) {
+calculate_final_layout :: proc(pass: Layout_Pass, emit_commands := false) {
 	ctx := active_context
 	use_stored_bounding_boxes := pass == .Animated
-	generate_render_commands := pass != .Target
+	generate_render_commands := pass != .Target || emit_commands
 
 	// Calculate sizing along the X axis
 	text_elements := ctx.open_clip_element_stack
@@ -608,8 +573,7 @@ calculate_final_layout :: proc(pass: Layout_Pass) {
 			text_element_data.wrapped_lines.length += 1
 			continue
 		}
-		space_width :=
-			measure_text(" ", &container_element.text_config, ctx.measure_text_user_data).width
+		space_width := measure_text_cache_item.space_width
 		word_index := measure_text_cache_item.measured_words_start_index
 		for word_index != -1 {
 			if ctx.wrapped_text_lines.length > ctx.wrapped_text_lines.capacity - 1 {
@@ -884,11 +848,19 @@ calculate_final_layout :: proc(pass: Layout_Pass) {
 			target_attach_position.y += config.offset.y
 			root_position = target_attach_position
 		}
+		// An off-screen clip element emits no scissor, so nothing it clips may
+		// draw either: a scroll container's content can reach the screen while
+		// the container itself sits above it, and would then draw unclipped
+		// over the elements below.
+		emit := generate_render_commands
+		root_scissor := false
 		if root.clip_element_id != 0 {
 			clip_hash_map_item := get_hash_map_item(root.clip_element_id)
-			if clip_hash_map_item != nil &&
-			   !element_is_offscreen(&clip_hash_map_item.bounding_box) {
-				if generate_render_commands {
+			if clip_hash_map_item != nil {
+				if element_is_offscreen(&clip_hash_map_item.bounding_box) {
+					emit = false
+				} else if emit {
+					root_scissor = true
 					add_render_command(
 						Render_Command {
 							rect      = clip_hash_map_item.bounding_box,
@@ -901,6 +873,7 @@ calculate_final_layout :: proc(pass: Layout_Pass) {
 				}
 			}
 		}
+		culled_at: i32 = -1 // DFS depth of the off-screen clip element hiding its subtree
 		array_add(
 			&dfs_buffer,
 			Layout_Element_Tree_Node {
@@ -928,7 +901,8 @@ calculate_final_layout :: proc(pass: Layout_Pass) {
 					continue
 				}
 				current_element_data := get_hash_map_item(current_element.id)
-				if generate_render_commands &&
+				if emit &&
+				   culled_at < 0 &&
 				   !element_is_offscreen(&current_element_data.bounding_box) {
 					// DFS is returning upwards backwards
 					close_clip_element := layout_config.clip.x || layout_config.clip.y
@@ -1046,6 +1020,7 @@ calculate_final_layout :: proc(pass: Layout_Pass) {
 					}
 				}
 
+				if culled_at == dfs_buffer.length - 1 {culled_at = -1}
 				dfs_buffer.length -= 1
 				continue
 			}
@@ -1106,9 +1081,13 @@ calculate_final_layout :: proc(pass: Layout_Pass) {
 			}
 
 			offscreen := element_is_offscreen(&current_element_bounding_box)
+			emit_element := emit && culled_at < 0
+			if emit_element && offscreen && (layout_config.clip.x || layout_config.clip.y) {
+				culled_at = dfs_buffer.length - 1
+			}
 
 			// Generate render commands for current element
-			if generate_render_commands && !offscreen {
+			if emit_element && !offscreen {
 				if current_element.is_text_element {
 					text_element_config := &current_element.text_config
 					natural_line_height :=
@@ -1479,17 +1458,13 @@ calculate_final_layout :: proc(pass: Layout_Pass) {
 			}
 		}
 
-		if root.clip_element_id != 0 {
-			clip_hash_map_item := get_hash_map_item(root.clip_element_id)
-			if clip_hash_map_item != nil &&
-			   !element_is_offscreen(&clip_hash_map_item.bounding_box) {
-				add_render_command(
-					Render_Command {
-						id = hash_number(root_element.id, u32(root_element.children.length) + 11).id,
-						kind = .Scissor_End,
-					},
-				)
-			}
+		if root_scissor {
+			add_render_command(
+				Render_Command {
+					id = hash_number(root_element.id, u32(root_element.children.length) + 11).id,
+					kind = .Scissor_End,
+				},
+			)
 		}
 	}
 }

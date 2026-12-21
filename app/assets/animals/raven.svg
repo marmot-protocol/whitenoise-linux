@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240">
+  <defs>
+    <radialGradient id="fea" cx=".42" cy=".3" r=".8">
+      <stop offset="0" stop-color="#4b5290"/>
+      <stop offset="1" stop-color="#15131e"/>
+    </radialGradient>
+  </defs>
+  <path d="M112 44 C162 44 188 80 186 118 C184 150 172 170 156 184 L160 212 L144 202 L138 222 L124 206 L112 226 L104 206 L88 220 L86 200 L68 208 L72 188 C50 172 40 148 42 120 C44 76 70 44 112 44 Z" fill="url(#fea)"/>
+  <path d="M68 82 Q90 56 126 54 Q100 64 82 92 Z" fill="#7a86d0" fill-opacity=".45"/>
+  <path d="M148 92 C178 88 208 100 224 130 Q226 140 218 142 C202 126 180 122 154 126 Z" fill="#2e2a3a"/>
+  <path d="M154 126 C178 124 200 130 216 142 C198 148 172 146 156 140 Z" fill="#221f2c"/>
+  <path d="M160 96 C182 94 204 104 216 124" stroke="#6a6684" stroke-width="3" fill="none" stroke-linecap="round" stroke-opacity=".7"/>
+  <path d="M146 96 l10 -2 M146 104 l12 0 M146 112 l10 2" stroke="#3a3654" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="128" cy="100" r="12" fill="#4a4a6a"/>
+  <circle cx="128" cy="100" r="9.5" fill="#241a2e"/>
+  <circle cx="124.6" cy="96.6" r="3.6" fill="#fff"/>
+  <circle cx="131.2" cy="103.2" r="1.7" fill="#fff" fill-opacity=".85"/>
+  <path d="M70 120 Q76 110 84 112" stroke="#4a4a6a" stroke-width="3" fill="none" stroke-linecap="round"/>
+</svg>

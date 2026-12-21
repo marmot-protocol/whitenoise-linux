@@ -36,9 +36,9 @@ archived_inbox_boundary :: proc(t: ^testing.T) {
 	folder_restore_defaults(&ui)
 	for preset in ([]Folder_Default{.Chats, .Unread, .Groups}) {
 		ui.chat_folder = ui.prefs.folder_defaults[preset]
-		rows, total := chat_rail_matches(&ui, folder_lookup(&ui))
+		rows, total := inbox_filter_rows(&ui, folder_lookup(&ui))
 		testing.expect_value(t, total, 1)
-		testing.expect(t, len(rows) == 1 && ui.chats[rows[0]].group_id == "active")
+		testing.expect(t, len(rows) == 1 && rows[0].key == "active")
 	}
 }
 
@@ -64,33 +64,71 @@ inbox_filter_boundaries :: proc(t: ^testing.T) {
 	ui.prefs.unread_ids["pair"] = true
 	folder_restore_defaults(&ui)
 
-	rows, total := chat_rail_matches(&ui, {})
+	rows, total := inbox_filter_rows(&ui, {})
 	testing.expect_value(t, total, 3)
-	testing.expect(t, len(rows) == 3 && rows[0] == 0 && rows[1] == 1 && rows[2] == 2)
+	testing.expect(t, len(rows) == 3 && rows[0].key == "dm" && rows[1].key == "pair" && rows[2].key == "group")
 
 	ui.chat_folder = ui.prefs.folder_defaults[.Groups]
-	rows, _ = chat_rail_matches(&ui, folder_lookup(&ui))
-	testing.expect(t, len(rows) == 2 && rows[0] == 1 && rows[1] == 2)
+	rows, _ = inbox_filter_rows(&ui, folder_lookup(&ui))
+	testing.expect(t, len(rows) == 2 && rows[0].key == "pair" && rows[1].key == "group")
 
 	append(&ui.sidebar_filter, "project")
-	rows, _ = chat_rail_matches(&ui, folder_lookup(&ui))
-	testing.expect(t, len(rows) == 1 && ui.chats[rows[0]].group_id == "pair")
+	rows, _ = inbox_filter_rows(&ui, folder_lookup(&ui))
+	testing.expect(t, len(rows) == 1 && rows[0].key == "pair")
 
 	clear(&ui.sidebar_filter)
 	ui.chat_folder = ui.prefs.folder_defaults[.Unread]
-	rows, _ = chat_rail_matches(&ui, folder_lookup(&ui))
+	rows, _ = inbox_filter_rows(&ui, folder_lookup(&ui))
 	testing.expect(t, len(rows) == 3)
 	delete_key(&ui.prefs.unread_ids, "pair")
-	rows, _ = chat_rail_matches(&ui, folder_lookup(&ui))
-	testing.expect(t, len(rows) == 2 && rows[0] == 0 && rows[1] == 2)
+	rows, _ = inbox_filter_rows(&ui, folder_lookup(&ui))
+	testing.expect(t, len(rows) == 2 && rows[0].key == "dm" && rows[1].key == "group")
 
 	ui.chat_folder = ui.prefs.folder_defaults[.Groups]
 	append(&ui.sidebar_filter, "alex")
 	ui.filter_hits = make([dynamic]bool, len(ui.chats))
 	defer delete(ui.filter_hits)
 	ui.filter_hits[2] = true
-	rows, _ = chat_rail_matches(&ui, folder_lookup(&ui))
-	testing.expect(t, len(rows) == 1 && ui.chats[rows[0]].group_id == "group")
+	rows, _ = inbox_filter_rows(&ui, folder_lookup(&ui))
+	testing.expect(t, len(rows) == 1 && rows[0].key == "group")
+}
+
+@(test)
+link_previews_require_opt_in :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	sync.lock(&test_home_lock)
+	defer sync.unlock(&test_home_lock)
+	home, err := os.make_directory_temp("", "wn-preview-settings", context.temp_allocator)
+	if !testing.expect_value(t, err, nil) {return}
+	defer os.remove_all(home)
+	old_home := settings_test_dir
+	settings_test_dir = home
+	defer settings_test_dir = old_home
+	ui: Ui_State
+	load_settings(&ui, .Preferences)
+	testing.expect(t, !ui.prefs.link_previews, "Fresh settings must not allow previews")
+	testing.expect(t, !ui.prefs.auto_load_gifs, "Fresh settings must not auto-load GIFs")
+	os.make_directory(strings.trim_suffix(settings_path(), "/settings.json"))
+	legacy := `{"prefs":{"zoom_pct":100,"disable_link_previews":false}}`
+	if !testing.expect_value(t, os.write_entire_file(settings_path(), transmute([]u8)legacy), nil) {return}
+	load_settings(&ui, .Preferences)
+	testing.expect(t, !ui.prefs.link_previews, "The old stored default is not an opt-in")
+	testing.expect(t, !ui.prefs.auto_load_gifs, "The old stored default must not auto-load GIFs")
+	for preview in ([]bool{false, true}) {
+		previous := `{"prefs":{"zoom_pct":100,"link_previews":false}}`
+		if preview {
+			previous = `{"prefs":{"zoom_pct":100,"link_previews":true}}`
+		}
+		if !testing.expect_value(t, os.write_entire_file(settings_path(), transmute([]u8)previous), nil) {return}
+		load_settings(&ui, .Preferences)
+		testing.expect_value(t, ui.prefs.auto_load_gifs, preview)
+		ui.prefs.auto_load_gifs = !preview
+		save_settings(&ui)
+		reopened: Ui_State
+		load_settings(&reopened, .Preferences)
+		testing.expect_value(t, reopened.prefs.link_previews, preview)
+		testing.expect_value(t, reopened.prefs.auto_load_gifs, !preview)
+	}
 }
 
 @(test)
@@ -124,9 +162,7 @@ folder_presets_and_overlap :: proc(t: ^testing.T) {
 	lookup = folder_lookup(&ui)
 	testing.expect(t, !folder_member(&ui, unread, &ui.chats[0], lookup))
 	ui.chat_folder = "Work"
-	indices, _ := chat_rail_matches(&ui, lookup)
-	rows, archived_count := inbox_folder_rows(&ui, indices, lookup)
-	testing.expect_value(t, archived_count, 1)
+	rows, _ := inbox_filter_rows(&ui, lookup)
 	if testing.expect_value(t, len(rows), 2) {
 		testing.expect(t, rows[0].key == "live" && rows[1].key == "past")
 	}

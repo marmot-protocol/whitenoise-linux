@@ -160,6 +160,14 @@ msgid "%d published, so people can invite you."
 msgstr "%d julkaistu, joten sinut voidaan kutsua."
 
 #, c-format
+msgid "%d reaction"
+msgstr "%d reaktio"
+
+#, c-format
+msgid "%d reactions"
+msgstr "%d reaktiota"
+
+#, c-format
 msgid "%d replies"
 msgstr "%d vastausta"
 
@@ -553,8 +561,16 @@ msgstr "Lisää kaikkiin keskusteluihin"
 msgid "Add to group"
 msgstr "Lisää ryhmään"
 
+#, c-format
+msgid "Added :%s: to your emoji."
+msgstr ":%s: lisättiin emojeihisi."
+
 msgid "Added to your stickers"
 msgstr "Lisätty tarroihisi"
+
+#, c-format
+msgid "Adding :%s:..."
+msgstr "Lisätään :%s:..."
 
 msgid "Adding…"
 msgstr "Lisätään…"
@@ -1518,6 +1534,12 @@ msgstr "Pakettia ei voitu lisätä. Yritä uudelleen."
 msgid "Couldn't add the relay. Enter a ws:// or wss:// URL with a host, such as wss://relay.example.com."
 msgstr "Relettä ei voitu lisätä. Anna ws://- tai wss://-osoite, jossa on palvelin, esimerkiksi wss://relay.example.com."
 
+msgid "Couldn't add this emoji. Its set no longer has it."
+msgstr "Tätä emojia ei voitu lisätä. Se ei ole enää sarjassaan."
+
+msgid "Couldn't add this emoji. Please try again."
+msgstr "Tätä emojia ei voitu lisätä. Yritä uudelleen."
+
 #, c-format
 msgid "Couldn't archive. %s"
 msgstr "Arkistointi epäonnistui. %s"
@@ -1664,6 +1686,9 @@ msgstr "Keskustelua ei voitu viedä. Yritä uudelleen."
 #, c-format
 msgid "Couldn't export the key. %s"
 msgstr "Avainta ei voitu viedä. %s"
+
+msgid "Couldn't find this emoji's set. Check your relay settings and try again."
+msgstr "Tämän emojin sarjaa ei löytynyt. Tarkista releasetuksesi ja yritä uudelleen."
 
 msgid "Couldn't find your account on the relays. Check your relay settings and try again."
 msgstr "Tiliäsi ei löytynyt releiltä. Tarkista releasetuksesi ja yritä uudelleen."
@@ -2573,6 +2598,9 @@ msgstr "Emissio"
 msgid "Emoji"
 msgstr "Emoji"
 
+msgid "Emoji set"
+msgstr "Emojisarja"
+
 msgid "Emoji style"
 msgstr "Emojityyli"
 
@@ -2747,6 +2775,9 @@ msgstr "Ulkoiset selaimet, muut sovellukset ja Windows-sovelluspäivitykset eiv�
 
 msgid "FILES"
 msgstr "TIEDOSTOT"
+
+msgid "FROM"
+msgstr "LÄHDE"
 
 msgid "Failed"
 msgstr "Epäonnistui"
@@ -6819,6 +6850,10 @@ msgstr "Eilen"
 msgid "You"
 msgstr "Sinä"
 
+#, c-format
+msgid "You already have an emoji named :%s:."
+msgstr "Sinulla on jo emoji nimeltä :%s:."
+
 msgid "You can open the chats already on this device."
 msgstr "Voit avata keskustelut, jotka ovat jo tällä laitteella."
 
@@ -6912,6 +6947,9 @@ msgstr "Levytila on loppumassa"
 
 msgid "Your display name and profile are public."
 msgstr "Näyttönimesi ja profiilisi ovat julkisia."
+
+msgid "Your emoji"
+msgstr "Omat emojisi"
 
 msgid "Your existing and new notes are deleted after this time."
 msgstr "Nykyiset ja uudet muistiinpanosi poistetaan tämän ajan kuluttua."

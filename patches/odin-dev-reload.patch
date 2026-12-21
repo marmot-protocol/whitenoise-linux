@@ -1,0 +1,21 @@
+--- a/src/llvm_backend.cpp
++++ b/src/llvm_backend.cpp
+@@ -3784,1 +3784,3 @@
++#include "wn_reload.hpp"
++
+ gb_internal bool lb_generate_code(lbGenerator *gen) {
+@@ -4284,2 +4286,8 @@
+ 	gen->objc_names = lb_create_objc_names(default_module);
+ 
++	if (getenv("WN_RELOAD_INDEX")) {
++		wn_index(default_module);
++		if (char *object = getenv("WN_RELOAD_OBJECT"))
++			wn_emit_patch(default_module, object);
++	}
++
+@@ -4316,2 +4324,5 @@
+ 	lb_generate_queued_procedures(gen, do_threading);
+ 
++	if (getenv("WN_RELOAD_INDEX"))
++		wn_dispatch(default_module, false);
++

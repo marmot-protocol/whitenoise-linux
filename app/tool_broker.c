@@ -31,7 +31,7 @@ extern int __real_execve(const char *, char *const[], char *const[]);
 static int broker_fd = -1;
 static pid_t broker_pid = -1;
 static pthread_mutex_t broker_send = PTHREAD_MUTEX_INITIALIZER;
-static char tools[5][PATH_MAX];
+static char tools[WN_TOOL_SAVE_DIALOG + 1][PATH_MAX];
 static pthread_mutex_t dialog_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t dialog_thread;
 static int dialog_running, dialog_joinable;
@@ -40,7 +40,7 @@ static char *tool_environment[48];
 static int freeze_environment(void) {
     /* In particular, WN_VAULT_PW and unrelated account/API credentials must
      * never enter a desktop utility's address space. Keep only its platform,
-     * locale, TLS and proxy inputs, frozen before the app processes input. */
+     * locale and display inputs, frozen before the app processes input. */
     static const char *const keys[] = {"HOME",
                                        "DISPLAY",
                                        "XAUTHORITY",
@@ -58,17 +58,6 @@ static int freeze_environment(void) {
                                        "TMPDIR",
                                        "SQLITE_TMPDIR",
                                        "MESA_SHADER_CACHE_DIR",
-                                       "SSL_CERT_FILE",
-                                       "SSL_CERT_DIR",
-                                       "CURL_CA_BUNDLE",
-                                       "http_proxy",
-                                       "https_proxy",
-                                       "all_proxy",
-                                       "no_proxy",
-                                       "HTTP_PROXY",
-                                       "HTTPS_PROXY",
-                                       "ALL_PROXY",
-                                       "NO_PROXY",
                                        "GDK_BACKEND",
                                        "GDK_DEBUG",
                                        "GDK_DISABLE"};
@@ -112,7 +101,7 @@ struct dialog_request {
 };
 
 struct request {
-    uint32_t operation, count, bytes, proxy_bytes;
+    uint32_t operation, count, bytes;
 };
 struct response {
     int32_t error, status;
@@ -205,38 +194,11 @@ static void serve_request(int channel) {
     unsigned char *buffers[2] = {NULL, NULL};
     size_t lengths[2] = {0, 0}, capacities[2] = {0, 0};
     char arguments[ARG_LIMIT];
-    char proxy[2048], proxy_environment[sizeof proxy + sizeof "all_proxy="];
-    char *curl_environment[sizeof tool_environment / sizeof tool_environment[0] + 1];
     char *argv[ARG_COUNT + 2];
-    if (transfer(channel, &request, sizeof request, 0) || request.operation < WN_TOOL_CURL ||
+    if (transfer(channel, &request, sizeof request, 0) || request.operation < WN_TOOL_OPEN_DIALOG ||
         request.operation > WN_TOOL_SAVE_DIALOG || request.count > ARG_COUNT ||
-        request.bytes > ARG_LIMIT || request.proxy_bytes > sizeof proxy ||
-        (request.proxy_bytes && request.operation != WN_TOOL_CURL) ||
-        transfer(channel, arguments, request.bytes, 0) ||
-        transfer(channel, proxy, request.proxy_bytes, 0)) {
+        request.bytes > ARG_LIMIT || transfer(channel, arguments, request.bytes, 0)) {
         goto done;
-    }
-    char **child_environment = tool_environment;
-    if (request.proxy_bytes) {
-        if (request.proxy_bytes < 11 ||
-            strnlen(proxy, request.proxy_bytes) != request.proxy_bytes - 1 ||
-            strncmp(proxy, "socks5h://", 9) != 0)
-            goto done;
-        // Only curl receives credentials. The protocol never puts them in argv
-        // or broadens the frozen executable/filesystem policy.
-        size_t count = 0;
-        for (size_t i = 0; tool_environment[i]; ++i) {
-            const char *entry = tool_environment[i];
-            if (!strncmp(entry, "http_proxy=", 11) || !strncmp(entry, "https_proxy=", 12) ||
-                !strncmp(entry, "all_proxy=", 10) || !strncmp(entry, "HTTP_PROXY=", 11) ||
-                !strncmp(entry, "HTTPS_PROXY=", 12) || !strncmp(entry, "ALL_PROXY=", 10))
-                continue;
-            curl_environment[count++] = tool_environment[i];
-        }
-        snprintf(proxy_environment, sizeof proxy_environment, "all_proxy=%s", proxy);
-        curl_environment[count++] = proxy_environment;
-        curl_environment[count] = NULL;
-        child_environment = curl_environment;
     }
     if (!tools[request.operation][0]) {
         response.error = ENOENT;
@@ -285,16 +247,16 @@ static void serve_request(int channel) {
         if (setrlimit(RLIMIT_NOFILE, &limit)) {
             _exit(126);
         }
-        alarm(request.operation <= WN_TOOL_NOTIFY ? 60 : 600);
+        alarm(600);
         if (wn_main_sandbox_enter_tool(argv[0])) {
             dprintf(2, "White Noise tool confinement: %s\n", wn_main_sandbox_error());
             _exit(126);
         }
 #ifdef __OpenBSD__
         /* This prestarted broker retains its locked policy across exec. */
-        __real_execve(argv[0], argv, child_environment);
+        __real_execve(argv[0], argv, tool_environment);
 #else
-        execve(argv[0], argv, child_environment);
+        execve(argv[0], argv, tool_environment);
 #endif
         _exit(127);
     }
@@ -309,7 +271,7 @@ static void serve_request(int channel) {
     struct pollfd pipes[2] = {{output[0], POLLIN, 0}, {errors[0], POLLIN, 0}};
     int open_count = 2, failed = 0;
     while (open_count && !failed) {
-        int ready = poll(pipes, 2, request.operation <= WN_TOOL_NOTIFY ? 65000 : 605000);
+        int ready = poll(pipes, 2, 605000);
         if (ready < 0 && errno == EINTR) {
             continue;
         }
@@ -369,11 +331,6 @@ static void serve_request(int channel) {
     response.output = (uint32_t)lengths[0];
     response.errors = (uint32_t)lengths[1];
 done:
-    if (request.operation == WN_TOOL_NOTIFY && (response.error || response.status)) {
-        fprintf(stderr, "White Noise confined notification: error %d, exit %d; %.*s\n",
-                response.error, response.status, (int)response.errors,
-                buffers[1] ? (char *)buffers[1] : "");
-    }
     if (!transfer(channel, &response, sizeof response, 1)) {
         transfer(channel, buffers[0], response.output, 1);
         transfer(channel, buffers[1], response.errors, 1);
@@ -386,15 +343,11 @@ int wn_tools_start(void) {
     if (broker_fd >= 0) {
         return EALREADY;
     }
-    const char *paths[] = {NULL, "/usr/local/bin/curl", "/usr/local/bin/notify-send",
-                           "/usr/local/bin/zenity", "/usr/local/bin/zenity"};
-    for (int i = WN_TOOL_CURL; i <= WN_TOOL_SAVE_DIALOG; ++i) {
+    const char *paths[] = {NULL, "/usr/local/bin/zenity", "/usr/local/bin/zenity"};
+    for (int i = WN_TOOL_OPEN_DIALOG; i <= WN_TOOL_SAVE_DIALOG; ++i) {
         if (!realpath(paths[i], tools[i]) || access(tools[i], X_OK)) {
             tools[i][0] = '\0';
         }
-    }
-    if (!tools[WN_TOOL_CURL][0]) {
-        return ENOENT;
     }
     int sockets[2];
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, sockets)) {
@@ -423,7 +376,7 @@ int wn_tools_start(void) {
         signal(SIGCHLD, SIG_IGN);
         const char *executables[4];
         size_t count = 0;
-        for (int i = WN_TOOL_CURL; i <= WN_TOOL_SAVE_DIALOG; ++i) {
+        for (int i = WN_TOOL_OPEN_DIALOG; i <= WN_TOOL_SAVE_DIALOG; ++i) {
             if (tools[i][0]) {
                 executables[count++] = tools[i];
             }
@@ -496,16 +449,10 @@ void wn_tools_stop(void) {
     }
 }
 
-static int open_request(int operation, const char *const *arguments, size_t count,
-                        const char *proxy, int *channel) {
+static int open_request(int operation, const char *const *arguments, size_t count, int *channel) {
     if (count > ARG_COUNT) {
         return E2BIG;
     }
-    size_t proxy_bytes = proxy && *proxy ? strnlen(proxy, 2048) + 1 : 0;
-    if (proxy_bytes > 2048 || (proxy_bytes && operation != WN_TOOL_CURL))
-        return EINVAL;
-    if (proxy_bytes && (proxy_bytes < 11 || strncmp(proxy, "socks5h://", 9)))
-        return EINVAL;
     char payload[ARG_LIMIT];
     size_t length = 0;
     for (size_t i = 0; i < count; ++i) {
@@ -533,11 +480,9 @@ static int open_request(int operation, const char *const *arguments, size_t coun
     int sent = broker_fd < 0 ? -1 : send_channel(channels[1]);
     pthread_mutex_unlock(&broker_send);
     close(channels[1]);
-    struct request request = {(uint32_t)operation, (uint32_t)count, (uint32_t)length,
-                              (uint32_t)proxy_bytes};
+    struct request request = {(uint32_t)operation, (uint32_t)count, (uint32_t)length};
     if (sent || transfer(channels[0], &request, sizeof request, 1) ||
-        transfer(channels[0], payload, length, 1) ||
-        transfer(channels[0], (void *)proxy, proxy_bytes, 1)) {
+        transfer(channels[0], payload, length, 1)) {
         close(channels[0]);
         return EIO;
     }
@@ -545,27 +490,14 @@ static int open_request(int operation, const char *const *arguments, size_t coun
     return 0;
 }
 
-int wn_tools_submit_notification(const char *const *arguments, size_t count) {
-    if (!tools[WN_TOOL_NOTIFY][0]) {
-        return ENOENT;
-    }
-    int channel;
-    int error = open_request(WN_TOOL_NOTIFY, arguments, count, NULL, &channel);
-    if (!error) {
-        close(channel); /* broker owns completion; errors go to stderr */
-    }
-    return error;
-}
-
-int wn_tools_run(int operation, const char *const *arguments, size_t count, const char *proxy,
-                 unsigned char **output, size_t *output_size, unsigned char **errors,
-                 size_t *errors_size, int *exit_code) {
+int wn_tools_run(int operation, const char *const *arguments, size_t count, unsigned char **output,
+                 size_t *output_size, unsigned char **errors, size_t *errors_size, int *exit_code) {
     *output = NULL;
     *errors = NULL;
     *output_size = *errors_size = 0;
     *exit_code = -1;
     int channel;
-    int result = open_request(operation, arguments, count, proxy, &channel);
+    int result = open_request(operation, arguments, count, &channel);
     if (result) {
         return result;
     }
@@ -634,7 +566,7 @@ static void *dialog_worker(void *opaque) {
     int error = n < 0 || n >= (int)sizeof initial
                     ? ENAMETOOLONG
                     : wn_tools_run(request->save ? WN_TOOL_SAVE_DIALOG : WN_TOOL_OPEN_DIALOG, args,
-                                   count, NULL, &output, &length, &errors, &errors_length, &status);
+                                   count, &output, &length, &errors, &errors_length, &status);
     char **paths = NULL;
     char *text = NULL;
     if (!error && status == 0) {

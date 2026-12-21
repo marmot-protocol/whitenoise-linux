@@ -10,6 +10,7 @@ import "core:unicode"
 
 import marmot "../marmot"
 import "nendo"
+import rl "sdlrl"
 
 // Subscription opening window and each cursor-based pagination step.
 TL_PAGE :: 100
@@ -25,7 +26,13 @@ load_timeline :: proc(client: ^marmot.Client, ui: ^Ui_State, search: string = ""
 	// Local hides, completed sends, media retries, and profile changes only
 	// need to re-project the retained snapshot. Wire changes arrive via next.
 	if timeline_page != nil {
-		timeline_apply(client, ui, timeline_page)
+		timeline_apply(
+			client,
+			ui,
+			timeline_page,
+			cached = ui.timeline_loading,
+			preserve_scroll = true,
+		)
 	}
 }
 
@@ -55,7 +62,14 @@ message_origin_view :: proc(record: ^marmot.Timeline_Message_Record) -> Message_
 }
 
 @(private)
-timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Timeline_Page) {
+timeline_apply :: proc(
+	client: ^marmot.Client,
+	ui: ^Ui_State,
+	page: ^marmot.Timeline_Page,
+	cached := false,
+	preserve_scroll := false,
+	live_at: time.Tick = {},
+) {
 	timing_start := time.tick_now()
 	defer local_timing_end(.timeline_apply, timing_start)
 	account := strings.clone_to_cstring(ui.account_ref, context.temp_allocator)
@@ -75,24 +89,28 @@ timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Time
 	// locally before the relay ack, so its record shows up while the
 	// send worker is still in flight; the build loop below hides that
 	// copy so the grayed pending row stays alone until the ack.
-	old_times := make(map[string]time.Tick, context.temp_allocator)
-	group_id := ui.chats[ui.selected].group_id
-	inflight := make(map[string]int, context.temp_allocator)
+	chat := &ui.chats[ui.selected]
+	group_id := chat.group_id
+	hold_media := chat_holds_media(chat^)
+	profile_client := hold_media ? nil : client
+	inflight := make(map[[2]string]int, context.temp_allocator)
 	for p in ui.pending {
-		if !p.failed && len(p.atts) == 0 && pending_in_workspace(ui, p, group_id) {
-			inflight[p.body] += 1
+		if !p.failed && len(p.atts) == 0 && pending_in_timeline(ui, p) {
+			inflight[{p.group_id, p.body}] += 1
 		}
 	}
 	// Thread replies fold into their parent rows after the page is built.
-	thread_counts := make(map[string]int, context.temp_allocator)
+	thread_counts := make(map[[2]string]int, context.temp_allocator)
 
 	previous := make([]Msg_Ui, len(ui.messages), context.temp_allocator)
 	copy(previous, ui.messages[:])
-	previous_ids := make(map[string]int, context.temp_allocator)
-	if ui.messages_group == group_id && ui.messages_account == ui.account_ref {
+	previous_ids := make(map[[2]string]int, context.temp_allocator)
+	if ui.messages_group == group_id &&
+	   ui.messages_account == ui.account_ref &&
+	   ui.messages_hold_media == hold_media {
 		for msg, i in previous {
-			old_times[msg.id] = msg.visible_since
-			previous_ids[msg.id] = i
+			key := [2]string{msg.group, msg.id}
+			previous_ids[key] = i
 		}
 	} else {
 		// Revealed blocked runs collapse again when you leave the chat.
@@ -103,12 +121,12 @@ timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Time
 	delete(ui.messages_account)
 	ui.messages_group = strings.clone(group_id)
 	ui.messages_account = strings.clone(ui.account_ref)
+	ui.messages_hold_media = hold_media
 	defer append(&retired_messages, ..previous)
 	clear(&ui.messages)
-	xdc_collect_begin()
-	defer xdc_collect_end()
 	for i in 0 ..< page.messages_len {
 		record := &page.messages[i]
+		origin_group := record.group_id_hex != nil ? string(record.group_id_hex) : group_id
 		plaintext := string(record.plaintext)
 		class := timeline_record_class(record, plaintext)
 		if class == .Modifier || class == .Hidden {
@@ -116,10 +134,12 @@ timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Time
 		}
 
 		id_str := record.message_id_hex != nil ? string(record.message_id_hex) : ""
+		key := [2]string{origin_group, id_str}
 		sender := record.sender != nil ? string(record.sender) : "?"
 		sent := string(record.direction) == "sent"
 		mine := sent || message_is_mine(nil, record.sender, ui.account_ref)
 		delivery := marmot.Delivery_State.NOT_APPLICABLE
+		delivery_detail: Delivery_Detail
 		if sent {
 			delivery = .PENDING
 			if record.invalidation_status != nil &&
@@ -128,20 +148,20 @@ timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Time
 			} else if record.source_message_id_hex != nil || record.recipient_confirmed {
 				delivery = .DELIVERED
 			}
+			if record.recipient_confirmed {
+				delivery_detail = .Recipient_Confirmed
+			} else if record.invalidation_status != nil && delivery != .FAILED {
+				delivery_detail = .Unknown
+			}
 		}
 
 		// Also discard our persisted tombstones from before local hiding.
-		if ui.hidden[id_str] || (mine && record.deleted) {
+		if message_hidden(ui.hidden, origin_group, id_str) || (mine && record.deleted) {
 			continue
 		}
 
-		// Webxdc state updates feed the running app and never render as rows.
-		if class == .Webxdc {
-			if session, payload, ok := xdc_decode(plaintext); ok {
-				xdc_collect(session, payload)
-			}
-			continue
-		}
+		// Keep legacy app state out of the conversation.
+		if class == .Webxdc {continue}
 
 		// System rows use the same mention chips as message bodies.
 		// Member additions also keep the subject for the wave button.
@@ -155,15 +175,18 @@ timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Time
 			subject := sys.subject_account_id_hex != nil ? string(sys.subject_account_id_hex) : ""
 			is_add := kind == "member_added" && len(subject) > 0
 			msg := Msg_Ui {
-				id            = strings.clone(id_str),
-				body          = strings.clone(system_text(client, sys)),
-				sys_text      = strings.clone(system_text(client, sys, .Mentions)),
-				at            = format_when(record.timeline_at),
-				at_full       = format_full(record.timeline_at),
-				day           = format_day(record.timeline_at),
-				sort_at       = record.timeline_at,
-				system        = true,
-				read_markable = timeline_record_markable(record),
+				id                = strings.clone(id_str),
+				group             = strings.clone(origin_group),
+				body              = strings.clone(system_text(profile_client, sys)),
+				sys_text          = hold_media ? "" : strings.clone(system_text(client, sys, .Mentions)),
+				at                = format_when(record.timeline_at),
+				at_full           = format_full(record.timeline_at),
+				day               = format_day(record.timeline_at),
+				sort_at           = record.timeline_at,
+				system            = true,
+				membership_change = (kind == "member_added" ||
+					kind == "member_removed") && message_origin_view(record).kind == .None,
+				read_markable     = timeline_record_markable(record),
 			}
 			if is_add {
 				msg.sys_added_hex = strings.clone(subject)
@@ -184,10 +207,11 @@ timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Time
 			if len(name) == 0 {
 				continue
 			}
-			info := profile_info(client, sender)
+			info := hold_media ? profile_cached(sender) : profile_info(client, sender)
 			label := info.name
 			if len(label) == 0 {
-				label = mine ? "you" : profile_label(client, sender)
+				label =
+					mine ? "you" : hold_media ? sender_label(sender) : profile_label(client, sender)
 			}
 			if nick := ui.nicknames[sender]; len(nick) > 0 && !mine {
 				label = nick
@@ -196,6 +220,7 @@ timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Time
 				&ui.messages,
 				Msg_Ui {
 					id = strings.clone(id_str),
+					group = strings.clone(origin_group),
 					sender = strings.clone(label),
 					sender_id = strings.clone(sender),
 					pic_url = strings.clone(info.pic_url),
@@ -208,6 +233,7 @@ timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Time
 					sort_at = record.timeline_at,
 					mine = mine,
 					delivery = delivery,
+					delivery_detail = delivery_detail,
 					origin = message_origin_clone(origin),
 				},
 			)
@@ -217,18 +243,28 @@ timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Time
 		// Sender label + picture from the kind-0 cache; deterministic alias
 		// (or "you") when the profile is unknown. Your private nickname for
 		// a peer wins, as it does in People and the peer popup.
-		info := profile_info(client, sender)
+		info := hold_media ? profile_cached(sender) : profile_info(client, sender)
 		label := info.name
 		if len(label) == 0 {
-			label = mine ? "you" : profile_label(client, sender)
+			label =
+				mine ? "you" : hold_media ? sender_label(sender) : profile_label(client, sender)
 		}
 		if nick := ui.nicknames[sender]; len(nick) > 0 && !mine {
 			label = nick
 		}
 
-		if old, found := previous_ids[id_str];
+		if old, found := previous_ids[key];
 		   found &&
-		   message_matches(previous[old], record, label, info.pic_url, mine, delivery, origin) {
+		   message_matches(
+			   previous[old],
+			   record,
+			   label,
+			   info.pic_url,
+			   mine,
+			   delivery,
+			   delivery_detail,
+			   origin,
+		   ) {
 			msg := previous[old]
 			msg.thread_replies = 0
 			append(&ui.messages, msg)
@@ -243,6 +279,7 @@ timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Time
 				&ui.messages,
 				Msg_Ui {
 					id = strings.clone(id_str),
+					group = strings.clone(origin_group),
 					sender = strings.clone(label),
 					sender_id = strings.clone(sender),
 					pic_url = strings.clone(info.pic_url),
@@ -267,25 +304,29 @@ timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Time
 
 		// The local copy of an in-flight optimistic send: skip it, the
 		// pending row is its visual until the ack lands.
-		if sent && class != .Unsupported && !(id_str in old_times) && inflight[body] > 0 {
-			inflight[body] -= 1
+		pending_key := [2]string{origin_group, body}
+		if sent && class != .Unsupported && !(key in previous_ids) && inflight[pending_key] > 0 {
+			inflight[pending_key] -= 1
 			continue
 		}
 
 		msg := Msg_Ui {
-			id            = strings.clone(id_str),
-			kind          = record.kind,
-			sender        = strings.clone(label),
-			sender_id     = strings.clone(sender),
-			pic_url       = strings.clone(info.pic_url),
-			at            = format_when(record.timeline_at),
-			at_full       = format_full(record.timeline_at),
-			day           = format_day(record.timeline_at),
-			sort_at       = record.timeline_at,
-			mine          = mine,
-			read_markable = timeline_record_markable(record),
-			delivery      = delivery,
-			origin        = message_origin_clone(origin),
+			id                = strings.clone(id_str),
+			group             = strings.clone(origin_group),
+			kind              = record.kind,
+			sender            = strings.clone(label),
+			sender_id         = strings.clone(sender),
+			pic_url           = strings.clone(info.pic_url),
+			at                = format_when(record.timeline_at),
+			at_full           = format_full(record.timeline_at),
+			day               = format_day(record.timeline_at),
+			sort_at           = record.timeline_at,
+			mine              = mine,
+			read_markable     = timeline_record_markable(record),
+			delivery          = delivery,
+			delivery_detail   = delivery_detail,
+			sent_time_missing = record.agent_item_first_event_missing,
+			origin            = message_origin_clone(origin),
 		}
 		if class == .Unsupported {
 			msg.unsupported = true
@@ -293,8 +334,15 @@ timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Time
 		} else {
 			msg.sticker = sticker_from_record(record)
 			msg.body = strings.clone(body)
-			msg.edited = record.edit != nil
+			if record.edit != nil {msg.edited, msg.edited_at = true, record.edit.edited_at}
 			msg.effect = record_effect(record)
+		}
+		// An invitation shows text without admitting attachments, reactions,
+		// or other content that can start a fetch.
+		if hold_media {
+			if parent != "" {msg.thread_of = strings.clone(parent)}
+			append(&ui.messages, msg)
+			continue
 		}
 		// Native poll projections include votes outside the visible page.
 		if record.poll != nil {
@@ -302,15 +350,15 @@ timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Time
 		}
 		if parent != "" {
 			msg.thread_of = strings.clone(parent)
-			thread_counts[parent] += 1
+			thread_counts[{origin_group, parent}] += 1
 		}
 		// A burst plays the first time its message is seen, not on every
 		// reload (effects.odin keeps the seen set).
-		burst_arrive(msg.id, msg.effect, mine)
+		burst_arrive(msg.id, msg.effect, mine, msg.group)
 		// Parse visible text when MDK did not supply tokens for this body.
 		cover, secret := hidden_message(msg.body)
 		msg.secrets = secret_layers(client, secret)
-		if old, found := previous_ids[id_str]; found && previous[old].body == body {
+		if old, found := previous_ids[key]; found && previous[old].body == body {
 			msg.excerpt = previous[old].excerpt
 			for &layer, j in msg.secrets {
 				if j < len(previous[old].secrets) {layer.open = previous[old].secrets[j].open}
@@ -375,7 +423,8 @@ timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Time
 			)
 		}
 
-		group := strings.clone_to_cstring(ui.chats[ui.selected].group_id, context.temp_allocator)
+		group := record.group_id_hex
+		if group == nil {group = strings.clone_to_cstring(group_id, context.temp_allocator)}
 		for chip in msg.reactions {
 			if code, custom := emoji_shortcode(chip.emoji);
 			   custom && custom_tex_by_code(code) == nil {
@@ -394,7 +443,7 @@ timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Time
 			   string(record.reply_to_message_id_hex) {preview = record.body_quote_preview}
 			if reply_preview_visible(preview) &&
 			   string(preview.message_id_hex) == target &&
-			   !ui.hidden[target] {
+			   !message_hidden(ui.hidden, origin_group, target) {
 				reply_label := "?"
 				if preview.sender != nil {
 					reply_label = ui.nicknames[string(preview.sender)]
@@ -426,7 +475,7 @@ timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Time
 			outcome := &record.media[j]
 			emoji := ""
 			if outcome.tag == .ACCEPTED {
-				emoji = emoji_tag_code(tags, &outcome.body.accepted.reference)
+				emoji, _ = emoji_tag_code(tags, &outcome.body.accepted.reference)
 			}
 			media_attach(&msg, client, account, group, outcome, emoji)
 		}
@@ -441,35 +490,60 @@ timeline_apply :: proc(client: ^marmot.Client, ui: ^Ui_State, page: ^marmot.Time
 	// still advances in MLS order, so each row keeps its page position.
 	for &msg, i in ui.messages {msg.mls_order = i}
 	slice.stable_sort_by(ui.messages[:], proc(a, b: Msg_Ui) -> bool {return a.sort_at < b.sort_at})
+	arrived_at := rl.GetTime()
+	received := false
 	for &msg, i in ui.messages {
-		old, found := previous_ids[msg.id]
+		old, found := previous_ids[{msg.group, msg.id}]
 		if found && previous[old].id != "" {
 			// An omitted row has no box to seed its eventual deletion collapse.
 			msg.row_height = previous[old].row_height
+			if !msg.deleted {
+				msg.visible_since, msg.arrived_at, msg.attention =
+					previous[old].visible_since, previous[old].arrived_at, previous[old].attention
+			}
+		}
+		if live_at != {} &&
+		   !page.has_more_after &&
+		   !found &&
+		   msg.id != "" &&
+		   !msg.mine &&
+		   !msg.deleted &&
+		   msg.origin.kind == .None &&
+		   !ui.blocked[msg.sender_id] {
+			if msg.system {
+				if msg.membership_change {msg.arrived_at, msg.attention = arrived_at, true}
+			} else {
+				msg.arrived_at = arrived_at
+				cover, _ := hidden_message(msg.body)
+				msg.attention = ui.account_ref != "" && text_mentions_me(cover, ui.account_ref)
+				msg.visible_since = live_at
+				received = true
+			}
 		}
 		if !found || old != i {
 			msg.row_measure = {}
 		}
 	}
 
-	for &msg in ui.messages {
-		msg.visible_since = old_times[msg.id]
-	}
+	if received && rl.IsWindowFocused() {play_sound(.Receive)}
 	// Incoming messages follow the tail only while the reader is already there.
 	// Opening a chat and sending explicitly still reveal the newest message.
+	// A refresh over cached rows follows the reader's current position.
 	follow := true
-	if !ui.timeline_loading && nendo.current_context() != nil {
+	if (!ui.timeline_loading || preserve_scroll) && nendo.current_context() != nil {
 		data := nendo.scroll(nendo.id("Timeline"))
 		if data.found {
 			follow = data.position.y <= -max(data.content.height - data.viewport.height, 0) + 1
 		}
 	}
-	ui.scroll_pending ||=
-		follow && len(ui.messages) > 0 && !(ui.messages[len(ui.messages) - 1].id in old_times)
+	if follow && len(ui.messages) > 0 {
+		tail := ui.messages[len(ui.messages) - 1]
+		ui.scroll_pending ||= !([2]string{tail.group, tail.id} in previous_ids)
+	}
 
 	// Fold the collected thread reply counts onto their rows.
 	for &m in ui.messages {
-		if n, ok := thread_counts[m.id]; ok {
+		if n, ok := thread_counts[{m.group, m.id}]; ok {
 			m.thread_replies = n
 		}
 	}
@@ -496,7 +570,7 @@ timeline_quote_target :: proc(record: ^marmot.Timeline_Message_Record, parent: s
 apply_pending_reacts :: proc(ui: ^Ui_State) {
 	for p in ui.react_pending {
 		for &msg in ui.messages {
-			if msg.id != p.msg_id {
+			if msg.id != p.msg_id || msg.group != p.group {
 				continue
 			}
 			hit := false
@@ -542,12 +616,14 @@ system_text :: proc(
 	if len(actor) == 0 &&
 	   ev.actor_account_id_hex != nil &&
 	   len(string(ev.actor_account_id_hex)) > 0 {
-		actor = profile_label(client, string(ev.actor_account_id_hex))
+		id := string(ev.actor_account_id_hex)
+		actor = client == nil ? sender_label(id) : profile_label(client, id)
 	}
 	if len(subject) == 0 &&
 	   ev.subject_account_id_hex != nil &&
 	   len(string(ev.subject_account_id_hex)) > 0 {
-		subject = profile_label(client, string(ev.subject_account_id_hex))
+		id := string(ev.subject_account_id_hex)
+		subject = client == nil ? sender_label(id) : profile_label(client, id)
 	}
 	if names == .Mentions {
 		if ev.actor_account_id_hex != nil {
@@ -627,12 +703,71 @@ TL_FETCH_MARGIN :: f32(300)
 
 
 @(private)
-timeline_record :: proc(msg_id: string) -> ^marmot.Timeline_Message_Record {
+timeline_record :: proc(group, msg_id: string) -> ^marmot.Timeline_Message_Record {
 	if timeline_page == nil {return nil}
 	for &record in timeline_page.messages[:timeline_page.messages_len] {
-		if string(record.message_id_hex) == msg_id {return &record}
+		if string(record.group_id_hex) == group && string(record.message_id_hex) == msg_id {
+			return &record
+		}
 	}
 	return nil
+}
+
+@(private)
+message_group :: proc(ui: ^Ui_State, source := "") -> string {
+	if ui.selected < 0 || ui.selected >= len(ui.chats) {return ""}
+	group := ui.chats[ui.selected].group_id
+	if notes_unverified(ui, group) {return ""}
+	if source == "" || source == group {return group}
+	for candidate in notes_sources(ui) {
+		if candidate == source {return source}
+	}
+	return ""
+}
+
+@(private)
+composer_message_group :: proc(ui: ^Ui_State) -> string {
+	if thread_cur(ui) != "" {return message_group(ui, thread_source(ui))}
+	return message_group(ui, ui.replying_group)
+}
+
+@(private)
+timeline_group_matches :: proc(ui: ^Ui_State, group: string) -> bool {
+	return group != "" && message_group(ui, group) == group
+}
+
+@(private)
+message_is_unread_anchor :: proc(ui: ^Ui_State, msg: Msg_Ui) -> bool {
+	return(
+		ui.unread_mark_id != "" &&
+		msg.id == ui.unread_mark_id &&
+		(msg.group == "" || msg.group == message_group(ui)) \
+	)
+}
+
+@(private)
+message_scope_key :: proc(group, id: string) -> string {
+	return group == "" ? id : fmt.tprintf("%s:%s", group, id)
+}
+
+@(private)
+message_hidden :: proc(hidden: map[string]bool, group, id: string) -> bool {
+	if len(hidden) == 0 {return false}
+	if hidden[id] {return true} 	// Entries written before hides carried a group.
+	if group == "" {return false}
+	key: [129]u8
+	n := len(group) + 1 + len(id)
+	if n > len(key) {return hidden[message_scope_key(group, id)]}
+	copy(key[:], transmute([]u8)group)
+	key[len(group)] = ':'
+	copy(key[len(group) + 1:], transmute([]u8)id)
+	return hidden[string(key[:n])]
+}
+
+@(private)
+message_hide :: proc(ui: ^Ui_State, group, id: string) {
+	key := message_scope_key(group, id)
+	if !ui.hidden[key] {ui.hidden[strings.clone(key)] = true}
 }
 
 // Pretty-print one record's projection of the inner app event.
@@ -747,30 +882,30 @@ npub_tail :: proc(npub: string) -> string {
 	return fmt.tprintf("%s...%s", npub[:10], npub[len(npub) - 6:])
 }
 
+// The account's contacts (its saved NIP-02 follows) and, for each, the
+// chats in `chats` they share with the account. Touches no UI state, so
+// it runs on workers.
 @(private)
-Contact_Load :: enum {
-	Details,
-	Picker,
-}
-
-load_contacts :: proc(client: ^marmot.Client, ui: ^Ui_State, mode: Contact_Load) -> bool {
+contacts_read :: proc(
+	client: ^marmot.Client,
+	account: string,
+	chats: []Common_Group,
+	out: ^[dynamic]Contact_Ui,
+) -> bool {
 	timing_start := time.tick_now()
 	defer local_timing_end(.contacts_load, timing_start)
-	clear(&ui.contacts)
 	indices := make(map[string]int, allocator = context.temp_allocator)
-	if !load_follows(client, ui, &indices, mode) {return false}
-	if mode == .Picker {return true}
-	account := strings.clone_to_cstring(ui.account_ref, context.temp_allocator)
-
-	for chat in ui.chats {
+	if !load_follows(client, account, out, &indices) {return false}
+	account_c := strings.clone_to_cstring(account, context.temp_allocator)
+	for chat in chats {
 		members: ^marmot.Group_Member_Record_List
-		group := strings.clone_to_cstring(chat.group_id, context.temp_allocator)
-		if marmot.group_members(client, account, group, &members) != .OK {
+		group := strings.clone_to_cstring(chat.id, context.temp_allocator)
+		if marmot.group_members(client, account_c, group, &members) != .OK {
 			continue
 		}
 		defer marmot.app_group_member_record_list_free(members)
 
-		contact_groups(ui, chat, members.items[:members.len], indices)
+		contact_groups(out^[:], account, chat, members.items[:members.len], indices)
 	}
 	return true
 }
@@ -778,8 +913,9 @@ load_contacts :: proc(client: ^marmot.Client, ui: ^Ui_State, mode: Contact_Load)
 // Shared membership enriches saved contacts without creating new ones.
 @(private)
 contact_groups :: proc(
-	ui: ^Ui_State,
-	chat: Chat_Row_Ui,
+	contacts: []Contact_Ui,
+	account: string,
+	chat: Common_Group,
 	members: []marmot.Group_Member_Record,
 	indices: map[string]int,
 ) {
@@ -788,15 +924,11 @@ contact_groups :: proc(
 			continue
 		}
 		id := string(member.member_id_hex)
-		if id == "" || strings.equal_fold(id, ui.account_ref) {continue}
+		if id == "" || strings.equal_fold(id, account) {continue}
 		if index, ok := indices[id]; ok {
 			append(
-				&ui.contacts[index].groups,
-				Common_Group {
-					strings.clone(chat.group_id),
-					strings.clone(chat.title),
-					len(members),
-				},
+				&contacts[index].groups,
+				Common_Group{strings.clone(chat.id), strings.clone(chat.title), len(members)},
 			)
 		}
 	}
@@ -806,13 +938,13 @@ contact_groups :: proc(
 @(private = "file")
 load_follows :: proc(
 	client: ^marmot.Client,
-	ui: ^Ui_State,
+	account: string,
+	out: ^[dynamic]Contact_Ui,
 	indices: ^map[string]int,
-	mode: Contact_Load,
 ) -> bool {
 	follows: ^marmot.String_List
-	account := strings.clone_to_cstring(ui.account_ref, context.temp_allocator)
-	if marmot.account_follows(client, account, &follows) != .OK {return false}
+	account_c := strings.clone_to_cstring(account, context.temp_allocator)
+	if marmot.account_follows(client, account_c, &follows) != .OK {return false}
 	if follows == nil {return true}
 	defer marmot.string_list_free(follows)
 
@@ -821,13 +953,13 @@ load_follows :: proc(
 			continue
 		}
 		id := string(follows.items[i])
-		if id == ui.account_ref {
+		if id == account {
 			continue // following yourself is not a contact
 		}
 		if _, exists := indices[id]; exists {
 			continue
 		}
-		indices[strings.clone(id, context.temp_allocator)] = len(ui.contacts)
+		indices[strings.clone(id, context.temp_allocator)] = len(out^)
 
 		name := profile_fallback(id)
 		resolved: cstring
@@ -842,19 +974,15 @@ load_follows :: proc(
 			npub_str = strings.clone(string(npub_c))
 			marmot.string_free(npub_c)
 		}
+		// Workers must not touch the UI-owned profile cache or its queue.
 		picture: string
-		if mode == .Picker {
-			// Workers must not touch the UI-owned profile cache or its queue.
-			meta: ^marmot.User_Profile_Metadata
-			if marmot.user_profile(client, follows.items[i], &meta) == .OK && meta != nil {
-				if meta.picture != nil {picture = strings.clone(string(meta.picture))}
-				marmot.user_profile_metadata_free(meta)
-			}
-		} else {
-			picture = strings.clone(profile_info(client, id).pic_url)
+		meta: ^marmot.User_Profile_Metadata
+		if marmot.user_profile(client, follows.items[i], &meta) == .OK && meta != nil {
+			if meta.picture != nil {picture = strings.clone(string(meta.picture))}
+			marmot.user_profile_metadata_free(meta)
 		}
 		append(
-			&ui.contacts,
+			out,
 			Contact_Ui {
 				id_hex = strings.clone(id),
 				name = strings.clone(name),
@@ -881,67 +1009,49 @@ profile_handle :: proc(name, display_name, shown: string) -> string {
 	return name
 }
 
-load_profile :: proc(client: ^marmot.Client, ui: ^Ui_State) {
-	if ui.profile.loaded {
-		return
-	}
+@(private)
+read_own_profile :: proc(client: ^marmot.Client, account: cstring, p: ^Profile_Ui) {
 	timing_start := time.tick_now()
 	defer local_timing_end(.profile_load, timing_start)
-	account := strings.clone_to_cstring(ui.account_ref, context.temp_allocator)
 
 	npub: cstring
 	if marmot.npub(client, account, &npub) == .OK && npub != nil {
-		ui.profile.npub = strings.clone(string(npub))
+		p.npub = strings.clone(string(npub))
 		marmot.string_free(npub)
 	}
 	name: cstring
 	if marmot.display_name(client, account, &name) == .OK && name != nil {
-		ui.profile.name = strings.clone(string(name))
+		p.name = strings.clone(string(name))
 		marmot.string_free(name)
 	}
 
-	// Full kind-0 metadata for the viewer rows (handle, nip05, lud16).
 	meta: ^marmot.User_Profile_Metadata
 	if marmot.user_profile(client, account, &meta) == .OK && meta != nil {
-		handle := profile_handle(string(meta.name), string(meta.display_name), ui.profile.name)
-		if handle != "" {
-			ui.profile.username = strings.clone(handle)
-		}
-		if meta.about != nil {
-			ui.profile.about = strings.clone(string(meta.about))
-		}
-		if meta.nip05 != nil {
-			ui.profile.nip05 = strings.clone(string(meta.nip05))
-		}
-		if meta.lud16 != nil {
-			ui.profile.lud16 = strings.clone(string(meta.lud16))
-		}
-		ui.profile.pic_set = meta.picture != nil && len(string(meta.picture)) > 0
+		p.username = strings.clone(
+			profile_handle(string(meta.name), string(meta.display_name), p.name),
+		)
+		p.about = strings.clone(string(meta.about))
+		p.nip05 = strings.clone(string(meta.nip05))
+		p.lud16 = strings.clone(string(meta.lud16))
+		p.pic_set = meta.picture != nil && len(string(meta.picture)) > 0
 		marmot.user_profile_metadata_free(meta)
 	}
 
-	// Own deep-link QR, shown inline on the profile page. Kept across
-	// soft reloads (npub never changes); account switches zero the
-	// struct, so a fresh one is cut then.
-	if ui.profile.qr == nil && len(ui.profile.npub) > 0 {
-		ui.profile.qr = qr_texture(ui.profile.npub)
-	}
-
 	relays: ^marmot.String_List
-	if marmot.account_nip65_relays(client, account, &relays) == .OK {
+	if marmot.account_nip65_relays(client, account, &relays) == .OK && relays != nil {
 		for i in 0 ..< relays.len {
-			append(&ui.profile.nip65, strings.clone(string(relays.items[i])))
+			append(&p.nip65, strings.clone(string(relays.items[i])))
 		}
 		marmot.string_list_free(relays)
 	}
 	inbox: ^marmot.String_List
-	if marmot.account_inbox_relays(client, account, &inbox) == .OK {
+	if marmot.account_inbox_relays(client, account, &inbox) == .OK && inbox != nil {
 		for i in 0 ..< inbox.len {
-			append(&ui.profile.inbox, strings.clone(string(inbox.items[i])))
+			append(&p.inbox, strings.clone(string(inbox.items[i])))
 		}
 		marmot.string_list_free(inbox)
 	}
-	ui.profile.loaded = true
+	p.loaded = true
 }
 
 // Nav clicks, settings chips, profile actions, account switching.

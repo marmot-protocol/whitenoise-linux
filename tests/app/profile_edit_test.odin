@@ -9,7 +9,7 @@ import rl "sdlrl"
 // Run in its own process, like the other SDL layout regressions.
 @(test)
 profile_edit_summary :: proc(t: ^testing.T) {
-	if !test_isolated("profile_edit_summary") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1100, 1100, "Profile edit summary")
 	defer rl.CloseWindow()
@@ -197,7 +197,7 @@ profile_edit_summary :: proc(t: ^testing.T) {
 
 @(test)
 profile_empty_fields :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "profile_empty_fields" {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1100, 1100, "Empty profile fields")
 	defer rl.CloseWindow()

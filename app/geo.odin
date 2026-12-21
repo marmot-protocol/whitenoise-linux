@@ -407,32 +407,8 @@ geo_settle :: proc(at: [2]f64) -> [2]f64 {
 
 // One HTTPS GET under the map user agent; nil on any failure.
 @(private = "file")
-geo_fetch :: proc(url, max_bytes: string) -> []u8 {
-	state, data, stderr, err := tool_exec(
-		{
-			command = {
-				curl_path(),
-				"-sf",
-				"--proto",
-				"=https",
-				"--user-agent",
-				GEO_AGENT,
-				"--max-time",
-				"20",
-				"--max-filesize",
-				max_bytes,
-				"--",
-				url,
-			},
-		},
-		context.allocator,
-	)
-	delete(stderr)
-	if err != nil || state.exit_code != 0 {
-		delete(data)
-		return nil
-	}
-	return data
+geo_fetch :: proc(url: string, max_bytes: int) -> []u8 {
+	return http_get(url, max_bytes, 20, agent = GEO_AGENT)
 }
 
 @(private = "file")
@@ -449,7 +425,7 @@ geo_tile_worker :: proc(key: Geo_Tile_Key) {
 	fresh := false
 	if named {data, fresh = geo_disk_read(path)}
 	if !fresh {
-		if fetched := geo_fetch(url, "1048576"); fetched != nil {
+		if fetched := geo_fetch(url, 1 << 20); fetched != nil {
 			delete(data)
 			data = fetched
 			if named {geo_disk_write(path, data)}
@@ -547,7 +523,7 @@ geo_place_worker :: proc(job: Geo_Place_Job) {
 	context.allocator = reload_allocator()
 	defer frame_wake()
 	start := time.tick_now()
-	out := geo_fetch(job.url, "262144")
+	out := geo_fetch(job.url, 256 << 10)
 	delete(job.url)
 	label := geo_place_parse(out)
 	delete(out)
@@ -1224,7 +1200,7 @@ geo_picker :: proc(ui: ^Ui_State) {
 		} else {
 			nendo.text(
 				tr(
-					"Your device asks for permission. Nothing is sent to the chat until you choose Send location.",
+					"Your device may ask for permission. Nothing is sent to the chat until you choose Send location.",
 				),
 				{font = FONT_BODY, size = 12, color = TEXT_DIM},
 			)
@@ -1259,7 +1235,7 @@ handle_geo_picker :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			ui.location_pin.lon,
 		)
 		queue_send(ui, client, body)
-		ui.replying = ""
+		clear_reply(ui)
 		fx_send_armed(ui)
 		play_sound(.Send)
 		geo_picker_close(ui)

@@ -99,22 +99,49 @@ message_reuse_guards :: proc(t: ^testing.T) {
 		day       = format_day(1000),
 	}
 	defer delete(msg.at); defer delete(msg.at_full); defer delete(msg.day)
-	testing.expect(t, message_matches(msg, &record, "Alice", "", false, .NOT_APPLICABLE, {}))
-	testing.expect(t, !message_matches(msg, &record, "Renamed", "", false, .NOT_APPLICABLE, {}))
-	testing.expect(t, !message_matches(msg, &record, "Alice", "", true, .NOT_APPLICABLE, {}))
-	testing.expect(t, !message_matches(msg, &record, "Alice", "", false, .DELIVERED, {}))
 	testing.expect(
 		t,
-		!message_matches(msg, &record, "Alice", "", false, .NOT_APPLICABLE, {.Backup, "", ""}),
+		message_matches(msg, &record, "Alice", "", false, .NOT_APPLICABLE, .None, {}),
+	)
+	testing.expect(
+		t,
+		!message_matches(msg, &record, "Renamed", "", false, .NOT_APPLICABLE, .None, {}),
+	)
+	testing.expect(
+		t,
+		!message_matches(msg, &record, "Alice", "", true, .NOT_APPLICABLE, .None, {}),
+	)
+	testing.expect(t, !message_matches(msg, &record, "Alice", "", false, .DELIVERED, .None, {}))
+	testing.expect(
+		t,
+		!message_matches(
+			msg,
+			&record,
+			"Alice",
+			"",
+			false,
+			.NOT_APPLICABLE,
+			.None,
+			{.Backup, "", ""},
+		),
 	)
 	record.deleted = true
-	testing.expect(t, !message_matches(msg, &record, "Alice", "", false, .NOT_APPLICABLE, {}))
+	testing.expect(
+		t,
+		!message_matches(msg, &record, "Alice", "", false, .NOT_APPLICABLE, .None, {}),
+	)
 	record.deleted = false
 	record.reactions.by_emoji_len = 1
-	testing.expect(t, !message_matches(msg, &record, "Alice", "", false, .NOT_APPLICABLE, {}))
+	testing.expect(
+		t,
+		!message_matches(msg, &record, "Alice", "", false, .NOT_APPLICABLE, .None, {}),
+	)
 	record.reactions.by_emoji_len = 0
 	record.plaintext = "edited"
-	testing.expect(t, !message_matches(msg, &record, "Alice", "", false, .NOT_APPLICABLE, {}))
+	testing.expect(
+		t,
+		!message_matches(msg, &record, "Alice", "", false, .NOT_APPLICABLE, .None, {}),
+	)
 }
 
 @(test)
@@ -138,18 +165,22 @@ media_reference_owned :: proc(t: ^testing.T) {
 		locators         = &locator,
 		locators_len     = 1,
 		file_name        = "picture.png",
+		display_name     = "picture.png",
 		plaintext_sha256 = "hash",
 		nonce_hex        = "nonce",
 		media_type       = "image/png",
 	}
-	media_enqueue(nil, "account", "group", &ref, .Image, "hash")
-	media_enqueue(nil, "account", "group", &ref, .Image, "hash")
+	message := [?]u8{'a', 'b'}
+	media_enqueue(nil, "account", "group", string(message[:]), &ref, .Image, "hash")
+	media_enqueue(nil, "account", "group", "other", &ref, .Image, "hash")
 	testing.expect_value(t, len(media_jobs), 1)
 	job := media_jobs[0]
 	testing.expect(t, job.reference.locators != ref.locators)
 	testing.expect(t, rawptr(job.reference.nonce_hex) != rawptr(ref.nonce_hex))
 	// Releasing a timeline page must not invalidate the queued download.
 	locator_kind[0] = 'x'
+	message[0] = 'x'
+	testing.expect_value(t, job.msg_id, "ab")
 	locator.value = "changed"
 	testing.expect_value(t, string(job.reference.locators[0].kind), "blossom")
 	testing.expect_value(t, string(job.reference.locators[0].value), "https://example.test/blob")
@@ -157,7 +188,7 @@ media_reference_owned :: proc(t: ^testing.T) {
 
 @(test)
 performance_media :: proc(t: ^testing.T) {
-	when !#config(WN_PERF, false) {return}
+	if !test_isolated(.Benchmark) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(100, 100, "Media worker regression")
 	defer rl.CloseWindow()
@@ -203,6 +234,7 @@ performance_media :: proc(t: ^testing.T) {
 		ref := marmot.Media_Attachment_Reference {
 			plaintext_sha256 = strings.clone_to_cstring(key),
 			file_name        = strings.clone_to_cstring(name),
+			display_name     = strings.clone_to_cstring(name, context.temp_allocator),
 			media_type       = mime,
 		}
 		outcome := marmot.Media_Attachment_Outcome {
@@ -252,10 +284,10 @@ performance_media :: proc(t: ^testing.T) {
 }
 
 // Run separately so SDL and the global font/layout state have one owner:
-// SDL_VIDEODRIVER=dummy tests/odin.sh app -o:speed -define:ODIN_TEST_NAMES=performance_layout -define:WN_PERF=true
+// SDL_VIDEODRIVER=dummy tests/odin.sh app -o:speed -- -tests:performance_layout
 @(test)
 performance_layout :: proc(t: ^testing.T) {
-	when !#config(WN_PERF, false) {return}
+	if !test_isolated(.Benchmark) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(1200, 800, "Performance regression")
 	defer rl.CloseWindow()
@@ -281,6 +313,7 @@ performance_layout :: proc(t: ^testing.T) {
 			&ui.messages,
 			Msg_Ui {
 				id = fmt.aprintf("message-%d", i),
+				group = strings.clone("test"),
 				day = fmt.aprintf("Day %d", i / 125),
 				sender = i == 999 ? strings.repeat("Long display name ", 12) : strings.clone("Alice"),
 				sender_id = i == 248 || i == 249 ? strings.clone("blocked-fixture") : "",
@@ -300,7 +333,7 @@ performance_layout :: proc(t: ^testing.T) {
 		delete(ui.accounts)
 		delete(ui.blocked); delete(ui.blocked_open); delete(ui.pending)
 		thread_clear(&ui); delete(ui.thread_stack)
-		delete(ui.jump_id); delete(ui.gs_flash_id); delete(ui.toast)
+		jump_clear(&ui); delete(ui.gs_flash_id); delete(ui.gs_flash_group); delete(ui.toast)
 		wrap_clear()
 		g_ui, g_prefs = nil, nil
 	}
@@ -334,7 +367,7 @@ performance_layout :: proc(t: ^testing.T) {
 	testing.expect(t, !nendo.element(nendo.id("MsgRow", 125)).found)
 	testing.expect(t, !nendo.element(nendo.id("DayMarker", 125)).found)
 	testing.expect(t, !nendo.element(nendo.id("UnreadMarker")).found)
-	import_marker := nendo.id("HistoryImportDivider", nendo.id("message-125").id)
+	import_marker := nendo.id("HistoryImportDivider", nendo.id("test:message-125").id)
 	testing.expect(t, !nendo.element(import_marker).found)
 	slice.sort(full[:]); slice.sort(windowed[:])
 	fmt.printf(
@@ -360,7 +393,7 @@ performance_layout :: proc(t: ^testing.T) {
 	data.position.y = -max(data.content.height - data.viewport.height, 0)
 	build_layout(&ui, 0)
 	// A reply can jump to a loaded parent even if neither it nor its markers are mounted.
-	reply_jump_hover, forced_release = "message-125", true
+	reply_jump_hover, reply_jump_group, forced_release = "message-125", "test", true
 	handle_reply_jump(&ui)
 	forced_release = false
 	if !testing.expect_value(t, ui.jump_id, "message-125") {return}
@@ -385,13 +418,14 @@ performance_layout :: proc(t: ^testing.T) {
 	blocked := nendo.id("BlockedToggle", 248)
 	testing.expect(t, nendo.element(blocked).found)
 	testing.expect(t, !nendo.element(nendo.id("MsgRow", 248)).found)
-	ui.blocked_open[ui.messages[248].id] = true
+	blocked_key := message_scope_key("test", ui.messages[248].id)
+	ui.blocked_open[blocked_key] = true
 	build_layout(&ui, 0)
 	testing.expect(t, nendo.element(nendo.id("MsgRow", 248)).found)
-	delete_key(&ui.blocked_open, ui.messages[248].id)
+	delete_key(&ui.blocked_open, blocked_key)
 	build_layout(&ui, 0)
 	testing.expect(t, !nendo.element(nendo.id("MsgRow", 248)).found)
-	thread_push(&ui, "message-500")
+	thread_push(&ui, "message-500", "test")
 	for _ in 0 ..< 3 {build_layout(&ui, 0); timeline_scroll_apply(&ui)}
 	build_layout(&ui, 0)
 	root := nendo.element(nendo.id("MsgRow", 500))
@@ -505,7 +539,7 @@ performance_layout :: proc(t: ^testing.T) {
 		messages_len = len(records),
 	}
 	timeline_apply(nil, &ui, &deleted_page)
-	translation_reflow(&ui, "message-900")
+	translation_reflow(&ui, "message-900", "test")
 	commands = build_layout(&ui, 0)
 	clips: [2]bool
 	for command in commands {
@@ -516,8 +550,8 @@ performance_layout :: proc(t: ^testing.T) {
 	h := nendo.element(nendo.id("MsgRow", 1)).rect.height
 	testing.expect(t, h > TOMBSTONE_H && h <= before)
 	for id in ([]string{"timeline-already-deleted", "message-900"}) {
-		key, _ := delete_key(&del_seen, id)
-		delete(key)
+		key, _ := delete_key(&del_seen, [2]string{"test", id})
+		delete(key[0]); delete(key[1])
 	}
 	// A page already in flight must not consume the explicit latest request.
 	page: marmot.Timeline_Page

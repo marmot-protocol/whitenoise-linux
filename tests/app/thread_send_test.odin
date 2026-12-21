@@ -43,7 +43,7 @@ thread_send_uses_native_placement :: proc(t: ^testing.T) {
 		delete(ui.chats); delete(ui.thread_stack); delete(ui.messages); delete(ui.compose)
 		staged_files_free(ui.staged); delete(ui.toast)
 	}
-	thread_push(&ui, "parent")
+	thread_push(&ui, "parent", "chat")
 	testing.expect_value(t, thread_placement_state(&ui), Thread_Placement.Checking)
 	testing.expect_value(t, string(job.thread_request.parent), "parent")
 
@@ -64,7 +64,7 @@ thread_send_uses_native_placement :: proc(t: ^testing.T) {
 		timeline_drain(&ui, nil)
 		testing.expect_value(t, thread_placement_state(&ui), state)
 		testing.expect(t, !thread_can_send(&ui))
-		send_composer(&ui, nil, false)
+		send_composer(&ui, nil)
 		queue_send(&ui, nil, "shortcut send")
 		queue_staged(&ui, nil)
 		perform_composer_action(&ui, .Poll)
@@ -105,17 +105,18 @@ thread_placement_ignores_stale_routes :: proc(t: ^testing.T) {
 	append(&ui.chats, Chat_Row_Ui{group_id = "chat"})
 	defer {
 		thread_clear(&ui)
-		delete(ui.thread_stack); delete(ui.chats); delete(ui.jump_id); delete(ui.gs_flash_id)
+		delete(ui.thread_stack); delete(ui.chats); jump_clear(&ui)
+		delete(ui.gs_flash_id); delete(ui.gs_flash_group)
 	}
-	thread_push(&ui, "parent")
+	thread_push(&ui, "parent", "chat")
 	parent_revision := job.thread_request.revision
-	thread_push(&ui, "nested")
+	thread_push(&ui, "nested", "chat")
 	job.thread_result = {parent_revision, .Ready}
 	timeline_drain(&ui, nil)
 	testing.expect_value(t, thread_placement_state(&ui), Thread_Placement.Checking)
 
 	nested_revision := job.thread_request.revision
-	ui.replying = "nested reply"
+	ui.replying = strings.clone("nested reply")
 	thread_back(&ui)
 	testing.expect_value(t, ui.replying, "")
 	job.thread_result = {nested_revision, .Ready}
@@ -183,12 +184,12 @@ thread_poll_canonical_tags :: proc(t: ^testing.T) {
 
 @(test)
 poll_keeps_reselected_reply :: proc(t: ^testing.T) {
-	if !test_isolated("poll_keeps_reselected_reply") {return}
+	if !test_isolated() {return}
 	for selection in ([]u64{1, 3}) {
 		ui := Ui_State {
 			poll_open      = true,
 			poll_ticket    = 1,
-			replying       = "original message",
+			replying       = strings.clone("original message"),
 			reply_revision = selection,
 		}
 		// The same message is still selected, either from before the send
@@ -197,12 +198,13 @@ poll_keeps_reselected_reply :: proc(t: ^testing.T) {
 		drain_ops(&ui, nil)
 		testing.expect(t, !ui.poll_open, "a successful send closes the poll")
 		testing.expect_value(t, ui.replying, selection == 1 ? "" : "original message")
+		clear_reply(&ui)
 	}
 }
 
 @(test)
 thread_offline_retry_preflights_destination :: proc(t: ^testing.T) {
-	if !test_isolated("thread_offline_retry_preflights_destination") {return}
+	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
 	home, err := os.make_directory_temp("", "wn-thread-retry-*", context.temp_allocator)
 	if !testing.expect_value(t, err, nil) {return}
@@ -211,28 +213,9 @@ thread_offline_retry_preflights_destination :: proc(t: ^testing.T) {
 	data_home = home
 	defer {vault_lock(); data_home = previous_home}
 	if !testing.expect_value(t, vault_create("disposable-test-password"), Vault_Err.None) {return}
-	deployment: ^marmot.Deployment
-	if !testing.expect_value(t, restore_test_deployment(&deployment), marmot.Status.OK) {return}
-	defer marmot.deployment_free(deployment)
-	client: ^marmot.Client
-	store := vault_secret_store()
-	options := marmot.Client_Options {
-		store        = &store,
-		relay_policy = 1,
-	}
-	relays := []cstring{"wss://127.0.0.1:9"}
-	if !testing.expect_value(
-		t,
-		marmot.client_new_with_configuration(
-			strings.clone_to_cstring(home, context.temp_allocator),
-			raw_data(relays),
-			uint(len(relays)),
-			&options,
-			deployment,
-			&client,
-		),
-		marmot.Status.OK,
-	) {return}
+	relays := []cstring{TEST_RELAY}
+	client := test_client_open(t, home, relays)
+	if client == nil {return}
 	defer marmot.client_free(client)
 	identity: rawptr
 	if !testing.expect_value(
@@ -265,15 +248,23 @@ thread_offline_retry_preflights_destination :: proc(t: ^testing.T) {
 		account = account_c,
 		group   = group,
 	}
-	testing.expect_value(t, timeline_check_thread(&job, parent), Thread_Placement.Unavailable)
-	job.group = "not-a-group-id"
-	testing.expect_value(t, timeline_check_thread(&job, parent), Thread_Placement.Error)
+	request := Timeline_Thread_Request {
+		group  = group,
+		parent = parent,
+	}
+	testing.expect_value(t, timeline_check_thread(&job, request), Thread_Placement.Unavailable)
+	request.group = "not-a-group-id"
+	testing.expect_value(t, timeline_check_thread(&job, request), Thread_Placement.Error)
 
 	ui := Ui_State {
 		account_ref = account,
 	}
 	append(&ui.accounts, Account_Row_Ui{id_hex = account})
-	append(&ui.chats, Chat_Row_Ui{group_id = "not-a-group-id"})
+	append(
+		&ui.chats,
+		Chat_Row_Ui{group_id = "not-a-group-id"},
+		Chat_Row_Ui{group_id = group, reinitialized = true},
+	)
 	previous_flush, previous_ticket := next_flush, send_ticket
 	next_flush = {}
 	defer {
@@ -303,6 +294,21 @@ thread_offline_retry_preflights_destination :: proc(t: ^testing.T) {
 	)
 	append(&ui.pending, pending)
 	flush_queued(&ui, client)
+	if !testing.expect_value(t, len(send_threads), 0) {
+		for worker in send_threads {thread.join(worker); thread.destroy(worker)}
+		for done in sends_done {
+			delete(done.err)
+			for id in done.ids {delete(id)}
+			delete(done.ids)
+		}
+		delete(sends_done)
+		sends_done = {}
+		return
+	}
+	testing.expect(t, ui.pending[0].queued && ui.pending[0].attempts == 1)
+	pop(&ui.chats)
+	next_flush = {}
+	flush_queued(&ui, client)
 	if !testing.expect_value(t, len(send_threads), 1) {return}
 	thread.join(send_threads[0])
 	thread.destroy(send_threads[0])
@@ -327,4 +333,28 @@ thread_offline_retry_preflights_destination :: proc(t: ^testing.T) {
 	next_flush = {}
 	flush_queued(&ui, client)
 	testing.expect_value(t, len(send_threads), 0)
+
+	p := &ui.pending[0]
+	p.failed, p.thread_unavailable = false, false
+	append(
+		&sends_done,
+		Send_Done {
+			ticket = p.ticket,
+			group_read_only = true,
+			err = strings.clone("Chat is read-only"),
+		},
+	)
+	drain_sends(&ui, client)
+	if !testing.expect_value(t, len(ui.pending), 1) {return}
+	free_pending(&ui.pending[0])
+	clear(&ui.pending)
+	load_offline(&ui)
+	if !testing.expect_value(t, len(ui.pending), 1) {return}
+	restored := &ui.pending[0]
+	testing.expect(t, restored.failed && !restored.queued)
+	testing.expect(t, !pending_send_allowed(&ui, restored^))
+	testing.expect_value(t, restored.body, "old caption")
+	if testing.expect_value(t, len(restored.atts), 1) {
+		testing.expect_value(t, restored.atts[0].name, "file.txt")
+	}
 }

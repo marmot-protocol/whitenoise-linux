@@ -47,7 +47,8 @@ blossom_pic_url :: proc(image_hash: string) -> string {
 // Accepted DMs can use the active account's private photo. Group
 // pictures keep their local pick, public URL and Blossom precedence.
 chat_pic :: proc(chat: Chat_Row_Ui) -> ^rl.Texture2D {
-	if chat_is_dm(chat) && !chat.pending && g_ui != nil {
+	if chat_holds_media(chat) {return nil}
+	if chat_is_dm(chat) && g_ui != nil {
 		if photo := contact_portrait(g_ui.account_ref, chat.peer_hex); photo != nil {return photo}
 	}
 	if url, ok := gpic_local[chat.group_id]; ok {
@@ -322,12 +323,12 @@ gimg_push :: proc(job: Gimg_Job) {
 	sync.unlock(&gimg_mutex)
 }
 
-// Queue the decrypt-download for every chat that has a committed
+// Queue the decrypt-download for accepted chats with a committed
 // Blossom image and no plain URL avatar to prefer over it. Called
 // from the chat-list load, where the client and account are in hand.
 queue_group_pics :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	for chat in ui.chats {
-		if len(chat.image_hash) == 0 || len(chat.avatar_url) > 0 || gimg_asked[chat.group_id] {
+		if chat_holds_media(chat) || len(chat.image_hash) == 0 || len(chat.avatar_url) > 0 || gimg_asked[chat.group_id] {
 			continue
 		}
 		gimg_asked[strings.clone(chat.group_id)] = true
@@ -454,7 +455,7 @@ stop_gimg_worker :: proc() {
 
 // Frame-loop drain: decode downloaded avatars into round textures and
 // report a failed upload.
-drain_gimg :: proc(ui: ^Ui_State, client: ^marmot.Client) {
+drain_gimg :: proc(ui: ^Ui_State) {
 	sync.lock(&gimg_mutex)
 	done := gimg_done
 	gimg_done = {}
@@ -484,7 +485,5 @@ drain_gimg :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 	delete(done)
 
-	if reload && client != nil {
-		load_chat_list(client, ui.account_ref, ui)
-	}
+	if reload {chat_list_request(ui)}
 }

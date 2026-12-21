@@ -1,16 +1,15 @@
 package main
 
 import "core:fmt"
-import "core:math"
 import "core:strings"
 
 import "nendo"
 import rl "sdlrl"
 
-login_button :: proc(id_str: string, label: string, primary: bool = false) {
+login_button :: proc(id_str: string, label: string, primary: bool = false, stretch: bool = false) {
 	if nendo.box(nendo.id(id_str))(
 	{
-		width = single_pane() ? nendo.grow() : nendo.fit(),
+		width = single_pane() || stretch ? nendo.grow() : nendo.fit(),
 		height = nendo.fit(min = tap_size() ? tap_min() : 0),
 		padding = {left = 18, right = 18, top = 10, bottom = 10},
 		align = {x = .Center, y = .Center},
@@ -21,7 +20,12 @@ login_button :: proc(id_str: string, label: string, primary: bool = false) {
 	) {
 		nendo.text(
 			label,
-			{font = FONT_BODY, size = 16, color = primary ? ON_ACCENT : hovered() ? BG : TEXT},
+			{
+				font = FONT_BODY,
+				size = 16,
+				color = primary ? ON_ACCENT : hovered() ? BG : TEXT,
+				align = .Center,
+			},
 		)
 	}
 }
@@ -51,8 +55,8 @@ login_big_button :: proc(
 	if nendo.box(id)(
 	{
 		width = nendo.grow(max = 560),
-		height = nendo.fixed(52),
-		padding = {top = 2 + down, bottom = 2 - down},
+		height = nendo.fit(min = tap_size() ? max(52, tap_min()) : 52),
+		padding = {left = 10, right = 10, top = 8 + down, bottom = 8 - down},
 		align = {x = .Center, y = .Center},
 		color = fill,
 		radius = rr(10),
@@ -68,6 +72,7 @@ login_big_button :: proc(
 			{
 				font = FONT_TITLE,
 				size = 16,
+				align = .Center,
 				color = state == .Disabled ? TEXT_LO : primary ? ON_ACCENT : TEXT,
 			},
 		)
@@ -96,19 +101,17 @@ progress_dots :: proc(id_str: string) {
 // work with no measurable fraction (a key derivation, the runtime
 // start). It never implies a percentage. Reduced motion parks it.
 @(private)
-busy_bar :: proc(id_str: string, max_width: f32 = 180) {
+busy_bar :: proc(id_str: string, max_width: f32 = 180, index: u32 = 0) {
 	track := clamp(max_width, 0, 180)
 	segment := min(48, track * 0.5)
-	sweep := f32(0.5)
-	if motion_on() {
-		sweep = f32(0.5 * (1 + math.sin(rl.GetTime() * 3)))
-		anim_moving += 1
-	}
-	if nendo.box(nendo.id(id_str))(
+	sweep := loading_sweep()
+	if nendo.box(nendo.id(id_str, index * 3))(
 	{width = nendo.fixed(track), height = nendo.fixed(4), color = ROW_BG, radius = rr(2)},
 	) {
-		if nendo.box(nendo.id(id_str, 1))({width = nendo.fixed(sweep * (track - segment))}) {}
-		if nendo.box(nendo.id(id_str, 2))(
+		if nendo.box(nendo.id(id_str, index * 3 + 1))(
+		{width = nendo.fixed(sweep * (track - segment))},
+		) {}
+		if nendo.box(nendo.id(id_str, index * 3 + 2))(
 		{width = nendo.fixed(segment), height = nendo.fixed(4), color = ACCENT, radius = rr(2)},
 		) {}
 	}
@@ -118,9 +121,18 @@ busy_bar :: proc(id_str: string, max_width: f32 = 180) {
 PAIR_QR_SIZE :: f32(190)
 
 @(private = "file")
-login_progress :: proc(job: ^Auth_Job, detail: string) {
-	busy_bar("LoginBusy")
-	if job.session == nil {return}
+login_progress :: proc(job: ^Auth_Job, stage: Auth_Stage, detail: string) {
+	if job.session == nil {
+		steps := [?]string{N_("Check saved accounts"), N_("Sign in")}
+		loading_stages("LoginImportSteps", stage == .Sign_In ? 1 : 0, steps[:])
+		return
+	}
+	steps := [?]string{N_("Allow permissions"), N_("Connect signer"), N_("Sign in")}
+	loading_stages(
+		"LoginSignerSteps",
+		stage == .Approve_Remote ? 0 : stage == .Sign_In ? 2 : 1,
+		steps[:],
+	)
 	nendo.text(
 		tr("Keep your signer open. Approve the connection and requested signatures there."),
 		{font = FONT_BODY, size = 12, color = TEXT_DIM},
@@ -150,12 +162,21 @@ login_starter :: proc(ui: ^Ui_State, job: ^Auth_Job) {
 		color = TEXT_DIM,
 	}
 	switch job.starter_phase {
-	case .Prepare, .Create:
+	case .Prepare:
+		nendo.text(tr("Preparing your starter profile"), heading)
+		busy_bar("LoginBusy")
+	case .Create:
+		step := auth_stage(job)
 		nendo.text(
-			job.starter_phase == .Prepare ? tr("Preparing your starter profile") : tr("Creating your account and publishing your profile"),
+			step == .Upload_Photo ? tr("Uploading your profile photo") : step == .Publish_Profile ? tr("Publishing your profile") : tr("Creating your account"),
 			heading,
 		)
-		busy_bar("LoginBusy")
+		steps := [?]string{N_("Create account"), N_("Upload photo"), N_("Publish profile")}
+		loading_stages(
+			"LoginCreateSteps",
+			step == .Upload_Photo ? 1 : step == .Publish_Profile ? 2 : 0,
+			steps[:],
+		)
 	case .Review:
 		nendo.text(tr("Review your public profile"), heading)
 		if nendo.box(nendo.id("LoginStarterProfile"))(
@@ -252,6 +273,41 @@ login_caption :: proc(label: string) {
 	nendo.text(label, {font = FONT_BODY, size = 13, color = TEXT_DIM, align = .Center})
 }
 
+@(private = "file")
+login_error_line :: proc(ui: ^Ui_State) {
+	nendo.text(nip46_detail(ui.login_error), {font = FONT_BODY, size = 14, color = DANGER})
+	if !login_input_error {micro_button("LoginErrorCopy", tr("Copy error"))}
+}
+
+@(private)
+login_first_run :: proc(ui: ^Ui_State) -> bool {
+	return(
+		!ui.add_account_open &&
+		len(ui.accounts) == 0 &&
+		len(ui.signed_out_accounts) == 0 &&
+		!accounts_have_tombstones(ui) \
+	)
+}
+
+@(private)
+login_menu_return: string
+
+@(private = "file")
+LOGIN_CHOICES := #partial [Login_Method]struct {
+	id, label: string,
+} {
+	.Create = {"LoginCreate", N_("Create an account")},
+	.Import = {"LoginImportBtn", N_("Import a secret key (nsec)")},
+	.Bunker = {"LoginBunkerBtn", N_("Connect with a bunker link")},
+	.Pair   = {"LoginPairBtn", N_("Pair with a remote signer")},
+}
+
+@(private = "file")
+login_choice :: proc(method: Login_Method) {
+	choice := LOGIN_CHOICES[method]
+	login_big_button(choice.id, tr(choice.label), false)
+}
+
 login_pane :: proc(ui: ^Ui_State) {
 	viewport := rl.Vector2{f32(rl.GetScreenWidth()), f32(rl.GetScreenHeight())}
 	starter := auth_job != nil && auth_job.method == .Create
@@ -271,6 +327,24 @@ login_pane :: proc(ui: ^Ui_State) {
 		// sees the keyboard-reduced layout and reveals the focused box.
 		login_reveal_frames = 2
 	}
+	menu := auth_job == nil && ui.login_method == .Menu
+	first_run := login_first_run(ui)
+	first_menu := first_run && menu && !ui.socks5_login_open && !ui.picking_backup
+	across := first_menu && !single_pane()
+	if login_menu_return == "LoginBackup" && (!menu || ui.socks5_login_open) {
+		login_menu_return = ""
+	}
+	if menu &&
+	   !ui.socks5_login_open &&
+	   !ui.picking_backup &&
+	   login_menu_return != "" &&
+	   (login_menu_return != "LoginBackup" || (ui.backup_mode == .None && ui.backup_job == nil)) {
+		if first_run {
+			kb_focus = login_menu_return
+			login_reveal_frames = 2
+		}
+		login_menu_return = ""
+	}
 	if login_reveal_frames > 0 && !ui.socks5_login_open {
 		if starter_phase == .Review {
 			if field := starter_focus(); field != "" {onboard_reveal_field("LoginCard", field)}
@@ -279,20 +353,21 @@ login_pane :: proc(ui: ^Ui_State) {
 			onboard_reveal_field("LoginCard", login_had_error ? "LoginFieldError" : "LoginInput")
 			if login_had_error {onboard_reveal_field("LoginCard", "LoginButtons")}
 			login_reveal_frames -= 1
+		} else if first_menu {
+			if kb_focus != "" {onboard_reveal_field("LoginCard", kb_focus)}
+			login_reveal_frames -= 1
 		}
 	}
 	pairing := auth_job != nil && auth_job.method == .Pair && ui.login_uri != ""
-	menu := auth_job == nil && ui.login_method == .Menu
-	first_account := len(ui.accounts) == 0 && !ui.add_account_open
 	if nendo.box(nendo.id("LoginCard"))(
 	{
-		width = nendo.percent(1, max = first_account && !pairing ? 480 : 660),
+		width = nendo.percent(1, max = across ? 620 : first_run && !pairing ? 480 : 660),
 		height = nendo.fit(max = modal_h(1200)),
 		direction = .Column,
 		padding = nendo.pad(
-			single_pane() || f32(rl.GetScreenHeight()) / UI_ZOOM < 500 ? 16 : first_account || pairing || menu || starter ? 24 : 50,
+			first_menu || single_pane() || f32(rl.GetScreenHeight()) / UI_ZOOM < 500 ? 16 : first_run || pairing || menu || starter ? 24 : 50,
 		),
-		gap = 14,
+		gap = first_menu ? 8 : 14,
 		align = {x = .Center},
 		color = CARD,
 		radius = rr(16),
@@ -302,7 +377,7 @@ login_pane :: proc(ui: ^Ui_State) {
 	) {
 		scrollbar(nendo.id("LoginCard"))
 		if menu && !ui.socks5_login_open && !ui.add_account_open {
-			if first_account {
+			if first_run {
 				onboard_steps(.Account)
 			} else {
 				logo_mark()
@@ -326,6 +401,9 @@ login_pane :: proc(ui: ^Ui_State) {
 		} else if ui.picking_backup {
 			nendo.text(tr("Opening file picker…"), {font = FONT_BODY, size = 15, color = TEXT})
 			busy_bar("LoginFileBusy")
+		} else if auth_job != nil && auth_job.cancelled {
+			nendo.text(tr("Cancelling sign-in…"), {font = FONT_BODY, size = 15, color = TEXT})
+			busy_bar("LoginCancelBusy")
 		} else if starter {
 			login_starter(ui, auth_job)
 		} else if auth_job != nil && auth_job.reviewing {
@@ -363,21 +441,26 @@ login_pane :: proc(ui: ^Ui_State) {
 				login_big_button("LoginAllow", tr("Allow and connect"), true)
 				login_big_button("LoginCancel", tr("Cancel connection"), false)
 			}
+		} else if auth_job != nil && auth_job.method == .Local {
+			login_local_progress(auth_job)
 		} else if auth_job != nil {
 			// The round trip runs on the sign-in worker; this is the only
 			// thing the card offers until drain_auth picks it up.
 			remote := auth_job.session != nil
+			stage := auth_stage(auth_job)
 			state, detail := auth_job.signer_state.state, auth_job.signer_state.detail
-			// Approval leaves the session "unavailable" until connect starts.
-			if remote && (state == "" || (state == "unavailable" && detail == "")) {
-				state = "connecting"
-			}
 			heading := tr("Signing you in")
-			if remote &&
-			   !(auth_job.remote_login && state == "ready") {heading = nip46_label(state)}
-			if auth_job.method == .Pair &&
-			   ui.login_uri == "" &&
-			   detail == "" {heading = tr("Preparing your pairing code")}
+			#partial switch stage {
+			case .Check_Accounts:
+				heading = tr("Checking accounts on this device")
+			case .Approve_Remote:
+				heading = tr("Saving your signer permissions")
+			case .Prepare_Code:
+				heading = tr("Preparing your pairing code")
+			case .Connect_Signer:
+				if state == "" || state == "ready" || state == "unavailable" {state = "connecting"}
+				heading = nip46_label(state)
+			}
 			nendo.text(heading, {font = FONT_BODY, size = 15, color = TEXT_DIM})
 			if pairing {
 				if nendo.box(nendo.id("LoginPairBody"))(
@@ -391,7 +474,7 @@ login_pane :: proc(ui: ^Ui_State) {
 					if nendo.box(nendo.id("LoginPairWork"))(
 					{width = nendo.grow(), direction = .Column, gap = 14, align = {x = .Center}},
 					) {
-						login_progress(auth_job, detail)
+						login_progress(auth_job, stage, detail)
 					}
 					if nendo.box(nendo.id("LoginPairCode"))(
 					{
@@ -427,7 +510,7 @@ login_pane :: proc(ui: ^Ui_State) {
 				}
 			} else {
 				if nendo.box(nendo.id("LoginGapA"))({height = nendo.fixed(10)}) {}
-				login_progress(auth_job, detail)
+				login_progress(auth_job, stage, detail)
 			}
 			if remote {
 				if auth_job.signer_state.auth_url !=
@@ -445,7 +528,6 @@ login_pane :: proc(ui: ^Ui_State) {
 				}
 			}
 			if !pairing {if nendo.box(nendo.id("LoginGapB"))({height = nendo.fixed(10)}) {}}
-			if !remote {nendo.text(tr("Checking your key with the relays. This takes a few seconds."), {font = FONT_BODY, size = 12, color = TEXT_LO})}
 		} else if g_client == nil || menu {
 			if g_client == nil {
 				login_caption(
@@ -460,31 +542,49 @@ login_pane :: proc(ui: ^Ui_State) {
 						{font = FONT_TITLE, size = 18, color = TEXT},
 					)
 				}
-				if nendo.box(nendo.id("LoginNewAccount"))(
-				{
-					width = nendo.grow(max = 560),
-					direction = .Column,
-					align = {x = .Center},
-					gap = 6,
-				},
-				) {
-					login_big_button("LoginCreate", tr("Create an account"), false)
-					login_caption(
-						tr(
-							"This creates a new Nostr identity, separate from any account you already use.",
-						),
-					)
+				login_local_option()
+				if first_run {
+					if nendo.box(nendo.id("LoginSignInOptions"))(
+					{width = nendo.grow(), direction = .Column, gap = 8},
+					) {
+						for row, i in ([2][2]Login_Method{{.Create, .Import}, {.Bunker, .Pair}}) {
+							if nendo.box(nendo.id("LoginChoiceRow", u32(i)))(
+							{width = nendo.grow(), direction = across ? .Row : .Column, gap = 8},
+							) {
+								for method in row {login_choice(method)}
+							}
+						}
+					}
+				} else {
+					if nendo.box(nendo.id("LoginNewAccount"))(
+					{
+						width = nendo.grow(max = 560),
+						direction = .Column,
+						align = {x = .Center},
+						gap = 6,
+					},
+					) {
+						login_choice(.Create)
+						login_caption(
+							tr(
+								"This creates a new Nostr identity, separate from any account you already use.",
+							),
+						)
+					}
+					login_big_button("LoginExisting", tr("Use an existing account"), false)
 				}
-				login_big_button("LoginExisting", tr("Use an existing account"), false)
 				if ui.add_account_open {login_button("LoginBack", tr("Back"))}
 			}
+			// Under the buttons, not below the extras, so a failed sign-in
+			// from the menu shows without scrolling.
+			if menu && len(ui.login_error) > 0 {login_error_line(ui)}
 			if nendo.box(nendo.id("LoginExtras"))(
 			{
 				width = nendo.grow(max = 560),
 				direction = .Column,
 				align = {x = .Center},
 				gap = 8,
-				padding = {top = 12},
+				padding = {top = first_menu ? 8 : 12},
 				border = {color = DIVIDER, width = {top = u16(BORDER_W)}},
 			},
 			) {
@@ -493,8 +593,23 @@ login_pane :: proc(ui: ^Ui_State) {
 						"Backups include your settings, drafts, custom emoji, and themes. Your account keys and message history are not included.",
 					),
 				)
-				micro_button("LoginBackup", tr("Import a local settings backup"))
-				micro_button("LoginProxy", tr("Connection settings (SOCKS5 proxy)"))
+				if nendo.box(nendo.id("LoginExtraActions"))(
+				{
+					width = nendo.grow(),
+					direction = across ? .Row : .Column,
+					align = {x = .Center, y = .Center},
+					gap = 8,
+				},
+				) {
+					for action in ([2][2]string{{"LoginBackup", N_("Import a local settings backup")}, {"LoginProxy", N_("Connection settings (SOCKS5 proxy)")}}) {
+						if action[0] == "LoginBackup" && ui.backup_job != nil {continue}
+						if first_run {
+							login_button(action[0], tr(action[1]), stretch = across)
+						} else {
+							micro_button(action[0], tr(action[1]))
+						}
+					}
+				}
 			}
 		} else if ui.login_method == .Existing {
 			nendo.text(tr("Use an existing account"), {font = FONT_TITLE, size = 18, color = TEXT})
@@ -508,20 +623,21 @@ login_pane :: proc(ui: ^Ui_State) {
 			// back without the nsec.
 			signing_in := account_signing_in()
 			for account, i in ui.signed_out_accounts {
-				busy := signing_in == account.id_hex
+				busy := signing_in != nil && signing_in.account == account.id_hex
+				stage := busy ? account_resume_stage(signing_in) : 0
 				login_big_button(
 					fmt.tprintf("LoginResume%d", i),
-					busy ? tr("Signing you in") : fmt.tprintf(tr("Sign in as %s"), account.name),
+					busy ? account_resume_label(stage) : fmt.tprintf(tr("Sign in as %s"), account.name),
 					false,
-					busy ? .Busy : signing_in != "" ? .Disabled : .Enabled,
+					busy ? .Busy : signing_in != nil ? .Disabled : .Enabled,
 				)
-				if busy {busy_bar("LoginResumeBusy")}
+				if busy {loading_stages("LoginResumeSteps", stage, RESUME_STAGES[:])}
 			}
 			login_caption(tr("Importing a secret key stores it in the vault on this device."))
-			login_big_button("LoginImportBtn", tr("Import a secret key (nsec)"), false)
+			login_choice(.Import)
 			login_caption(tr("With a remote signer, your secret key stays in your signer."))
-			login_big_button("LoginBunkerBtn", tr("Connect with a bunker link"), false)
-			login_big_button("LoginPairBtn", tr("Pair with a remote signer"), false)
+			login_choice(.Bunker)
+			login_choice(.Pair)
 			login_button("LoginBack", tr("Back"))
 		} else {
 			nendo.text(
@@ -589,9 +705,9 @@ login_pane :: proc(ui: ^Ui_State) {
 		}
 
 		if len(ui.login_error) > 0 &&
+		   !menu &&
 		   (auth_job != nil || ui.login_method not_in LOGIN_FIELD_METHODS) {
-			nendo.text(nip46_detail(ui.login_error), {font = FONT_BODY, size = 14, color = DANGER})
-			if !login_input_error {micro_button("LoginErrorCopy", tr("Copy error"))}
+			login_error_line(ui)
 		}
 		// Floats to the root; the settings page hosts the same modal.
 		if open_now(nendo.id("BackupModal"), ui.backup_mode != .None) {

@@ -82,43 +82,21 @@ int main(void) {
         unsigned char *out, *errors;
         size_t length, errors_length;
         int status;
-        char allowed_url[PATH_MAX + 8], denied_url[PATH_MAX + 8];
-        assert(snprintf(allowed_url, sizeof allowed_url, "file://%s", permitted) <
-               (int)sizeof allowed_url);
-        assert(snprintf(denied_url, sizeof denied_url, "file://%s", secret) <
-               (int)sizeof denied_url);
-        const char *read_allowed[] = {"-q", "-sS", allowed_url};
-        assert(wn_tools_run(WN_TOOL_CURL, read_allowed, 3, NULL, &out, &length, &errors,
-                            &errors_length, &status) == 0);
-        assert(status == 0 && length == 9 && !memcmp(out, "permitted", 9));
-        free(out);
-        free(errors);
-        const char *read_denied[] = {"-q", "-sS", denied_url};
-        assert(wn_tools_run(WN_TOOL_CURL, read_denied, 3, NULL, &out, &length, &errors,
-                            &errors_length, &status) == 0);
-        assert(status != 0 && length == 0);
-        free(out);
-        free(errors);
-        const char *save_allowed[] = {"-q", "-sS", "--output", copied, allowed_url};
-        assert(wn_tools_run(WN_TOOL_CURL, save_allowed, 5, NULL, &out, &length, &errors,
-                            &errors_length, &status) == 0);
-        assert(status == 0);
-        free(out);
-        free(errors);
-        const char *save_denied[] = {"-q", "-sS", "--output", rejected, allowed_url};
-        assert(wn_tools_run(WN_TOOL_CURL, save_denied, 5, NULL, &out, &length, &errors,
-                            &errors_length, &status) == 0);
-        assert(status != 0);
-        free(out);
-        free(errors);
-        assert(wn_tools_run(999, NULL, 0, NULL, &out, &length, &errors, &errors_length, &status) ==
+        // HTTP and font downloads now run under the main process policy.
+        FILE *input = fopen(permitted, "r");
+        assert(input);
+        char bytes[9];
+        assert(fread(bytes, 1, sizeof bytes, input) == sizeof bytes);
+        fclose(input);
+        assert(!fopen(secret, "r"));
+        FILE *output = fopen(copied, "w");
+        assert(output && fwrite(bytes, 1, sizeof bytes, output) == sizeof bytes);
+        fclose(output);
+        assert(!fopen(rejected, "w"));
+        assert(wn_tools_run(999, NULL, 0, &out, &length, &errors, &errors_length, &status) ==
                EINVAL);
-        assert(wn_tools_run(WN_TOOL_CURL, NULL, 65, NULL, &out, &length, &errors, &errors_length,
+        assert(wn_tools_run(WN_TOOL_OPEN_DIALOG, NULL, 65, &out, &length, &errors, &errors_length,
                             &status) == E2BIG);
-        assert(wn_tools_run(WN_TOOL_NOTIFY, NULL, 0, "socks5h://127.0.0.1:9050", &out, &length,
-                            &errors, &errors_length, &status) == EINVAL);
-        assert(wn_tools_run(WN_TOOL_CURL, read_allowed, 3, "http://127.0.0.1:9050", &out, &length,
-                            &errors, &errors_length, &status) == EINVAL);
         wn_tools_stop();
         _exit(0);
     }

@@ -807,6 +807,7 @@ Model_Ref :: struct {
 	msg_id: string,
 	att:    int,
 	name:   string,
+	group:  string,
 }
 model_hover: Model_Ref
 orbit_moved: bool // the press became an orbit drag, so it is not a click

@@ -8,9 +8,7 @@ import rl "sdlrl"
 
 @(test)
 stt_layout :: proc(t: ^testing.T) {
-	if #config(ODIN_TEST_NAMES, "") != "stt_layout" {
-		return
-	}
+	if !test_isolated(.Visual) {return}
 	context.allocator = runtime.default_context().allocator
 	rl.InitWindow(720, 700, "Dictation")
 	defer rl.CloseWindow()

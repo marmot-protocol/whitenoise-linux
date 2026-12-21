@@ -71,7 +71,6 @@ cross_pkg_key() {
     inputs+=("$dir/$module.pc")
     case "$module" in
     libcurl) header=curl ;;
-    libcrypto | openssl) header=openssl ;;
     libwebp) header=webp ;;
     libarchive) header=archive.h ;;
     mpv) header=mpv ;;
@@ -159,10 +158,11 @@ elif [ "$SYSTEM" = Linux ]; then
       bash "$HERE/scripts/build-appimage-updater.sh" bridge "$OUT"
     cross_store appimage "$KEY" "$OUT/appimage_update_client.o" "$OUT/libwnappimage.a"
   fi
-  KEY="$(cross_key "tray $(cross_pkg_key gio-2.0)" "$HERE/app/tray.c")"
+  KEY="$(cross_key "tray $(cross_pkg_key gio-2.0)" "$HERE/app/tray.c" "$HERE/app/notify.c")"
   if ! cross_fresh tray "$KEY" "$OUT/tray.o" "$OUT/libwntray.a"; then
     "$CC" "${CFLAGS[@]}" $(pkg-config --cflags gio-2.0) -c "$HERE/app/tray.c" -o "$OUT/tray.o"
-    "$AR" rcs "$OUT/libwntray.a" "$OUT/tray.o"
+    "$CC" "${CFLAGS[@]}" $(pkg-config --cflags gio-2.0) -c "$HERE/app/notify.c" -o "$OUT/notify.o"
+    "$AR" rcs "$OUT/libwntray.a" "$OUT/tray.o" "$OUT/notify.o"
     cross_store tray "$KEY" "$OUT/tray.o" "$OUT/libwntray.a"
   fi
 fi
@@ -199,11 +199,16 @@ fi
   fi
   # Rust host proc macros/build scripts use the host compiler, not target CC.
   env -u CC -u CXX -u AR -u PKG_CONFIG_LIBDIR -u PKG_CONFIG_SYSROOT_DIR \
+    CARGO_TARGET_DIR="$OUT/cargo/$MARMOT_STAMP" cargo rustc \
+    --locked --release --target "$RUST_TARGET" -p marmot-c --lib --crate-type staticlib,lib --features otlp-export
+  # resvg for wn-image (svg-decoder/lib.rs), with the same toolchain.
+  env -u CC -u CXX -u AR -u PKG_CONFIG_LIBDIR -u PKG_CONFIG_SYSROOT_DIR \
     CARGO_TARGET_DIR="$OUT/cargo/$MARMOT_STAMP" cargo build \
-    --locked --release --target "$RUST_TARGET" -p marmot-c --features otlp-export
+    --locked --release --target "$RUST_TARGET" --manifest-path "$HERE/svg-decoder/Cargo.toml"
 )
 MARMOT_ARCHIVE="$OUT/cargo/$MARMOT_STAMP/$RUST_TARGET/release/libmarmot_c.a"
 if ! cmp -s "$MARMOT_ARCHIVE" "$OUT/libmarmot_c.a"; then cp "$MARMOT_ARCHIVE" "$OUT/libmarmot_c.a"; fi
+SVG_ARCHIVE="$OUT/cargo/$MARMOT_STAMP/$RUST_TARGET/release/libwn_svg.a"
 
 mkdir -p "$OUT/fbx" "$OUT/math" "$OUT/stb"
 KEY="$(cross_key ufbx "$HERE/vendor/ufbx/ufbx.c" "$HERE/vendor/ufbx/ufbx.h")"
@@ -278,9 +283,9 @@ ODIN_ROOT="$(env -u ODIN_ROOT odin root)"
 ODIN_ROOT="${ODIN_ROOT%/}"
 IMAGE_KEY="$(cross_pkg_key libwebp)"
 STB_ID="$(cross_key stb-sources "$ODIN_ROOT/vendor/stb/src")"
-KEY="$(cross_key "$LINK_ID image $IMAGE_KEY $STB_ID" "$HERE/app/image.c" "${APP_HEADERS[@]}")"
+KEY="$(cross_key "$LINK_ID image $IMAGE_KEY $STB_ID" "$HERE/app/image.c" "${APP_HEADERS[@]}" "$SVG_ARCHIVE")"
 if ! cross_fresh image "$KEY" "$OUT/wn-image$EXE"; then
-  "$CC" "${CFLAGS[@]}" -I"${ODIN_ROOT%/}/vendor/stb/src" "$HERE/app/image.c" \
+  "$CC" "${CFLAGS[@]}" -I"${ODIN_ROOT%/}/vendor/stb/src" "$HERE/app/image.c" "$SVG_ARCHIVE" \
     $(pkg-config --cflags --libs libwebp) -lm \
     "${HELPER_ENTRY[@]}" "${SYSTEM_LIBS[@]}" "${RPATH[@]}" -o "$OUT/wn-image$EXE"
   cross_store image "$KEY" "$OUT/wn-image$EXE"
@@ -305,17 +310,19 @@ if ! cross_fresh fbx "$KEY" "$OUT/wn-fbx$EXE"; then
     "$OUT/fbx/ufbx.o" -lm "${HELPER_ENTRY[@]}" "${SYSTEM_LIBS[@]}" "${RPATH[@]}" -o "$OUT/wn-fbx$EXE"
   cross_store fbx "$KEY" "$OUT/wn-fbx$EXE"
 fi
-SPEECH_KEY="$(cross_pkg_key sdl3 libcurl glib-2.0 libcrypto libavformat libavcodec libavutil libswresample)"
 TTS_LIBRARY="$TTS/lib/libsherpa-onnx-c-api.so"
 if [ "$SYSTEM" = Darwin ]; then
   TTS_LIBRARY="$TTS/lib/libsherpa-onnx-c-api.dylib"
 elif [ "$SYSTEM" = Windows ]; then TTS_LIBRARY="$TTS/lib/libsherpa-onnx-c-api.dll.a"; fi
 for speech in tts stt; do
+  SPEECH_PKGS=(sdl3 libcurl glib-2.0)
+  if [ "$speech" = stt ]; then SPEECH_PKGS+=(libavformat libavcodec libavutil libswresample); fi
+  SPEECH_KEY="$(cross_pkg_key "${SPEECH_PKGS[@]}")"
   KEY="$(cross_key "$LINK_ID $speech $SPEECH_KEY" "$HERE/app/$speech.c" "${APP_HEADERS[@]}" "$TTS/include" "$TTS_LIBRARY" "$OUT/libwnipc.a")"
   if ! cross_fresh "$speech" "$KEY" "$OUT/wn-$speech$EXE"; then
     "$CC" "${CFLAGS[@]}" -I"$TTS/include" "$HERE/app/$speech.c" "$OUT/libwnipc.a" \
       -L"$TTS/lib" -lsherpa-onnx-c-api \
-      $(pkg-config --cflags --libs sdl3 libcurl glib-2.0 libcrypto libavformat libavcodec libavutil libswresample) \
+      $(pkg-config --cflags --libs "${SPEECH_PKGS[@]}") \
       "${HELPER_ENTRY[@]}" "${SYSTEM_LIBS[@]}" "${RPATH[@]}" -o "$OUT/wn-$speech$EXE"
     cross_store "$speech" "$KEY" "$OUT/wn-$speech$EXE"
   fi
@@ -335,17 +342,11 @@ if [ "$SYSTEM" = Linux ]; then
       $(pkg-config --cflags --libs gio-2.0) "${SYSTEM_LIBS[@]}" "${RPATH[@]}" -o "$OUT/wn-location"
     cross_store location "$KEY" "$OUT/wn-location"
   fi
-  WEBVIEW_KEY="$(cross_pkg_key webkit2gtk-4.1)"
-  KEY="$(cross_key "$LINK_ID webview $WEBVIEW_KEY" "$HERE/app/webview.c" "${APP_HEADERS[@]}" "$OUT/libwnipc.a")"
-  if ! cross_fresh webview "$KEY" "$OUT/wn-webview"; then
-    "$CC" "${CFLAGS[@]}" "$HERE/app/webview.c" "$OUT/libwnipc.a" \
-      $(pkg-config --cflags --libs webkit2gtk-4.1) "${SYSTEM_LIBS[@]}" "${RPATH[@]}" -o "$OUT/wn-webview"
-    cross_store webview "$KEY" "$OUT/wn-webview"
-  fi
 fi
 
 STB_OUTPUTS=()
-for stb in image image_write image_resize truetype rect_pack vorbis sprintf; do
+STB_MODULES=(image image_write image_resize2 truetype rect_pack vorbis sprintf)
+for stb in "${STB_MODULES[@]}"; do
   STB_OUTPUTS+=("$OUT/stb/$stb.o")
   KEY="$(cross_key "stb-$stb $STB_ID")"
   if ! cross_fresh "stb-$stb" "$KEY" "$OUT/stb/$stb.o"; then
@@ -406,7 +407,7 @@ if ! cross_fresh odin-overlay "$KEY" "$OVERLAY/vendor/stb" "$OVERLAY/vendor/cglt
   mkdir -p "$OVERLAY/vendor/stb/lib$SUBDIR" "$OVERLAY/vendor/cgltf/lib$SUBDIR"
   # Replace, never update: `ar rcs` edits an existing archive in place, and the
   # copied Odin tree ships prebuilt ones (universal on macOS, which ar rejects).
-  for stb in image image_write image_resize truetype rect_pack vorbis sprintf; do
+  for stb in "${STB_MODULES[@]}"; do
     rm -f "$OVERLAY/vendor/stb/lib$SUBDIR/stb_$stb.$SUFFIX"
     "$AR" rcs "$OVERLAY/vendor/stb/lib$SUBDIR/stb_$stb.$SUFFIX" "$OUT/stb/$stb.o"
   done
@@ -473,7 +474,7 @@ if ! cross_fresh app-object "$KEY" "$OUT/app.o"; then
   cross_store app-object "$KEY" "$OUT/app.o"
 fi
 APP_LINK_ARGS=()
-APP_PKGS=(sdl3 mpv libcurl openssl)
+APP_PKGS=(sdl3 mpv libcurl)
 if [ "$SYSTEM" = Windows ]; then
   APP_LINK_ARGS=("${WINDOWS_RUNTIME[@]}" "$OUT/velopack/libvelopack_libc.dll.a")
 elif [ "$SYSTEM" = Linux ]; then

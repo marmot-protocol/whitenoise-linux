@@ -29,12 +29,12 @@ joined :: proc(view: ^Code_View, line: int) -> string {
 jsonl_preview_scroll :: proc(t: ^testing.T) {
 	sync.lock(&nendo_test_mutex)
 	defer sync.unlock(&nendo_test_mutex)
-	when #config(ODIN_TEST_NAMES, "") == "jsonl_preview_scroll" {
+	if test_focused() {
 		context.allocator = runtime.default_context().allocator
 		rl.InitWindow(800, 600, "JSONL preview")
 		init_fonts()
 	}
-	defer {when #config(ODIN_TEST_NAMES, "") == "jsonl_preview_scroll" {rl.CloseWindow()}}
+	defer if test_focused() {rl.CloseWindow()}
 	rl.SetPixelScale(1)
 	previous := nendo.current_context()
 	memory: []u8
@@ -195,14 +195,14 @@ code_extension_gate :: proc(t: ^testing.T) {
 text_attachment_layout :: proc(t: ^testing.T) {
 	sync.lock(&nendo_test_mutex)
 	defer sync.unlock(&nendo_test_mutex)
-	when #config(ODIN_TEST_NAMES, "") == "text_attachment_layout" {
+	if test_focused() {
 		rl.InitWindow(800, 800, "Text attachments")
 		load_themes()
 		apply_theme(0, 0)
 		init_fonts()
 	}
 	defer {
-		when #config(ODIN_TEST_NAMES, "") == "text_attachment_layout" {rl.CloseWindow()}
+		if test_focused() {rl.CloseWindow()}
 	}
 	src := "type: logcat\r\n\r\n  # not a heading\r\n09-11 14:46:31 4853 I focus=true\r\n"
 	for name in ([]string{"logcat.txt", "debug.LOG"}) {
@@ -224,7 +224,7 @@ text_attachment_layout :: proc(t: ^testing.T) {
 	for name in ([]string{"audit.jsonl", "audit.JSONL", "records.ndjson", "record.json"}) {
 		testing.expect_value(t, media_kind(name, "application/octet-stream"), Media_Kind.Code)
 		json := "{\"action\":\"reveal_nsec\"}\r\n[1,true,null]\n"
-		preview_show(name, transmute([]u8)strings.clone(json))
+		preview_show_wait(name, transmute([]u8)strings.clone(json))
 		testing.expect_value(t, preview.kind, Preview_Kind.Code)
 		if preview.code == nil {preview_close(); return}
 		testing.expect_value(t, len(preview.code.lines), 2)
@@ -280,7 +280,7 @@ text_attachment_layout :: proc(t: ^testing.T) {
 			testing.expect(t, command.rect.x + command.rect.width <= plate.x + plate.width)
 		}
 	}
-	when #config(ODIN_TEST_NAMES, "") == "text_attachment_layout" {
+	if test_focused() {
 		rl.BeginDrawing()
 		draw_frame(commands)
 		rl.TakeScreenshot("/tmp/text-attachments.png")

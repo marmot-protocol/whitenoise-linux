@@ -37,6 +37,7 @@ Device_Part :: enum {
 	History,
 	Unlinked,
 	Chat_Review,
+	Peer_Keys,
 }
 
 @(private)
@@ -141,17 +142,19 @@ queue_live_event :: proc(live: ^Live, event: ^marmot.Runtime_Event) -> bool {
 		parts = {.Sign_Ins}
 	case .Compromise_Warning_Changed:
 		parts = {.Warning}
+	case .Peer_Pq_Key_Alerts_Changed:
+		parts = {.Peer_Keys}
 	case .Device_Link_Changed:
 		parts = {.Link}
 	case .Device_Unlinked:
 		parts = {.Unlinked}
 	case .Chat_History_Imports_Changed:
 		parts = {.History}
-	case .Account_Error,
-	     .History_Notices_Changed,
-	     .Recovery_Status_Changed,
-	     .Invite_Delivery_Changed,
-	     .Relay_Health_Changed:
+	case .Recovery_Status_Changed:
+		account = event.body.account.account
+		if account == nil {return false}
+		activation_signal = true
+	case .Account_Error, .History_Notices_Changed, .Invite_Delivery_Changed, .Relay_Health_Changed:
 		return false
 	}
 	if parts != {} {
@@ -166,7 +169,7 @@ queue_live_event :: proc(live: ^Live, event: ^marmot.Runtime_Event) -> bool {
 		sync.unlock(&live.mutex)
 		return true
 	}
-	if group == nil {return false}
+	if group == nil && !activation_signal {return false}
 	sync.lock(&live.mutex)
 	append(
 		&live.dirty_groups,
@@ -362,7 +365,6 @@ retention_apply :: proc(ui: ^Ui_State, client: ^marmot.Client, job: ^Retention_J
 
 	// Refresh only what a prune actually touched: rail previews always,
 	// the open timeline only when its own group lost rows.
-	open_group := ui.selected >= 0 ? ui.chats[ui.selected].group_id : ""
 	pruned_any, pruned_open := false, false
 	for i in 0 ..< report.groups_len {
 		outcome := &report.groups[i]
@@ -370,10 +372,10 @@ retention_apply :: proc(ui: ^Ui_State, client: ^marmot.Client, job: ^Retention_J
 			continue
 		}
 		pruned_any = true
-		pruned_open |= string(outcome.group_id_hex) == open_group
+		pruned_open |= timeline_group_matches(ui, string(outcome.group_id_hex))
 	}
 	if pruned_any {
-		refresh_after_action(ui, client)
+		chat_list_request(ui)
 		if pruned_open {
 			load_timeline(client, ui)
 			if thread_cur(ui) != "" {thread_check_placement(ui)}
@@ -393,7 +395,7 @@ drain_live :: proc(live: ^Live, ui: ^Ui_State, client: ^marmot.Client) {
 
 	refresh_members := false
 	for group in groups {
-		if group.account == ui.account_ref {dirty = true}
+		if group.group != "" && group.account == ui.account_ref {dirty = true}
 		if group.activation_signal {activation_live(ui, group)}
 		refresh_members |=
 			group.activation_signal &&
@@ -419,8 +421,8 @@ drain_live :: proc(live: ^Live, ui: ^Ui_State, client: ^marmot.Client) {
 	}
 	if refresh_members {load_members(client, ui)}
 
-	live.refresh_dirty ||= dirty || ui.chat_read_dirty
-	ui.chat_read_dirty = false
+	live.refresh_dirty ||= dirty || ui.chat_list_stale
+	ui.chat_list_stale = false
 	if len(groups) > 0 {
 		clear(&groups)
 		sync.lock(&live.mutex)
@@ -476,29 +478,34 @@ live_apply :: proc(live: ^Live, ui: ^Ui_State, client: ^marmot.Client, job: ^Cha
 		live.refresh_dirty ||= visible_archive_data(ui)
 		return
 	}
-	// Unread counts before the reload, to spot the chats that gained
-	// messages for desktop notifications.
-	old_unread := make(map[string]u64, context.temp_allocator)
+	// Unread and mention counts before the reload, to spot the chats that
+	// gained messages or mentions for desktop notifications.
+	old_counts := make(map[string][2]u64, context.temp_allocator)
 	for chat in ui.chats {
-		old_unread[chat.group_id] = chat.unread
+		old_counts[chat.group_id] = {chat.unread, chat.unread_mentions}
 	}
 	chat_list_apply(ui, job)
 	focused := rl.IsWindowFocused()
-	for chat, i in ui.chats {
+	now_ms := notify_now_ms()
+	for &chat, i in ui.chats {
+		old := old_counts[chat.group_id]
 		gate := Notify_Gate {
 			enabled = ui.prefs.notify_desktop,
 			focused = focused,
 			viewing = i == ui.selected,
-			muted   = chat.muted,
+			mode    = chat_notify_mode(ui, chat, now_ms),
+			mention = chat.unread_mentions > old[1],
 			from_me = chat.last_mine,
 			blocked = chat.last_blocked,
-			fresh   = chat.unread > old_unread[chat.group_id],
+			fresh   = chat.unread > old[0],
 			kind    = chat.last_kind,
 			msg_id  = chat.last_id,
 			seen_id = notify_seen_id(chat.group_id),
 		}
 		if should_notify(gate) {
-			do_notify(ui, chat.title, chat.preview)
+			// With several new messages, the latest may not be the mention.
+			several := gate.mode == .Mentions && chat.unread - old[0] > 1
+			do_notify(ui, chat.title, several ? tr("New mention") : chat.preview)
 		}
 		notify_mark(chat.group_id, chat.last_id)
 	}
@@ -532,7 +539,7 @@ members_retired: [dynamic]^Members_Work
 
 // Group details enrich every member. Keep that database work off the UI thread.
 load_members :: proc(client: ^marmot.Client, ui: ^Ui_State) {
-	if ui.selected < 0 {return}
+	if ui.selected < 0 || chat_holds_media(ui.chats[ui.selected]) {return}
 	group_relays_clear(ui)
 	if members_job != nil {append(&members_retired, members_job)}
 	job := new(Members_Work)
@@ -712,11 +719,13 @@ Pending_Send :: struct {
 	atts:               [dynamic]Pending_Att, // upload payloads, owned until drained
 	failed:             bool,
 	thread_unavailable: bool,
+	group_read_only:    bool,
 	queued:             bool, // waiting for the auto-retry timer (offline.odin)
 	acknowledged:       bool, // sent; preview retained until the timeline contains its replacement
 	dismissed:          bool, // hidden during an active send; freed when its worker completes
 	purged:             bool, // wiped while a worker still borrows the row
 	attempts:           int, // failed tries so far, capped by MAX_SEND_ATTEMPTS
+	retry_checkpoint:   Maybe(int), // failed attempts to restore if a manual retry is interrupted
 }
 
 // One attachment moved out of Staged_File at send time. The worker's
@@ -730,6 +739,7 @@ Pending_Att :: struct {
 	data:       []u8,
 	tex:        ^rl.Texture2D, // thumbnail for the pending row, nil for non-images
 	emoji:      string, // NIP-30 shortcode this image defines, "" otherwise
+	emoji_set:  string, // the set address `emoji` was imported from, ""
 }
 
 Job_Att :: struct {
@@ -739,6 +749,7 @@ Job_Att :: struct {
 	data:       [^]u8, // borrowed from the Pending_Att
 	data_len:   uint,
 	emoji:      cstring, // nil unless the Pending_Att carries a shortcode
+	emoji_set:  cstring, // nil unless that shortcode came from a set
 }
 
 Send_Job :: struct {
@@ -759,6 +770,7 @@ Send_Done :: struct {
 	ticket:             int,
 	status:             marmot.Status, // classifies a failure as queued vs failed
 	thread_unavailable: bool,
+	group_read_only:    bool,
 	err:                string, // "" = ok
 	ids:                [dynamic]string, // hide a dismissed send even if publishing succeeds
 	refresh_requested:  bool,
@@ -779,8 +791,8 @@ sends_done: [dynamic]Send_Done
 send_threads: [dynamic]^thread.Thread
 send_ticket: int
 
-// MDK authors thread placement and imeta. Only NIP-30 needs a tag
-// built from the upload result: ["emoji", shortcode, blossom_url].
+// MDK authors thread placement and imeta. Only NIP-30 needs a tag built
+// from the upload result: ["emoji", shortcode, blossom_url, set address?].
 @(private = "file")
 send_message_refs :: proc(
 	job: ^Send_Job,
@@ -810,11 +822,13 @@ send_message_refs :: proc(
 				)
 				append(&rows, ..tags)
 			}
-			values := make([]cstring, 3, context.temp_allocator)
+			count := job.atts[i].emoji_set != nil ? 4 : 3
+			values := make([]cstring, count, context.temp_allocator)
 			values[0] = "emoji"
 			values[1] = job.atts[i].emoji
 			values[2] = ref.locators[0].value
-			append(&rows, marmot.Message_Tag{raw_data(values), 3})
+			if count == 4 {values[3] = job.atts[i].emoji_set}
+			append(&rows, marmot.Message_Tag{raw_data(values), uint(count)})
 		}
 		if rows != nil {tags = rows[:]}
 	}
@@ -961,6 +975,17 @@ send_thread_available :: proc(job: ^Send_Job) -> (marmot.Status, bool) {
 	return status, available != 0
 }
 
+@(private = "file")
+send_group_read_only :: proc(job: ^Send_Job) -> bool {
+	state: ^marmot.Group_Mls_State_Head
+	if marmot.group_mls_state(job.client, job.account, job.group, &state) != .OK {return false}
+	defer marmot.app_group_mls_state_free(state)
+	return(
+		state.lifecycle_state == .REINITIALIZED ||
+		string(state.group_id_hex) != string(job.group) \
+	)
+}
+
 send_worker :: proc(t: ^thread.Thread) {
 	timing_start := time.tick_now()
 	defer local_timing_end(.message_send, timing_start)
@@ -968,12 +993,13 @@ send_worker :: proc(t: ^thread.Thread) {
 	defer frame_wake()
 	job := (^Send_Job)(t.data)
 	status := marmot.Status.OK
+	group_read_only := send_group_read_only(job)
 	available := true
-	if job.thread != nil && len(job.atts) > 0 {
+	if !group_read_only && job.thread != nil && len(job.atts) > 0 {
 		// Offline attempts may belong to a different chat than the open timeline.
 		status, available = send_thread_available(job)
 	}
-	execute := status == .OK && available
+	execute := !group_read_only && status == .OK && available
 	thread_unavailable := status == .OK && !available
 	ids: [dynamic]string
 	if execute {status = send_job_execute(job, &ids)}
@@ -988,7 +1014,9 @@ send_worker :: proc(t: ^thread.Thread) {
 			thread_unavailable = check == .OK && !still_available
 		}
 	}
-	if thread_unavailable {
+	if group_read_only {
+		err = strings.clone(N_("Chat is read-only"))
+	} else if thread_unavailable {
 		delete(err)
 		err = strings.clone(N_("Original message unavailable"))
 	}
@@ -1000,6 +1028,7 @@ send_worker :: proc(t: ^thread.Thread) {
 			ticket = job.ticket,
 			status = status,
 			thread_unavailable = thread_unavailable,
+			group_read_only = group_read_only,
 			err = err,
 			ids = ids,
 		},
@@ -1023,6 +1052,9 @@ send_worker :: proc(t: ^thread.Thread) {
 		}
 		if a.emoji != nil {
 			delete(a.emoji)
+		}
+		if a.emoji_set != nil {
+			delete(a.emoji_set)
 		}
 		// a.data belongs to the Pending_Att; drain_sends frees it.
 	}
@@ -1077,6 +1109,7 @@ spawn_send :: proc(ui: ^Ui_State, client: ^marmot.Client, p: ^Pending_Send) {
 				data       = raw_data(a.data),
 				data_len   = uint(len(a.data)),
 				emoji      = len(a.emoji) > 0 ? strings.clone_to_cstring(a.emoji) : nil,
+				emoji_set  = len(a.emoji_set) > 0 ? strings.clone_to_cstring(a.emoji_set) : nil,
 			}
 		}
 	}
@@ -1092,9 +1125,11 @@ spawn_send :: proc(ui: ^Ui_State, client: ^marmot.Client, p: ^Pending_Send) {
 // right after in the caller.
 queue_send :: proc(ui: ^Ui_State, client: ^marmot.Client, body: string) {
 	if !thread_can_send(ui) {return}
+	group := composer_message_group(ui)
+	if group == "" {return}
 	started := time.tick_now()
 	ui.scroll_pending = true // Reveal the preview before the relay responds.
-	delete(ui.jump_id); ui.jump_id = ""
+	jump_clear(ui)
 	info := profile_info(client, ui.account_ref)
 	send_ticket += 1
 	append(
@@ -1104,7 +1139,7 @@ queue_send :: proc(ui: ^Ui_State, client: ^marmot.Client, body: string) {
 			effect        = ui.fx_armed,
 			ticket        = send_ticket,
 			account_ref   = strings.clone(ui.account_ref),
-			group_id      = strings.clone(ui.chats[ui.selected].group_id),
+			group_id      = strings.clone(group),
 			sender        = strings.clone(len(info.name) > 0 ? info.name : "you"),
 			body          = strings.clone(body),
 			// A reply can't carry a thread tag, so the open thread wins.
@@ -1132,6 +1167,7 @@ attach_body_emoji :: proc(p: ^Pending_Send, body: string) {
 				media_type = media_type_for(name),
 				data = data,
 				emoji = strings.clone(code),
+				emoji_set = strings.clone(emoji_set_for(code)),
 			},
 		)
 	}
@@ -1153,6 +1189,7 @@ free_pending :: proc(p: ^Pending_Send) {
 		delete(a.dim)
 		delete(a.data)
 		delete(a.emoji)
+		delete(a.emoji_set)
 		if a.tex != nil {
 			sticker_texture_free(a.tex^)
 			free(a.tex)
@@ -1169,12 +1206,13 @@ queue_staged :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if len(ui.staged) == 0 || !thread_can_send(ui) {
 		return
 	}
+	group := composer_message_group(ui)
+	if group == "" {return}
 	started := time.tick_now()
 	ui.scroll_pending = true
-	delete(ui.jump_id); ui.jump_id = ""
+	jump_clear(ui)
 	info := profile_info(client, ui.account_ref)
 	sender := len(info.name) > 0 ? info.name : "you"
-	group := ui.chats[ui.selected].group_id
 
 	album := Pending_Send {
 		account_ref   = strings.clone(ui.account_ref),
@@ -1247,10 +1285,10 @@ drain_sends :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 
 	reload, refresh := false, false
 	offline_changed := false
-	visible := make(map[string]bool, context.temp_allocator)
+	visible := make(map[[2]string]bool, context.temp_allocator)
 	if timeline_page != nil {
 		for record in timeline_page.messages[:timeline_page.messages_len] {
-			visible[string(record.message_id_hex)] = true
+			visible[{string(record.group_id_hex), string(record.message_id_hex)}] = true
 		}
 	}
 	for &d in done {
@@ -1259,13 +1297,12 @@ drain_sends :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		waiting := false
 		if d.err == "" && timeline_scope(ui, "") {
 			for &p in ui.pending {
-				if p.ticket != d.ticket ||
-				   !pending_in_workspace(ui, p, string(timeline_job.group)) {
+				if p.ticket != d.ticket || !pending_in_timeline(ui, p) {
 					continue
 				}
 				p.acknowledged = true
 				for id in d.ids {
-					waiting ||= !visible[id]
+					waiting ||= !visible[{p.group_id, id}]
 				}
 				break
 			}
@@ -1293,7 +1330,9 @@ drain_sends :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			}
 			fmt.eprintfln("send: ticket=%d settled err=%s", d.ticket, d.err)
 			offline_changed = true
+			p.retry_checkpoint = nil
 			p.thread_unavailable = d.thread_unavailable
+			p.group_read_only ||= d.group_read_only
 			if p.purged || account_revoked(ui, p.account_ref) {
 				if !p.purged && !p.dismissed && d.err != "" && (p.queued || p.attempts > 0) {
 					p.failed = true
@@ -1309,9 +1348,7 @@ drain_sends :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				forward_settled(ui, &p, p.dismissed ? .Cancelled : .Sent)
 				if p.dismissed && len(d.ids) > 0 {
 					for id in d.ids {
-						if !ui.hidden[id] {
-							ui.hidden[strings.clone(id)] = true
-						}
+						message_hide(ui, p.group_id, id)
 					}
 					save_hidden(ui)
 				}
@@ -1328,20 +1365,22 @@ drain_sends :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				// Transport-shaped failures queue for auto-retry until
 				// the attempt cap; definitive errors fail outright.
 				p.attempts += 1
-				if !p.thread_unavailable &&
+				p.group_read_only = pending_send_read_only(ui, p)
+				if !p.group_read_only &&
+				   !p.thread_unavailable &&
 				   send_retryable(d.status) &&
 				   p.attempts < MAX_SEND_ATTEMPTS {
 					p.queued = true
 				} else {
 					p.failed = true
 					if current {
-						shake() // a send that is not coming back deserves it
 						play_sound(.Error)
 					}
 				}
-				if current {
-					detail := p.thread_unavailable ? tr("Original message unavailable") : d.err
-					set_status(ui, fmt.aprintf(tr("Send failed: %s"), detail), .Error)
+				if current && p.failed {
+					detail :=
+						p.group_read_only ? tr("Chat is read-only") : p.thread_unavailable ? tr("Original message unavailable") : d.err
+					send_failure_notice(ui, fmt.aprintf(tr("Send failed: %s"), detail))
 				}
 			}
 			break
@@ -1366,6 +1405,7 @@ drain_sends :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 // drain_sends, which joins whatever is done in send_threads.
 Op_Job :: struct {
 	ticket:         int,
+	undo_serial:    u32,
 	client:         ^marmot.Client,
 	op:             Msg_Op,
 	account:        cstring,
@@ -1374,6 +1414,7 @@ Op_Job :: struct {
 	emoji:          cstring, // nil for delete
 	emoji_file:     cstring, // .React with a :code: this device has an image for
 	emoji_png:      []u8, // that image's bytes, owned
+	emoji_set:      cstring, // the set address that :code: was imported from, or nil
 	content:        cstring, // poll question or edit
 	poll_quote:     cstring,
 	reply_revision: u64,
@@ -1394,6 +1435,7 @@ Activation_Op_Result :: struct {
 
 Op_Done :: struct {
 	ticket:                          int,
+	undo_serial:                     u32,
 	op:                              Msg_Op,
 	err:                             string, // "" = ok, else the owned marmot error
 	reply_revision:                  u64,
@@ -1465,8 +1507,8 @@ enable_account_devices :: proc(job: ^Op_Job, out: ^Activation_Op_Result) -> marm
 	return status
 }
 
-// NIP-30 reaction, the kind-7 counterpart of send_emoji_media: upload
-// the image unsent, then react with its imeta plus ["emoji", code, url].
+// NIP-30 reaction, the kind-7 counterpart of send_emoji_media: upload the
+// image unsent, then react with its imeta plus ["emoji", code, url, set?].
 @(private = "file")
 react_custom_emoji :: proc(job: ^Op_Job, summary: ^^marmot.Send_Summary) -> marmot.Status {
 	upload := marmot.Media_Upload_Attachment_Request {
@@ -1501,12 +1543,13 @@ react_custom_emoji :: proc(job: ^Op_Job, summary: ^^marmot.Send_Summary) -> marm
 		)
 	}
 	code, _ := emoji_shortcode(string(job.emoji))
-	values := [3]cstring {
+	values := [4]cstring {
 		"emoji",
 		strings.clone_to_cstring(code, context.temp_allocator),
 		ref.locators[0].value,
+		job.emoji_set,
 	}
-	tag := marmot.Message_Tag{raw_data(values[:]), 3}
+	tag := marmot.Message_Tag{raw_data(values[:]), uint(job.emoji_set != nil ? 4 : 3)}
 	return marmot.react_with_media(
 		job.client,
 		job.account,
@@ -1596,6 +1639,7 @@ op_worker :: proc(t: ^thread.Thread) {
 	summary: ^marmot.Send_Summary
 	done := Op_Done {
 		ticket         = job.ticket,
+		undo_serial    = job.undo_serial,
 		op             = job.op,
 		reply_revision = job.reply_revision,
 	}
@@ -1769,6 +1813,7 @@ op_worker :: proc(t: ^thread.Thread) {
 		}
 	}
 	if job.op == .History ||
+	   job.undo_serial != 0 ||
 	   job.op == .Edit ||
 	   job.op == .Lookup_Member ||
 	   job.op == .Enable_Account_Devices ||
@@ -1791,6 +1836,7 @@ op_worker :: proc(t: ^thread.Thread) {
 	}
 	delete(job.emoji_file)
 	delete(job.emoji_png)
+	delete(job.emoji_set)
 	delete(job.poll_quote)
 	for value in job.poll_values {delete(value)}
 	delete(job.poll_values)
@@ -1810,6 +1856,7 @@ spawn_poll :: proc(
 	values: []string,
 	poll_type: marmot.Poll_Type = .Single_Choice,
 	ends_at: u64 = 0,
+	source_group: string = "",
 ) {
 	op_ticket += 1
 	job := new(Op_Job)
@@ -1817,7 +1864,8 @@ spawn_poll :: proc(
 	job.client = client
 	job.op = op
 	job.account = strings.clone_to_cstring(ui.account_ref)
-	job.group = strings.clone_to_cstring(ui.chats[ui.selected].group_id)
+	group := op == .Poll_Create ? composer_message_group(ui) : message_group(ui, source_group)
+	job.group = strings.clone_to_cstring(group)
 	job.target = strings.clone_to_cstring(target)
 	job.content = strings.clone_to_cstring(question)
 	if op == .Poll_Create {
@@ -1843,17 +1891,38 @@ spawn_op :: proc(
 	message_id, emoji: string,
 	secs: u64 = 0,
 	advisory: marmot.Status = .OK,
+	source_group: string = "",
+) -> int {
+	group := message_group(ui)
+	#partial switch op {
+	case .History, .Edit, .React, .Unreact, .Delete:
+		group = message_group(ui, source_group)
+		if group == "" {return 0}
+	case .Lookup_Member:
+		if ui.new_chat_open {group = ""}
+	}
+	return spawn_group_op(ui, client, op, group, message_id, emoji, secs, advisory)
+}
+
+@(private)
+spawn_group_op :: proc(
+	ui: ^Ui_State,
+	client: ^marmot.Client,
+	op: Msg_Op,
+	group, message_id, emoji: string,
+	secs: u64 = 0,
+	advisory: marmot.Status = .OK,
+	undo_serial: u32 = 0,
 ) -> int {
 	op_ticket += 1
 	ticket := op_ticket
 	job := new(Op_Job)
 	job.ticket = ticket
+	job.undo_serial = undo_serial
 	job.client = client
 	job.op = op
 	job.account = strings.clone_to_cstring(ui.account_ref)
-	job.group = strings.clone_to_cstring(
-		op == .Lookup_Member && ui.new_chat_open ? "" : ui.chats[ui.selected].group_id,
-	)
+	job.group = strings.clone_to_cstring(group)
 	if op != .Enable_Account_Devices {job.target = strings.clone_to_cstring(message_id)}
 	if op == .React {
 		job.emoji = strings.clone_to_cstring(emoji)
@@ -1862,6 +1931,9 @@ spawn_op :: proc(
 			if data != nil {
 				job.emoji_file = strings.clone_to_cstring(name)
 				job.emoji_png = data
+				if set := emoji_set_for(code); set != "" {
+					job.emoji_set = strings.clone_to_cstring(set)
+				}
 				delete(name)
 			}
 		}
@@ -1898,7 +1970,7 @@ drain_ops :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			ui.poll_ticket = 0
 			if d.err == "" {
 				if ui.reply_revision == d.reply_revision {
-					ui.replying = ""
+					clear_reply(ui)
 				}
 				poll_close(ui)
 				ui.scroll_pending = true
@@ -1906,6 +1978,20 @@ drain_ops :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			}
 		}
 		if d.op == .Lookup_Member {nip05_complete(ui, d); continue}
+		if d.undo_serial != 0 {
+			visible := undo_complete(ui, d.undo_serial, d.err != "")
+			if d.err == "" && d.account == ui.account_ref && !account_revoked(ui, d.account) {
+				if d.op == .Delete {
+					message_hide(ui, d.group, d.target)
+					save_hidden(ui)
+				} else if visible {
+					load_members(client, ui)
+				}
+				reload ||= visible
+			}
+			edit_result_free(d)
+			continue
+		}
 		reload = true
 		if d.op == .History {
 			if d.ticket == ui.hist_ticket {
@@ -1935,6 +2021,7 @@ drain_ops :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				continue
 			}
 			delete(p.msg_id)
+			delete(p.group)
 			delete(p.emoji)
 			ordered_remove(&ui.react_pending, i)
 			break
@@ -1944,7 +2031,7 @@ drain_ops :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			// and for a rename the rail row's title.
 			#partial switch d.op {
 			case .Rename:
-				refresh_after_action(ui, client)
+				chat_list_request(ui)
 			case .Invite, .Remove, .Promote, .Demote:
 				load_members(client, ui)
 			}
@@ -1965,12 +2052,11 @@ drain_ops :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		case .Retention:
 			load_members(client, ui) // undo the optimistic chip flip
 		case .Rename:
-			refresh_after_action(ui, client) // undo the optimistic title
+			chat_list_request(ui) // undo the optimistic title
 		}
 		// d.err is marmot's error text or an N_ msgid from the worker.
 		set_status(ui, fmt.aprintf(tr("Action failed: %s"), tr(d.err)), .Error)
 		edit_result_free(d)
-		shake()
 		play_sound(.Error)
 	}
 	if reload {load_timeline(client, ui)}
@@ -2128,9 +2214,7 @@ load_contact_relays :: proc(ui: ^Ui_State, client: ^marmot.Client, hex: string) 
 	if client == nil || len(hex) == 0 {
 		return
 	}
-	// "Shared with you" is measured against your own published lists,
-	// which load lazily with the Profile page. Idempotent, and every
-	// read behind it is local.
+	// Shared counts are updated when the account's own lists arrive.
 	load_profile(client, ui)
 
 	delete(rel_hex)
@@ -2170,6 +2254,17 @@ read_contact_relays :: proc(ui: ^Ui_State, client: ^marmot.Client, hex: string) 
 	append(&mine, ..ui.profile.inbox[:])
 	rel_mutual = merge_relays(relay_urls(lists.nip65), relay_urls(lists.inbox), mine[:], &rel_list)
 	return len(rel_list) > 0
+}
+
+@(private)
+contact_relays_update_shared :: proc(ui: ^Ui_State) {
+	rel_mutual = 0
+	for &relay in rel_list {
+		relay.mutual =
+			slice.contains(ui.profile.nip65[:], relay.url) ||
+			slice.contains(ui.profile.inbox[:], relay.url)
+		if relay.mutual {rel_mutual += 1}
+	}
 }
 
 // One published list as Odin strings, borrowed from the C allocation.
@@ -2277,6 +2372,8 @@ drain_relays :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 //   Allow ────► worker: approve ─► pair: offer ─► card: pairing code
 //                                  bunker: connect
 //               worker: connect (pair) ─► worker: login ─► land
+//
+// A local signer (local_signer.odin) makes one: account, login, land.
 
 @(private)
 Starter_Phase :: enum {
@@ -2284,6 +2381,20 @@ Starter_Phase :: enum {
 	Review,
 	Create,
 	Result,
+}
+
+@(private)
+Auth_Stage :: enum u32 {
+	Check_Accounts,
+	Approve_Local,
+	Approve_Remote,
+	Prepare_Code,
+	Connect_Signer,
+	Sign_In,
+	Save_Signer,
+	Create_Account,
+	Upload_Photo,
+	Publish_Profile,
 }
 
 Auth_Job :: struct {
@@ -2315,6 +2426,20 @@ Auth_Job :: struct {
 	unlinked_target:           string,
 	refused_unlinked:          bool,
 	wiping, wipe_retried:      bool,
+	local_path, local_name:    string, // .Local: the signer socket and its display name
+	stage:                     Auth_Stage,
+	local_saved:               bool, // .Local: the vault keeps the signer record
+}
+
+@(private)
+auth_stage_set :: proc(job: ^Auth_Job, stage: Auth_Stage) {
+	sync.atomic_store(&job.stage, stage)
+	frame_wake()
+}
+
+@(private)
+auth_stage :: proc(job: ^Auth_Job) -> Auth_Stage {
+	return sync.atomic_load(&job.stage)
 }
 
 // Non-nil while a sign-in is in flight; the login pane reads it.
@@ -2335,6 +2460,7 @@ auth_stop :: proc() {
 }
 
 auth_job_free :: proc(job: ^Auth_Job) {
+	if job.previous_session != nil {nip46_account_free(job.previous_session)}
 	if job.session != nil {marmot.nip46_free(job.session)}
 	nip46_state_free(&job.signer_state)
 	nip46_grants_free(&job.grants)
@@ -2344,6 +2470,7 @@ auth_job_free :: proc(job: ^Auth_Job) {
 	delete(job.prior_accounts)
 	delete(job.nsec); delete(job.pair_uri)
 	delete(job.name); delete(job.hex); delete(job.pic_url); delete(job.err)
+	delete(job.local_path); delete(job.local_name)
 	rl.UnloadTexture(job.starter_preview)
 	free(job.starter_image.data)
 	delete(job.unlinked_target)
@@ -2354,7 +2481,9 @@ auth_job_free :: proc(job: ^Auth_Job) {
 @(private)
 reload_jobs_busy :: proc() -> bool {
 	// Remote transport is cancellable; session_stop cancels it before joining.
-	if auth_thread != nil && (auth_job == nil || auth_job.session == nil) {return true}
+	// A local signer's wait ends with local_signer_cancel_all.
+	if auth_thread != nil &&
+	   (auth_job == nil || (auth_job.session == nil && auth_job.method != .Local)) {return true}
 	// Preparation can finish between frames, before its upload is spawned.
 	if g_ui != nil {
 		for p in g_ui.pending {
@@ -2381,6 +2510,7 @@ auth_worker :: proc(t: ^thread.Thread) {
 	case .Import:
 		before: ^marmot.Account_Summary_List
 		known := marmot.list_accounts(job.client, &before) == .OK
+		auth_stage_set(job, .Sign_In)
 		hex, status, detail := import_identity_blocking(job.client, job.nsec)
 		job.hex = hex
 		if status != .OK {
@@ -2424,6 +2554,7 @@ auth_worker :: proc(t: ^thread.Thread) {
 			job.approved = job.err == ""
 			// Pairing shows its code before connecting; drain_auth restarts.
 			if job.approved && job.method == .Pair {
+				auth_stage_set(job, .Prepare_Code)
 				uri: cstring
 				if marmot.nip46_pairing_offer(job.session, &uri) != .OK {
 					job.err = marmot.last_error()
@@ -2437,29 +2568,10 @@ auth_worker :: proc(t: ^thread.Thread) {
 		} else if !job.remote_login {
 			auth_connect(job)
 		} else {
-			if job.previous_session !=
-			   nil {nip46_account_free(job.previous_session); job.previous_session = nil}
-			// MDK persists the verified session; nothing goes to the vault.
-			summary: ^marmot.Account_Summary
-			status := marmot.nip46_login(
-				job.client,
-				job.session,
-				raw_data(ONBOARDING_RELAYS),
-				len(ONBOARDING_RELAYS),
-				raw_data(ONBOARDING_RELAYS),
-				len(ONBOARDING_RELAYS),
-				nil,
-				0,
-				&summary,
-			)
-			if status != .OK {
-				job.err = marmot.last_error()
-				auth_check_unlinked(job, status, job.err)
-			} else {
-				delete(job.hex); job.hex = strings.clone(string(summary.account_id_hex))
-				marmot.account_summary_free(summary)
-			}
+			auth_nip46_login(job)
 		}
+	case .Local:
+		auth_local(job)
 	case .Menu, .Existing:
 		job.err = strings.clone(tr("Choose a sign-in method."))
 	}
@@ -2541,7 +2653,8 @@ auth_wipe_finished :: proc(ui: ^Ui_State, client: ^marmot.Client, account: strin
 		return
 	}
 	if job.method != .Import {
-		ui.login_method = job.method
+		// A local signer is retried from the menu; the others reopen their form.
+		ui.login_method = job.method == .Local ? .Menu : job.method
 		ui.login_error = strings.clone(tr("Connect your signer again to sign in."))
 		ui.add_account_open = ui.account_ref != ""
 		auth_job_free(job); auth_job = nil
@@ -2555,9 +2668,98 @@ auth_wipe_finished :: proc(ui: ^Ui_State, client: ^marmot.Client, account: strin
 
 @(private = "file")
 auth_connect :: proc(job: ^Auth_Job) {
+	auth_stage_set(job, .Connect_Signer)
 	user: cstring
 	if marmot.nip46_connect(job.session, &user) != .OK {job.err = marmot.last_error(); return}
 	job.hex = strings.clone(string(user)); marmot.string_free(user)
+}
+
+@(private)
+auth_nip46_login :: proc(job: ^Auth_Job) {
+	if job.previous_session != nil {
+		nip46_account_free(job.previous_session)
+		job.previous_session = nil
+	}
+	// MDK keeps an account's prior NIP-46 session in its own registry even
+	// after nip46_cancel and nip46_free, so replacing a signer must detach
+	// the old session first or nip46_login fails with "remote signer is busy".
+	if job.hex != "" {
+		account := strings.clone_to_cstring(job.hex, context.temp_allocator)
+		remove_status := marmot.nip46_remove(job.client, account)
+		if remove_status != .OK && remove_status != .UNKNOWN_ACCOUNT {
+			job.err = marmot.last_error()
+			return
+		}
+	}
+	// MDK persists the verified session; nothing goes to the vault.
+	summary: ^marmot.Account_Summary
+	status := marmot.nip46_login(
+		job.client,
+		job.session,
+		raw_data(ONBOARDING_RELAYS),
+		len(ONBOARDING_RELAYS),
+		raw_data(ONBOARDING_RELAYS),
+		len(ONBOARDING_RELAYS),
+		nil,
+		0,
+		&summary,
+	)
+	if status != .OK {
+		job.err = marmot.last_error()
+		auth_check_unlinked(job, status, job.err)
+		return
+	}
+	delete(job.hex); job.hex = strings.clone(string(summary.account_id_hex))
+	marmot.account_summary_free(summary)
+	// If this account previously signed through a local NIP-5F daemon, drop
+	// its vault entry so boot restores the new NIP-46 session instead.
+	local_signer_remove(job.hex)
+}
+
+// The signer asks which account to give White Noise, then may prompt again
+// for what login signs. The hello carries the secret this signer issued
+// for an earlier account, so it knows White Noise.
+@(private = "file")
+auth_local :: proc(job: ^Auth_Job) {
+	known := local_signer_secret(job.local_path)
+	defer {mem.zero_slice(transmute([]u8)known); delete(known)}
+	config := local_signer_config(job.local_path, known)
+	defer local_signer_config_wipe(&config)
+	identity: ^marmot.Local_Signer_Identity
+	status := marmot.local_signer_public_key(&config, &identity)
+	if status != .OK {job.err = local_signer_error(status, job.local_name); return}
+	defer marmot.local_signer_identity_free(identity)
+	job.hex = strings.clone(string(identity.public_key_hex))
+	// Backing out during the prompt ends it; one answered just as the
+	// user backed out creates nothing either.
+	if sync.atomic_load(&job.cancelled) {return}
+	auth_stage_set(job, .Sign_In)
+	issued := identity.secret != nil ? string(identity.secret) : ""
+	if issued != "" {
+		local_signer_config_wipe(&config)
+		config = local_signer_config(job.local_path, issued)
+	}
+	summary: ^marmot.Account_Summary
+	status = marmot.local_signer_login(
+		job.client,
+		&config,
+		identity.public_key_hex,
+		raw_data(ONBOARDING_RELAYS),
+		len(ONBOARDING_RELAYS),
+		raw_data(ONBOARDING_RELAYS),
+		len(ONBOARDING_RELAYS),
+		nil,
+		0,
+		&summary,
+	)
+	if status != .OK {
+		job.err = local_signer_error(status, job.local_name)
+		auth_check_unlinked(job, status, job.err)
+		return
+	}
+	marmot.account_summary_free(summary)
+	auth_stage_set(job, .Save_Signer)
+	job.local_saved = local_signer_save(job.hex, job.local_path, job.local_name, issued)
 }
 
 start_auth :: proc(
@@ -2576,8 +2778,13 @@ start_auth :: proc(
 	auth_job.client = client
 	auth_job.nsec = strings.clone(nsec)
 	auth_job.method = method
-	if auth_job.method == .Import {
+	if auth_job.method == .Import || auth_job.method == .Local {
 		for account in ui.accounts {append(&auth_job.prior_accounts, strings.clone(account.id_hex))}
+	}
+	if auth_job.method == .Local {
+		auth_job.stage = .Approve_Local
+		auth_job.local_path = strings.clone(local_signer_path)
+		auth_job.local_name = strings.clone(local_signer_name)
 	}
 	auth_job.session = session
 	// A remote session first waits on the card for its permission review.
@@ -2593,6 +2800,7 @@ auth_allow :: proc() {
 		return
 	}
 	auth_job.reviewing = false
+	auth_stage_set(auth_job, .Approve_Remote)
 	auth_thread = thread.create(auth_worker)
 	auth_thread.data = auth_job
 	thread.start(auth_thread)
@@ -2614,6 +2822,7 @@ auth_create_start :: proc(ui: ^Ui_State, name: string) {
 	auth_job.consent_rect = {}
 	delete(auth_job.err); auth_job.err = ""
 	auth_job.starter_phase = .Create
+	auth_stage_set(auth_job, .Create_Account)
 	auth_thread = thread.create(auth_worker)
 	auth_thread.data = auth_job
 	thread.start(auth_thread)
@@ -2646,11 +2855,15 @@ drain_auth :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if job.cancelled && job.session == nil {
 		auth_job = nil
 		defer auth_job_free(job)
-		if job.method == .Import && job.hex != "" {
+		// Backing out leaves an account that already existed intact, and
+		// signs a new one out again.
+		created :=
+			job.method == .Import || (job.method == .Local && auth_stage(job) == .Save_Signer)
+		if created && job.hex != "" {
 			known := false
 			for id in job.prior_accounts {if id == job.hex {known = true; break}}
 			if !known {
-				// Back leaves an imported identity's existing data intact.
+				// Back leaves the identity's existing data intact.
 				account_job_start(
 					account_job_new(ui, client, .Sign_Out, job.hex, sign_out_intent = .Back),
 				)
@@ -2699,6 +2912,7 @@ drain_auth :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				job.previous_session = previous
 			}
 			job.remote_login = true
+			auth_stage_set(job, .Sign_In)
 			auth_thread = thread.create(
 				auth_worker,
 			); auth_thread.data = job; thread.start(auth_thread)
@@ -2738,7 +2952,9 @@ drain_auth :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		login_pair_clear(ui)
 		return
 	}
+	if job.method == .Local {local_signer_adopt(job.hex, job.local_name)}
 	if job.session != nil {
+		local_signer_forget(job.hex)
 		item := new(
 			Nip46_Account,
 		); item.account = strings.clone(job.hex); item.client = client; item.registered = true; append(&nip46_accounts, item)
@@ -2747,4 +2963,13 @@ drain_auth :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	login_pair_clear(ui)
 	finish_auth(ui, client, job.hex)
 	if job.first_import && ui.account_ref == job.hex {devices_first_import(ui)}
+	if job.method == .Local && !job.local_saved {
+		set_status(
+			ui,
+			tr(
+				"You're signed in, but the signer record couldn't be saved in the encrypted vault. Sign in again after you restart White Noise.",
+			),
+			.Error,
+		)
+	}
 }

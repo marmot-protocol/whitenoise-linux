@@ -24,7 +24,7 @@ native_key() {
 }
 native_compile_key() {
   # Static vendor archives do not link shared libraries. OpenBSD reorders
-  # libc and libcrypto at boot, without changing compilation inputs.
+  # shared libraries at boot, without changing compilation inputs.
   build_cache_key "$NATIVE_COMPILE_ENV $1" "$HERE/scripts/build.sh" "${@:2}"
 }
 native_odin_build() {
@@ -34,6 +34,7 @@ native_odin_build() {
   local -a options=() args=() libraries=()
   case "$mode" in
   speed) options=(-o:speed) ;;
+  local) options=(-o:none -thread-count:6) ;;
   default) ;;
   *)
     echo "Unknown Odin optimization mode: $mode" >&2
@@ -126,7 +127,13 @@ native_env() {
       inputs+=("$dir/usr/lib/$file.tbd")
     done
   fi
-  for module in libcurl cairo libwebp libarchive poppler-glib fontconfig freetype2 sdl3 gio-2.0 glib-2.0 libavformat libavcodec libavutil libswresample libcrypto webkit2gtk-4.1 mpv; do
+  local cc_lib_dirs=() cxx_lib_dirs=() search_line
+  search_line="$(cc -print-search-dirs 2>/dev/null | sed -n 's/^libraries: =*//p')"
+  IFS=: read -r -a cc_lib_dirs <<<"$search_line"
+  search_line="$(c++ -print-search-dirs 2>/dev/null | sed -n 's/^libraries: =*//p')"
+  IFS=: read -r -a cxx_lib_dirs <<<"$search_line"
+  local seen_libs=" "
+  for module in libcurl cairo libwebp libarchive poppler-glib fontconfig freetype2 sdl3 gio-2.0 glib-2.0 libavformat libavcodec libavutil libswresample mpv; do
     if pkg-config --exists "$module"; then
       flags+=("$module $(pkg-config --modversion "$module"): $(pkg-config --cflags --libs "$module")")
       dir="$(pkg-config --variable=includedir "$module")"
@@ -141,8 +148,15 @@ native_env() {
             if [ -f "$file" ]; then link_inputs+=("$file"); fi
           done
         done
-        for file in "$(cc -print-file-name="lib${word#-l}.so")" "$(cc -print-file-name="lib${word#-l}.a")" "$(cc -print-file-name="lib${word#-l}.dylib")"; do
-          if [ -f "$file" ]; then link_inputs+=("$file"); fi
+        case "$seen_libs" in
+        *" $word "*) continue ;;
+        esac
+        seen_libs+="$word "
+        for dir in "${cc_lib_dirs[@]}"; do
+          [ -n "$dir" ] || continue
+          for file in "$dir/lib${word#-l}.so" "$dir/lib${word#-l}.a" "$dir/lib${word#-l}.dylib"; do
+            if [ -f "$file" ]; then link_inputs+=("$file"); fi
+          done
         done
       done
     fi
@@ -157,15 +171,20 @@ native_env() {
   dir="$(cc -print-resource-dir 2>/dev/null || true)"
   if [ -n "$dir" ] && [ -d "$dir/include" ]; then inputs+=("$dir/include"); fi
   for word in libc.so libc.so.6 libm.so libm.so.6 libpthread.so libdl.so libc++.so libc++abi.so libstdc++.so libstdc++.so.6 libgcc.a libgcc_s.so; do
-    file="$(c++ -print-file-name="$word")"
-    if [ -f "$file" ]; then link_inputs+=("$file"); fi
-    for dir in "${link_dirs[@]}"; do
+    for dir in "${cxx_lib_dirs[@]}" "${link_dirs[@]}"; do
       if [ -n "$dir" ] && [ -f "$dir/$word" ]; then link_inputs+=("$dir/$word"); fi
     done
   done
   NATIVE_COMPILE_ENV="$(build_cache_key "$(uname -sm); $(cc --version); $(c++ --version); $(odin version); ${flags[*]}; ${link_inputs[*]}; ${CC:-}; ${CXX:-}; ${AR:-}; ${CFLAGS:-}; ${CXXFLAGS:-}; ${CPPFLAGS:-}; ${LDFLAGS:-}; ${LIBRARY_PATH:-}; ${CPATH:-}; ${C_INCLUDE_PATH:-}; ${CPLUS_INCLUDE_PATH:-}; ${SDKROOT:-}; ${MACOSX_DEPLOYMENT_TARGET:-}" "${inputs[@]}")"
   NATIVE_ENV="$(build_cache_key "$NATIVE_COMPILE_ENV" "${link_inputs[@]}")"
 }
+# A watcher and a local build share the same helper and stamp paths.
+# Fetch and cross builds call this script again with "sources".
+if [[ $OSTYPE == linux* && ${1:-} != fetch && ( -z ${WN_TARGET:-} || ${1:-} == sources ) ]] && command -v flock >/dev/null; then
+  mkdir -p "$HERE/build"
+  exec {stage_fd}>"$HERE/build/native.lock"
+  flock "$stage_fd"
+fi
 # Regenerate before cross dispatch and sources/stage exits as well.
 bash "$HERE/scripts/observability.sh"
 # OpenBSD's coreutils package installs GNU sha256sum as gsha256sum; its own
@@ -200,7 +219,8 @@ if [ "${1:-}" = fetch ]; then
     bash "$HERE/scripts/fetch.sh" sparkle >/dev/null
   fi
   # Inside vendor/mdk so rustup, when present, installs the pinned toolchain.
-  (cd "$HERE/vendor/mdk" && cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')")
+  (cd "$HERE/vendor/mdk" && cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')" &&
+    cargo fetch --locked --manifest-path "$HERE/svg-decoder/Cargo.toml" --target "$(rustc -vV | sed -n 's/^host: //p')")
   exit 0
 fi
 # Cross builds share source pins and assets, but never stage host objects.
@@ -208,6 +228,20 @@ if [ -n "${WN_TARGET:-}" ] && [ "${1:-}" != sources ]; then
   exec bash "$HERE/scripts/cross-build.sh" "$WN_TARGET"
 fi
 bash "$HERE/scripts/version.sh" >/dev/null
+CROP="$HERE/vendor/crop-circles"
+LOCAL_STAMP="$HERE/build/local-stage.stamp"
+LOCAL_INPUTS=""
+if [[ ( ${1:-} == local || ${1:-} == dev-stage || ${1:-} == stage ) && -z ${CI:-} && $OSTYPE == linux* ]]; then
+  source "$HERE/scripts/local-stage.sh"
+  LOCAL_INPUTS="$(local_stage_inputs)"
+  if [[ $1 != stage ]] && local_stage_fresh "$1"; then
+    if [[ $1 == dev-stage ]]; then exit 0; fi
+    source "$HERE/scripts/build-app.sh"
+    exit 0
+  fi
+fi
+# A failed or partial restage must not leave the shortcut usable.
+rm -f "$LOCAL_STAMP"
 # Runtime sources are ordinary pinned build inputs, not the opt-in model.
 if [ "$(uname -s)" = Linux ]; then
   bash "$HERE/scripts/build-translation.sh" sources
@@ -240,8 +274,10 @@ MDK_PATCHES=(
   "$HERE/patches/mdk-thread-send-context.patch"
   "$HERE/patches/mdk-legacy-thread-polls.patch"
   "$HERE/patches/mdk-default-indexer.patch"
-  "$HERE/patches/mdk-folder-chat-facts.patch"
   "$HERE/patches/mdk-native-epoch-events.patch"
+  "$HERE/patches/mdk-local-signer.patch"
+  "$HERE/patches/mdk-client-call-observer.patch"
+  "$HERE/patches/mdk-hold-invite-media.patch"
 )
 
 if [ ! -d "$MDK" ]; then
@@ -314,7 +350,9 @@ if [ "${1:-}" != sources ]; then
     export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR="$MDK_CARGO_TARGET"
     # GCC folds SQLCipher's TLS seed into overflowing relocations (sqlcipher#600).
     export CC="${CC:-clang}"
-    env "${RUST_ENV[@]}" cargo build --release --locked -p marmot-c --features "${MDK_FEATURES[*]}"
+    # marmot-c is an rlib by default. Keep `lib` beside staticlib: without it
+    # Cargo applies thin LTO and the archive's bytes differ from MDK's release.
+    env "${RUST_ENV[@]}" cargo rustc --release --locked -p marmot-c --lib --crate-type staticlib,lib --features "${MDK_FEATURES[*]}"
     mkdir -p "$BUNDLE/lib"
     archive="$MDK_CARGO_TARGET/release/libmarmot_c.a"
     if ! cmp -s "$archive" "$BUNDLE/lib/libmarmot_c.a"; then cp "$archive" "$BUNDLE/lib/libmarmot_c.a"; fi
@@ -370,19 +408,19 @@ if [ "$(uname -s)" = OpenBSD ] && [ "${1:-}" != sources ]; then
     cmake --install "$HERE/build/sdl-cmake"
     build_cache_store "$SDL_STAMP" "$HERE/build/sdl/stamp" "$HERE/build/sdl/lib/libSDL3.a" "$HERE/build/sdl/include"
   fi
-  SANDBOX_KEY="$(native_key 'sandbox O2 PIC pthread' "$HERE/app/main_sandbox.c" "$HERE/app/tool_broker.c" "$HERE/app/helper_broker.c")"
+  SANDBOX_KEY="$(native_key 'sandbox O2 PIC pthread' "$HERE/app/main_sandbox.c" "$HERE/app/tool_broker.c" "$HERE/app/helper_broker.c" "$HERE/app/notify.c")"
   if ! build_cache_fresh "$SANDBOX_KEY" "$HERE/build/sandbox.stamp" "$HERE/build/libwnsandbox.a"; then
     rm -f "$HERE/build/sandbox.stamp" "$HERE/build/libwnsandbox.a"
     cc -O2 -fPIC -pthread -c "$HERE/app/main_sandbox.c" -o "$HERE/build/main_sandbox.o"
     cc -O2 -fPIC -pthread -c "$HERE/app/tool_broker.c" -o "$HERE/build/tool_broker.o"
     cc -O2 -fPIC -c "$HERE/app/helper_broker.c" -o "$HERE/build/helper_broker.o"
-    ar rcs "$HERE/build/libwnsandbox.a" "$HERE/build/main_sandbox.o" "$HERE/build/tool_broker.o" "$HERE/build/helper_broker.o"
+    cc -c -O2 -fPIC $(pkg-config --cflags gio-2.0) "$HERE/app/notify.c" -o "$HERE/build/notify.o"
+    ar rcs "$HERE/build/libwnsandbox.a" "$HERE/build/main_sandbox.o" "$HERE/build/tool_broker.o" "$HERE/build/helper_broker.o" "$HERE/build/notify.o"
     build_cache_store "$SANDBOX_KEY" "$HERE/build/sandbox.stamp" "$HERE/build/libwnsandbox.a"
   fi
 fi
 
 # Local LifeHash avatars. The relay's Git server does not support shallow clones.
-CROP="$HERE/vendor/crop-circles"
 CROP_PIN="$(pin crop-circles)"
 if [ ! -d "$CROP" ]; then
   git clone https://relay.cyberguy.fyi/npub1ven4zk8xxw873876gx8y9g9l9fazkye9qnwnglcptgvfwxmygscqsxddfh/crop-circles.git "$CROP"
@@ -426,13 +464,14 @@ if [ "${1:-}" != sources ]; then
     build_cache_store "$WS_KEY" "$HERE/build/ws/stamp" "$HERE/build/libwnws.a"
   fi
   if [ "$(uname -s)" = Linux ]; then
-    TRAY_KEY="$(native_key "StatusNotifier O2 PIC staging=${WN_STAGING:-0}" "$HERE/app/tray.c")"
+    TRAY_KEY="$(native_key "StatusNotifier and desktop alerts O2 PIC staging=${WN_STAGING:-0}" "$HERE/app/tray.c" "$HERE/app/notify.c")"
     if ! build_cache_fresh "$TRAY_KEY" "$HERE/build/tray.stamp" "$HERE/build/libwntray.a"; then
       rm -f "$HERE/build/tray.stamp"
       TRAY_FLAGS=()
       if [ "${WN_STAGING:-0}" = 1 ]; then TRAY_FLAGS+=(-DWN_STAGING); fi
       cc -c -O2 -fPIC -Wall -Wextra "${TRAY_FLAGS[@]}" $(pkg-config --cflags gio-2.0) "$HERE/app/tray.c" -o "$HERE/build/tray.o"
-      ar rcs "$HERE/build/libwntray.a" "$HERE/build/tray.o"
+      cc -c -O2 -fPIC -Wall -Wextra $(pkg-config --cflags gio-2.0) "$HERE/app/notify.c" -o "$HERE/build/notify.o"
+      ar rcs "$HERE/build/libwntray.a" "$HERE/build/tray.o" "$HERE/build/notify.o"
       build_cache_store "$TRAY_KEY" "$HERE/build/tray.stamp" "$HERE/build/libwntray.a"
     fi
   fi
@@ -462,7 +501,7 @@ if [ "${1:-}" != sources ]; then
     build_cache_store "$MATH_KEY" "$HERE/build/math/stamp" "$HERE/build/libwnmath.a"
   fi
 
-  # Parent/child IPC is shared by speech and the webxdc host.
+  # Parent/child IPC is used by the speech helpers.
   IPC_KEY="$(native_key 'IPC O2 PIC pthread' "$HERE/app/helper_ipc.c")"
   if ! build_cache_fresh "$IPC_KEY" "$HERE/build/ipc.stamp" "$HERE/build/libwnipc.a"; then
     rm -f "$HERE/build/ipc.stamp" "$HERE/build/libwnipc.a"
@@ -485,14 +524,6 @@ if [ "${1:-}" != sources ]; then
     cc -c -O2 -fPIC -Wall -Wextra "$HERE/app/timestamp.c" -o "$HERE/build/timestamp.o"
     ar rcs "$HERE/build/libwntimestamp.a" "$HERE/build/timestamp.o"
     build_cache_store "$TIMESTAMP_KEY" "$HERE/build/timestamp.stamp" "$HERE/build/libwntimestamp.a"
-  fi
-  IMAGE_ODIN="$(env -u ODIN_ROOT odin root)"
-  IMAGE_KEY="$(native_key 'image O2 Wall Wextra webp m' "$HERE/app/image.c" "${IMAGE_ODIN%/}/vendor/stb/src")"
-  if ! build_cache_fresh "$IMAGE_KEY" "$HERE/build/image.stamp" "$HERE/build/wn-image"; then
-    rm -f "$HERE/build/image.stamp" "$HERE/build/wn-image"
-    cc -O2 -Wall -Wextra -I"${IMAGE_ODIN%/}/vendor/stb/src" "$HERE/app/image.c" \
-      $(pkg-config --cflags --libs libwebp) -lm -o "$HERE/build/wn-image"
-    build_cache_store "$IMAGE_KEY" "$HERE/build/image.stamp" "$HERE/build/wn-image"
   fi
   ARCHIVE_KEY="$(native_key 'archive O2 Wall Wextra libarchive' "$HERE/app/archive.c")"
   if ! build_cache_fresh "$ARCHIVE_KEY" "$HERE/build/archive.stamp" "$HERE/build/wn-archive"; then
@@ -555,36 +586,22 @@ if [ "${1:-}" != sources ]; then
   if [ "$(uname -s)" = Linux ]; then
     bash "$HERE/scripts/build-tts.sh"
     TTS="$HERE/vendor/sherpa-onnx"
+    TTS_LIB_KEY="$(build_cache_key tts-lib "$TTS/include" "$TTS/lib")"
     for speech in tts stt; do
-      SPEECH_KEY="$(native_key "speech $speech O2 Wall Wextra sdl3 curl glib av crypto pthread m ORIGIN/tts-lib" "$HERE/app/$speech.c" "$HERE/build/libwnipc.a" "$TTS/include" "$TTS/lib")"
+      SPEECH_PKGS=(sdl3 libcurl glib-2.0)
+      if [ "$speech" = stt ]; then SPEECH_PKGS+=(libavformat libavcodec libavutil libswresample); fi
+      SPEECH_KEY="$(native_key "speech $speech O2 Wall Wextra ${SPEECH_PKGS[*]} pthread m ORIGIN/tts-lib $TTS_LIB_KEY" "$HERE/app/$speech.c" "$HERE/build/libwnipc.a")"
       if ! build_cache_fresh "$SPEECH_KEY" "$HERE/build/$speech.stamp" "$HERE/build/wn-$speech"; then
         rm -f "$HERE/build/$speech.stamp" "$HERE/build/wn-$speech"
         cc -O2 -Wall -Wextra -I"$TTS/include" "$HERE/app/$speech.c" "$HERE/build/libwnipc.a" \
           -L"$TTS/lib" -lsherpa-onnx-c-api -Wl,-rpath,'$ORIGIN/tts-lib' \
-          $(pkg-config --cflags --libs sdl3 libcurl glib-2.0 libavformat libavcodec libavutil libswresample libcrypto) -pthread -lm -o "$HERE/build/wn-$speech"
+          $(pkg-config --cflags --libs "${SPEECH_PKGS[@]}") -pthread -lm -o "$HERE/build/wn-$speech"
         build_cache_store "$SPEECH_KEY" "$HERE/build/$speech.stamp" "$HERE/build/wn-$speech"
       fi
     done
     bash "$HERE/scripts/build-translation.sh"
   fi
 
-  # wn-webview: the process that runs a webxdc app offscreen and hands
-  # the app its pixels through shared memory. Optional: without
-  # webkit2gtk-4.1 there is no viewer, and .xdc attachments stay inert.
-  # OpenBSD never builds or runs the host, even with WebKit installed.
-  if [ "$(uname -s)" = OpenBSD ]; then
-    echo "==> webxdc apps are disabled on OpenBSD"
-  elif pkg-config --exists webkit2gtk-4.1 2>/dev/null; then
-    WEBVIEW_KEY="$(native_key 'webview O2 pthread webkit2gtk-4.1' "$HERE/app/webview.c" "$HERE/build/libwnipc.a")"
-    if ! build_cache_fresh "$WEBVIEW_KEY" "$HERE/build/webview.stamp" "$HERE/build/wn-webview"; then
-      rm -f "$HERE/build/webview.stamp" "$HERE/build/wn-webview"
-      cc -O2 "$HERE/app/webview.c" "$HERE/build/libwnipc.a" -pthread -o "$HERE/build/wn-webview" \
-        $(pkg-config --cflags --libs webkit2gtk-4.1)
-      build_cache_store "$WEBVIEW_KEY" "$HERE/build/webview.stamp" "$HERE/build/wn-webview"
-    fi
-  else
-    echo "==> webkit2gtk-4.1 not found: webxdc apps will not run"
-  fi
 fi
 
 # Emoji tiles, catalog and pixel packs are generated once by maintainers.
@@ -678,12 +695,33 @@ if [ "${1:-}" = sources ]; then
   exit 0
 fi
 
+# resvg draws SVG attachments inside wn-image (svg-decoder/lib.rs) and embeds
+# the Liberation faces staged above. Cargo runs from vendor/mdk so rustup
+# selects MDK's pinned toolchain; it shares MDK's compiler-isolated target
+# directory and checks freshness itself on every run.
+(cd "$MDK" && export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR="$MDK_CARGO_TARGET" &&
+  cargo build --release --locked --manifest-path "$HERE/svg-decoder/Cargo.toml")
+SVG_LIB="$MDK_CARGO_TARGET/release/libwn_svg.a"
+# What Rust's standard library needs beside libc.
+case "$(uname -s)" in
+Linux) SVG_LINK=(-pthread -ldl -lm) ;;
+OpenBSD) SVG_LINK=(-pthread -lm -lc++abi) ;;
+*) SVG_LINK=(-lm) ;;
+esac
+IMAGE_ODIN="$(env -u ODIN_ROOT odin root)"
+IMAGE_KEY="$(native_key "image O2 Wall Wextra webp resvg ${SVG_LINK[*]}" "$HERE/app/image.c" "${IMAGE_ODIN%/}/vendor/stb/src" "$SVG_LIB")"
+if ! build_cache_fresh "$IMAGE_KEY" "$HERE/build/image.stamp" "$HERE/build/wn-image"; then
+  rm -f "$HERE/build/image.stamp" "$HERE/build/wn-image"
+  cc -O2 -Wall -Wextra -I"${IMAGE_ODIN%/}/vendor/stb/src" "$HERE/app/image.c" "$SVG_LIB" \
+    $(pkg-config --cflags --libs libwebp) "${SVG_LINK[@]}" -o "$HERE/build/wn-image"
+  build_cache_store "$IMAGE_KEY" "$HERE/build/image.stamp" "$HERE/build/wn-image"
+fi
+
 # The Linux odin release ships vendor/stb and vendor/cgltf without their
 # built .a archives (sdlrl needs stb truetype + image, the mesh helper
 # needs cgltf). When either is missing, build them inside a private
 # ODIN_ROOT that symlinks the real install and swaps in writable copies
-# of those two vendor dirs. OpenBSD always takes the overlay: its bindings
-# name the archives for Linux only (below).
+# of those two vendor dirs. OpenBSD also needs private core and SDL bindings.
 SYS_ODIN="$(env -u ODIN_ROOT odin root)"
 SYS_ODIN="${SYS_ODIN%/}"
 ODIN_SYS_KEY="$(native_compile_key 'Odin overlay stb cgltf' "$SYS_ODIN/base" "$SYS_ODIN/core" "$SYS_ODIN/shared" "$SYS_ODIN/vendor/stb" "$SYS_ODIN/vendor/cgltf" "$SYS_ODIN/vendor/sdl3" "$HERE"/patches/odin-openbsd-*.patch)"
@@ -711,14 +749,11 @@ if [ ! -f "$SYS_ODIN/vendor/stb/lib/stb_truetype.a" ] || [ ! -f "$SYS_ODIN/vendo
     done
     ODIN_ROOT="$OVERLAY" "$OVERLAY/vendor/stb/src/build_stb.sh"
     ODIN_ROOT="$OVERLAY" "$OVERLAY/vendor/cgltf/src/build_cgltf.sh"
-    # The bindings pick ../lib/*.a `when ODIN_OS == .Linux` and otherwise
-    # fall back to system:stb_image etc., which no OpenBSD package ships.
-    # build_*.sh build the same ELF archives there; point OpenBSD at them.
+    # Unlike stb, cgltf only selects the local ELF archive on Linux.
     if [ "$(uname -s)" = OpenBSD ]; then
-      for binding in "$OVERLAY"/vendor/stb/*/*.odin "$OVERLAY"/vendor/cgltf/*.odin; do
-        sed 's/when ODIN_OS == \.Linux$/when ODIN_OS == .Linux || ODIN_OS == .OpenBSD/' "$binding" >"$binding.tmp"
-        mv "$binding.tmp" "$binding"
-      done
+      binding="$OVERLAY/vendor/cgltf/cgltf.odin"
+      sed 's/when ODIN_OS == \.Linux$/when ODIN_OS == .Linux || ODIN_OS == .OpenBSD/' "$binding" >"$binding.tmp"
+      mv "$binding.tmp" "$binding"
     fi
   fi
   ODIN_ROOT_ARG=(ODIN_ROOT="$OVERLAY")
@@ -747,9 +782,7 @@ if [ "$(uname -s)" = OpenBSD ]; then
     >"$OVERLAY/vendor/sdl3/sdl3__foreign.odin"
   # OpenBSD has no O_EXEC: Odin's pre-open would require read permission,
   # allowing writable hardlinks to helpers. Probe execute permission instead.
-  # Odin's OpenBSD futex waits also panic on EAGAIN, EINTR and ECANCELED,
-  # which the kernel returns for ordinary lost races and signals, and read
-  # the 32-bit errno as 64 bits. Patch private copies of core/os and core/sync.
+  # OpenBSD's __errno returns a pointer to a 32-bit C int, not a 64-bit Odin int.
   if [ -L "$OVERLAY/core" ]; then
     rm "$OVERLAY/core"
     mkdir -p "$OVERLAY/core"
@@ -798,63 +831,31 @@ NES_ODIN_KEY="$(native_key "nes Odin speed $ODIN_LINK_ENV" "$HERE/nes-decoder" "
 native_odin_build wn-nes "$HERE/nes-decoder" "$ACTIVE_ODIN" speed "$NES_OBJECT_KEY" "$NES_ODIN_KEY"
 
 # The dev host builds a reloadable library after staging these same inputs.
-if [ "${1:-}" = stage ]; then
+if [[ ${1:-} == stage || ${1:-} == dev-stage ]]; then
+  if [[ -n $LOCAL_INPUTS ]]; then local_stage_store stage; fi
   exit 0
 fi
 
 # Remove the previous binaries first: overwriting one that is still
 # mapped by a running instance leaves a half-written file whose next
 # run segfaults in libc's init, long before main.
+MARMOT_LIB_KEY="$(build_cache_key marmot-lib "$BUNDLE/lib/libmarmot_c.a")"
 SMOKE_ODIN="$(odin root)"
-SMOKE_OBJECT_KEY="$(native_compile_key "smoke Odin default $SMOKE_ODIN" "$SMOKE_ODIN/base" "$SMOKE_ODIN/core" "$SMOKE_ODIN/shared" "$HERE/tests/smoke" "$HERE/marmot")"
-SMOKE_KEY="$(native_key "smoke Odin default $ODIN_SYS_KEY ${ODIN_ROOT:-}" "$SMOKE_ODIN/base" "$SMOKE_ODIN/core" "$HERE/tests/smoke" "$HERE/marmot" "$BUNDLE/lib/libmarmot_c.a")"
+SMOKE_ODIN_KEY="$(build_cache_key "smoke odin $SMOKE_ODIN" "$SMOKE_ODIN/base" "$SMOKE_ODIN/core" "$SMOKE_ODIN/shared")"
+SMOKE_OBJECT_KEY="$(native_compile_key "smoke Odin default $SMOKE_ODIN_KEY" "$HERE/tests/smoke" "$HERE/marmot")"
+SMOKE_KEY="$(native_key "smoke Odin default $ODIN_SYS_KEY $SMOKE_ODIN_KEY $MARMOT_LIB_KEY ${ODIN_ROOT:-}" "$HERE/tests/smoke" "$HERE/marmot")"
 native_odin_build smoke "$HERE/tests/smoke" "$SMOKE_ODIN" default "$SMOKE_OBJECT_KEY" "$SMOKE_KEY"
-# -o:speed: the STL orbit path needs it (200k tris: 20ms/step at
-# -o:minimal vs 3.4ms; 60fps budget is 16.6ms).
-APP_LIBS=("$BUNDLE/lib/libmarmot_c.a" "$HERE/build/libwnipc.a" "$HERE/build/libwndecoder.a" "$HERE/build/libwntimestamp.a" "$HERE/build/libwnws.a")
-case "$(uname -s)" in
-Linux)
-  lld="$(clang -print-prog-name=ld.lld)"
-  if [ ! -x "$lld" ]; then
-    echo 'Install LLD to build the native Linux app.' >&2
-    exit 1
-  fi
-  # Keep Marmot's OpenSSL private. Pin the same LLD executable the cache hashes.
-  link_flags="-Wl,--exclude-libs=libmarmot_c.a --ld-path=\"$lld\""
-  # Put Flatpak's /app/lib SDL ahead of the SDK's older system SDL.
-  IFS=: read -ra lib_dirs <<<"${LIBRARY_PATH:-}"
-  for dir in "${lib_dirs[@]}"; do
-    if [ -n "$dir" ]; then
-      link_flags+=" -L\"$dir\""
-    fi
-  done
-  APP_ODIN_ARGS=(-use-separate-modules -linker:lld "-extra-linker-flags:$link_flags")
-  APP_LIBS+=("$HERE/build/libwnappimage.a" "$HERE/build/libwntray.a" "$(command -v clang)" "$lld")
-  ;;
-Darwin) APP_LIBS+=("$HERE/build/libwnsparkle.a") ;;
-OpenBSD) APP_LIBS+=("$HERE/build/libwnsandbox.a" "$HERE/build/sdl/lib/libSDL3.a") ;;
-esac
-if [ "${WN_STAGING:-0}" = 1 ]; then APP_ODIN_ARGS+=(-define:WN_STAGING=true); fi
-APP_INPUTS=("$HERE/app" "$HERE/marmot" "$HERE/lang" "$HERE/themes" "$CROP" "$HERE/vendor/common-passwords.txt" "$HERE/build/observability-tokens.toml")
-APP_OBJECT_KEY="$(native_compile_key "app Odin speed $ODIN_ENV" "${APP_INPUTS[@]}")"
-APP_KEY="$(native_key "app Odin speed $ODIN_LINK_ENV ${APP_ODIN_ARGS[*]}" "${APP_INPUTS[@]}" "${APP_LIBS[@]}")"
-native_odin_build app "$HERE/app" "$ACTIVE_ODIN" speed "$APP_OBJECT_KEY" "$APP_KEY" "${APP_ODIN_ARGS[@]}"
-# Unused imports: fatal in CI, a warning locally so a work-in-progress
-# import does not block a build.
-if ! env "${ODIN_ROOT_ARG[@]}" "$HERE/scripts/vet-imports.sh"; then
-  if [ -n "${CI:-}" ]; then
-    echo "==> unused imports in app/. Remove them." >&2
-    exit 1
-  fi
-  echo "==> warning: unused imports in app/ (fatal in CI)." >&2
+if [[ -n $LOCAL_INPUTS ]]; then
+  local_stage_store local
 fi
-
-echo "==> Done: $HERE/build/{smoke,app}"
+source "$HERE/scripts/build-app.sh"
+if [[ -n ${stage_fd:-} ]]; then exec {stage_fd}>&-; fi
 
 # `just test` also runs the app package's test procs, which is what CI
 # does after the build.
 if [ "${1:-}" = test ]; then
   bash "$HERE/tests/build-cache-test.sh"
+  bash "$HERE/tests/odin-report-test.sh"
   bash "$HERE/tests/version-test.sh"
   bash "$HERE/tests/mdk-patches-test.sh"
   bash "$HERE/tests/emoji-bundle-test.sh"
@@ -892,9 +893,12 @@ if [ "${1:-}" = test ]; then
     cc -O2 -Wall -Wextra "$HERE/tests/location-portal-test.c" \
       $(pkg-config --cflags --libs gio-2.0) -lm -o "$HERE/build/location-portal-test"
     "$HERE/build/location-portal-test" "$HERE/build/wn-location-test-helper"
+    cc -O2 -Wall -Wextra "$HERE/tests/notify-test.c" "$HERE/app/notify.c" \
+      $(pkg-config --cflags --libs gio-2.0) -o "$HERE/build/notify-test"
+    "$HERE/build/notify-test"
     cc -O2 -Wall -Wextra -I"$TTS/include" "$HERE/tests/stt-test.c" "$HERE/build/libwnipc.a" \
       -L"$TTS/lib" -lsherpa-onnx-c-api -Wl,-rpath,'$ORIGIN/tts-lib' \
-      $(pkg-config --cflags --libs sdl3 libcurl glib-2.0 libavformat libavcodec libavutil libswresample libcrypto) -pthread -lm -o "$HERE/build/stt-test"
+      $(pkg-config --cflags --libs sdl3 libcurl glib-2.0 libavformat libavcodec libavutil libswresample) -pthread -lm -o "$HERE/build/stt-test"
     "$HERE/build/stt-test"
   fi
   cc -O2 -Wall -Wextra "$HERE/tests/speech-decode-test.c" "$HERE/app/helper_ipc.c" \
@@ -904,5 +908,7 @@ if [ "${1:-}" = test ]; then
   WN_ODIN_TEST_BUILD_KEY="$(build_cache_key "$APP_OBJECT_KEY $APP_KEY" "$HERE/tests/odin.sh" "$HERE/tests/app" "$HERE/scripts/build-cache.sh")"
   export WN_ODIN_TEST_BUILD_KEY
   env "${ODIN_ROOT_ARG[@]}" "$HERE/tests/odin.sh" app --isolated
+  WN_TEST_MANIFEST="$HERE/build/odin-xchacha-debug.tsv" \
+    env "${ODIN_ROOT_ARG[@]}" "$HERE/tests/odin.sh" app -debug -o:none -- -tests:xchacha_known_answer
   SDL_VIDEODRIVER=dummy env "${ODIN_ROOT_ARG[@]}" "$HERE/tests/odin.sh" app/sdlrl
 fi

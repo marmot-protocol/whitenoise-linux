@@ -117,7 +117,7 @@ jobs:
       # Fail a hung test before the job deadline.
       - name: Build and test
         timeout-minutes: 60
-        run: scripts/build.sh test
+        run: bash scripts/native-check.sh
 
       - name: Name AppImage
         shell: bash

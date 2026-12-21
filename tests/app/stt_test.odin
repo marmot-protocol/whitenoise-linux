@@ -74,7 +74,7 @@ stt_draft_safety :: proc(t: ^testing.T) {
 		case 2:
 			ui.chats[0].group_id = "other"
 		case 3:
-			append(&ui.thread_stack, "other")
+			append(&ui.thread_stack, Thread_Root{id = "other", group = "group"})
 		case 6:
 			ui.account_ref = "other"
 		case 7:
