@@ -1881,7 +1881,8 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 			}
 
 			// GIPHY shares must not fall back to fetching a generic link preview.
-			gif_url := giphy_message_url(msg.body)
+			gif_credit: string
+			gif_url := giphy_message_url(msg.body, &gif_credit)
 			gh_cards_on = gif_url == ""
 			geo_owner = msg.id
 			rendition := g_ui != nil ? translation_lookup(g_ui, msg) : nil
@@ -1893,7 +1894,12 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 				!translated &&
 				!msg.deleted &&
 				gif_url != "" &&
-				giphy_message(index, giphy_load_id(msg.id, msg.group, gif_url), gif_url)
+				giphy_message(
+					index,
+					giphy_load_id(msg.id, msg.group, gif_url),
+					gif_url,
+					gif_credit,
+				)
 			replaced := giphy || translated
 			if !replaced && !msg.deleted && len(msg.secrets) == 0 {
 				if hex := bare_mention_hex(msg.body); link_cards_enabled() && len(hex) > 0 {

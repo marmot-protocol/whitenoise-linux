@@ -139,16 +139,19 @@ gif_valid :: proc(bytes: []u8) -> bool {
 	return w > 0 && h > 0 && w <= 4096 && h <= 4096 && w * h <= 4096 * 4096
 }
 
-// iOS shares a direct GIF URL followed by attribution, not an imeta attachment.
 @(private)
-giphy_message_url :: proc(body: string) -> string {
+giphy_message_url :: proc(body: string, credit: ^string = nil) -> string {
 	text := strings.trim_space(body)
 	if !strings.has_prefix(text, "https://") {return ""}
 	end, url, ok := url_at(text, 0)
-	if !ok ||
-	   end == len(text) ||
-	   text[end] > ' ' ||
-	   strings.trim_space(text[end:]) != "via GIPHY" {return ""}
+	if !ok || end == len(text) || text[end] > ' ' {return ""}
+	source := strings.trim_space(text[end:])
+	if source != "via GIPHY" {
+		prefix :: "via GIPHY · "
+		if !strings.has_prefix(source, prefix) ||
+		   len(strings.trim_space(source[len(prefix):])) == 0 ||
+		   strings.index_any(source, "\r\n") >= 0 {return ""}
+	}
 	host := url_host(url)
 	if host != "media.giphy.com" {
 		if !strings.has_prefix(host, "media") ||
@@ -162,6 +165,7 @@ giphy_message_url :: proc(body: string) -> string {
 	path := url[len("https://") + len(host):]
 	if cut := strings.index_any(path, "?#"); cut >= 0 {path = path[:cut]}
 	if !strings.has_prefix(path, "/media/") || !strings.has_suffix(path, ".gif") {return ""}
+	if credit != nil {credit^ = source}
 	return url
 }
 
@@ -197,7 +201,7 @@ giphy_load :: proc(url: string, source: External_Gif) {
 }
 
 @(private)
-giphy_message :: proc(index: u32, load_id: nendo.Id, url: string) -> bool {
+giphy_message :: proc(index: u32, load_id: nendo.Id, url, credit: string) -> bool {
 	if g_ui == nil {return false}
 	key := Media_Key{url, .Loop}
 	view, seen := video_views[key]
@@ -248,7 +252,7 @@ giphy_message :: proc(index: u32, load_id: nendo.Id, url: string) -> bool {
 		if hovered() {video_hover = view}
 	}
 	if nendo.box(nendo.id("MsgGiphySource", index))({}) {
-		nendo.text("via GIPHY", {font = FONT_BODY, size = 11, color = TEXT_LO})
+		nendo.text(credit, {font = FONT_BODY, size = 11, color = TEXT_LO})
 		if hovered() {link_hover = url}
 	}
 	return true
