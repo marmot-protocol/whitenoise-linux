@@ -28,6 +28,11 @@ when #config(WN_RELOAD, false) {
 	foreign import lib {MARMOT_ARCHIVE, "system:ws2_32", "system:bcrypt", "system:ntdll", "system:userenv", "system:advapi32", "system:secur32", "system:crypt32"}
 } else when ODIN_OS == .Darwin {
 	foreign import lib {MARMOT_ARCHIVE, "system:Security.framework", "system:CoreFoundation.framework", "system:SystemConfiguration.framework"}
+	foreign import system "system:System"
+	foreign system {
+		@(private = "file")
+		backtrace_symbols_fd :: proc "c" (frames: [^]trace.Capture_Entry, count, fd: i32) ---
+	}
 } else when ODIN_OS == .OpenBSD {
 	// dlopen lives in libc; Rust's std unwinds through libc++abi here.
 	foreign import lib {MARMOT_ARCHIVE, "system:m", "system:pthread", "system:c++abi"}
@@ -2796,12 +2801,17 @@ strict_observe :: proc "c" () {
 	key := hash.fnv64a(slice.to_bytes(bt.trace[:bt.len]))
 	if key in strict_seen {return}
 	strict_seen[key] = {}
-	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	fmt.eprintln("strict: marmot call on the UI thread")
-	lines, err := trace.resolve(bt, context.temp_allocator, context.temp_allocator)
-	if err != nil {
-		fmt.eprintfln("\tno backtrace: %s", trace.resolve_err_string(err))
-		return
+	when ODIN_OS == .Darwin {
+		// Odin's resolver requires Apple's private CoreSymbolication framework.
+		backtrace_symbols_fd(raw_data(bt.trace[:]), i32(bt.len), 2)
+	} else {
+		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+		lines, err := trace.resolve(bt, context.temp_allocator, context.temp_allocator)
+		if err != nil {
+			fmt.eprintfln("\tno backtrace: %s", trace.resolve_err_string(err))
+			return
+		}
+		trace.print(lines)
 	}
-	trace.print(lines)
 }
