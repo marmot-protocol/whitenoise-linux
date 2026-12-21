@@ -730,10 +730,15 @@ pic_cache_path :: proc(url: string) -> string {
 	return fmt.tprintf("%s/profile-%s.bin", media_cache_dir(), key)
 }
 
+@(private = "file")
+pic_fetch :: proc(url: string) -> []u8 {
+	return http_get(url, 32 << 20, 15, 50, true)
+}
+
 // Share the encrypted media cache and its clear action. Refresh mutable
 // URLs after a day; retain the last image when its server is unavailable.
 @(private)
-pic_load :: proc(url: string) -> []u8 {
+pic_load :: proc(url: string, fetch := pic_fetch) -> []u8 {
 	path := pic_cache_path(url)
 	cached: []u8
 	if sealed, err := os.read_entire_file(path, context.temp_allocator); err == nil {
@@ -745,7 +750,7 @@ pic_load :: proc(url: string) -> []u8 {
 			}
 		}
 	}
-	data := http_get(url, 32 << 20, 15, 50, true)
+	data := fetch(url)
 	if len(data) == 0 {
 		delete(data)
 		return cached
