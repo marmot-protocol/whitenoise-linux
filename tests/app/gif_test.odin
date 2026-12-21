@@ -70,6 +70,20 @@ gif_ios_message :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect(t, drawn, "iOS GIPHY shares must render the looping GIF")
+	android_url :: "https://media3.giphy.com/media/1DAAn44ky2RcigvaYc/giphy.gif"
+	credit :: "via GIPHY · Schoolyard TV"
+	video_views[Media_Key{android_url, .Loop}] = &view
+	nendo.begin()
+	message_row(1, Msg_Ui{body = android_url + "\n" + credit})
+	drawn = false
+	credited := false
+	for command in nendo.end(0) {
+		if command.kind == .Image && command.image.image == &view.tex {drawn = true}
+		if command.kind == .Text && command.text.text == credit {credited = true}
+	}
+	testing.expect(t, drawn && credited, "Android shares must show the GIF and creator")
+	testing.expect_value(t, giphy_message_url(android_url + "\n" + credit + "\nmore"), "")
+	testing.expect_value(t, giphy_message_url(android_url + "\nvia GIPHY · "), "")
 	for size in ([][2]i32{{0, 240}, {320, 0}, {-1, 240}, {320, -1}}) {
 		view.w, view.h = size[0], size[1]
 		nendo.begin()
@@ -145,7 +159,7 @@ giphy_load_controls :: proc(t: ^testing.T) {
 	append(&ui.chats, Chat_Row_Ui{group_id = "fixture"})
 	append(
 		&ui.messages,
-		Msg_Ui{id = "giphy", body = url + " via GIPHY"},
+		Msg_Ui{id = "giphy", body = url + "\nvia GIPHY · Schoolyard TV"},
 		Msg_Ui{id = "image", body = image_url},
 		Msg_Ui{id = "owned", mine = true},
 	)
