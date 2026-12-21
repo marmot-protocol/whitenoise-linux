@@ -426,15 +426,23 @@ load_settings :: proc(ui: ^Ui_State, mode: Settings_Load = .Session) {
 	}
 }
 
-// Skip values without storing object keys so a duplicate only invalidates
-// the folder whose bytes the real decoder reads below.
+// load_settings already checked the syntax. Walk tokens so a duplicate
+// key invalidates only the folder parsed from that slice.
 @(private = "file")
 settings_skip_json :: proc(p: ^json.Parser) -> bool {
-	allocator := p.allocator
-	p.allocator = mem.nil_allocator()
-	defer p.allocator = allocator
-	_, err := json.parse_value(p)
-	return err == nil
+	depth := 0
+	for {
+		#partial switch p.curr_token.kind {
+		case .Open_Brace, .Open_Bracket:
+			depth += 1
+		case .Close_Brace, .Close_Bracket:
+			depth -= 1
+		case .EOF:
+			return false
+		}
+		if _, err := json.advance_token(p); err != nil {return false}
+		if depth <= 0 {return depth == 0}
+	}
 }
 
 @(private = "file")
