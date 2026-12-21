@@ -263,20 +263,18 @@ RPATH=()
 # packaged ELF with one relative to its own place in the package.
 case "$SYSTEM" in
 Linux) SYSTEM_LIBS=(-pthread -ldl -lm) ;;
-Windows) SYSTEM_LIBS=(-lws2_32 -luserenv -lbcrypt -lntdll -ladvapi32 -lcrypt32 -liphlpapi -lsecur32 -lshell32 -lole32 -luuid -luser32 -lgdi32 -lsynchronization) ;;
+Windows) SYSTEM_LIBS=(-municode -lws2_32 -luserenv -lbcrypt -lntdll -ladvapi32 -lcrypt32 -liphlpapi -lsecur32 -lshell32 -lole32 -luuid -luser32 -lgdi32 -lsynchronization) ;;
 Darwin)
   SYSTEM_LIBS=(-framework Security -framework CoreFoundation -framework SystemConfiguration -framework Cocoa -lobjc -liconv -lresolv)
   RPATH=(-Wl,-rpath,@executable_path/../Frameworks)
   ;;
 esac
-HELPER_ENTRY=()
-if [ "$SYSTEM" = Windows ]; then HELPER_ENTRY=(-municode); fi
-LINK_ID="$C_ID ${SYSTEM_LIBS[*]} ${RPATH[*]} ${HELPER_ENTRY[*]}"
+LINK_ID="$C_ID ${SYSTEM_LIBS[*]} ${RPATH[*]}"
 FONT_KEY="$(cross_pkg_key freetype2)"
 KEY="$(cross_key "$LINK_ID font $FONT_KEY" "$HERE/app/font.c" "${APP_HEADERS[@]}")"
 if ! cross_fresh font "$KEY" "$OUT/wn-font$EXE"; then
   "$CC" "${CFLAGS[@]}" "$HERE/app/font.c" $(pkg-config --cflags --libs freetype2) \
-    "${HELPER_ENTRY[@]}" "${SYSTEM_LIBS[@]}" "${RPATH[@]}" -o "$OUT/wn-font$EXE"
+    "${SYSTEM_LIBS[@]}" "${RPATH[@]}" -o "$OUT/wn-font$EXE"
   cross_store font "$KEY" "$OUT/wn-font$EXE"
 fi
 ODIN_ROOT="$(env -u ODIN_ROOT odin root)"
@@ -287,27 +285,27 @@ KEY="$(cross_key "$LINK_ID image $IMAGE_KEY $STB_ID" "$HERE/app/image.c" "${APP_
 if ! cross_fresh image "$KEY" "$OUT/wn-image$EXE"; then
   "$CC" "${CFLAGS[@]}" -I"${ODIN_ROOT%/}/vendor/stb/src" "$HERE/app/image.c" "$SVG_ARCHIVE" \
     $(pkg-config --cflags --libs libwebp) -lm \
-    "${HELPER_ENTRY[@]}" "${SYSTEM_LIBS[@]}" "${RPATH[@]}" -o "$OUT/wn-image$EXE"
+    "${SYSTEM_LIBS[@]}" "${RPATH[@]}" -o "$OUT/wn-image$EXE"
   cross_store image "$KEY" "$OUT/wn-image$EXE"
 fi
 ARCHIVE_KEY="$(cross_pkg_key libarchive)"
 KEY="$(cross_key "$LINK_ID archive $ARCHIVE_KEY" "$HERE/app/archive.c" "${APP_HEADERS[@]}")"
 if ! cross_fresh archive "$KEY" "$OUT/wn-archive$EXE"; then
   "$CC" "${CFLAGS[@]}" "$HERE/app/archive.c" $(pkg-config --cflags --libs libarchive) \
-    "${HELPER_ENTRY[@]}" "${SYSTEM_LIBS[@]}" "${RPATH[@]}" -o "$OUT/wn-archive$EXE"
+    "${SYSTEM_LIBS[@]}" "${RPATH[@]}" -o "$OUT/wn-archive$EXE"
   cross_store archive "$KEY" "$OUT/wn-archive$EXE"
 fi
 PDF_KEY="$(cross_pkg_key poppler-glib cairo fontconfig)"
 KEY="$(cross_key "$LINK_ID pdf $PDF_KEY" "$HERE/app/pdf.c" "${APP_HEADERS[@]}")"
 if ! cross_fresh pdf "$KEY" "$OUT/wn-pdf$EXE"; then
   "$CC" "${CFLAGS[@]}" "$HERE/app/pdf.c" $(pkg-config --cflags --libs poppler-glib cairo fontconfig) -lm \
-    "${HELPER_ENTRY[@]}" "${SYSTEM_LIBS[@]}" "${RPATH[@]}" -o "$OUT/wn-pdf$EXE"
+    "${SYSTEM_LIBS[@]}" "${RPATH[@]}" -o "$OUT/wn-pdf$EXE"
   cross_store pdf "$KEY" "$OUT/wn-pdf$EXE"
 fi
 KEY="$(cross_key "$LINK_ID fbx" "$HERE/app/fbx_helper.c" "$HERE/app/fbx_shim.c" "${APP_HEADERS[@]}" "$HERE/vendor/ufbx/ufbx.h" "$OUT/fbx/ufbx.o")"
 if ! cross_fresh fbx "$KEY" "$OUT/wn-fbx$EXE"; then
   "$CC" "${CFLAGS[@]}" -I"$HERE/vendor/ufbx" "$HERE/app/fbx_helper.c" "$HERE/app/fbx_shim.c" \
-    "$OUT/fbx/ufbx.o" -lm "${HELPER_ENTRY[@]}" "${SYSTEM_LIBS[@]}" "${RPATH[@]}" -o "$OUT/wn-fbx$EXE"
+    "$OUT/fbx/ufbx.o" -lm "${SYSTEM_LIBS[@]}" "${RPATH[@]}" -o "$OUT/wn-fbx$EXE"
   cross_store fbx "$KEY" "$OUT/wn-fbx$EXE"
 fi
 TTS_LIBRARY="$TTS/lib/libsherpa-onnx-c-api.so"
@@ -323,7 +321,7 @@ for speech in tts stt; do
     "$CC" "${CFLAGS[@]}" -I"$TTS/include" "$HERE/app/$speech.c" "$OUT/libwnipc.a" \
       -L"$TTS/lib" -lsherpa-onnx-c-api \
       $(pkg-config --cflags --libs "${SPEECH_PKGS[@]}") \
-      "${HELPER_ENTRY[@]}" "${SYSTEM_LIBS[@]}" "${RPATH[@]}" -o "$OUT/wn-$speech$EXE"
+      "${SYSTEM_LIBS[@]}" "${RPATH[@]}" -o "$OUT/wn-$speech$EXE"
     cross_store "$speech" "$KEY" "$OUT/wn-$speech$EXE"
   fi
 done

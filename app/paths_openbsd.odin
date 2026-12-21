@@ -10,10 +10,9 @@ import "core:sys/posix"
 // from the startup directory, which the app never leaves; "" defers to Odin.
 @(private)
 argv0_path :: proc(allocator := context.temp_allocator) -> string {
-	if len(runtime.args__) == 0 || !strings.contains(string(runtime.args__[0]), "/") {
-		return ""
-	}
-	real := posix.realpath(runtime.args__[0])
+	args := runtime.args__.([]cstring)
+	if len(args) == 0 || !strings.contains(string(args[0]), "/") {return ""}
+	real := posix.realpath(args[0])
 	if real == nil {return ""}
 	defer posix.free(real)
 	return strings.clone(string(real), allocator)
