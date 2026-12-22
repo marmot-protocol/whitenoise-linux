@@ -871,6 +871,14 @@ Device_Pass :: enum {
 }
 
 @(private = "file")
+device_peer_contact :: proc(ui: ^Ui_State, peer: string) -> Contact_Ui {
+	for contact in ui.contacts {
+		if contact.id_hex == peer {return contact}
+	}
+	return {id_hex = peer, pic_url = profile_cached(peer).pic_url}
+}
+
+@(private = "file")
 device_peer_keys :: proc(ui: ^Ui_State, profile: ^Device_Profile, pass: Device_Pass) -> bool {
 	if profile == nil {return false}
 	keys := profile.view.peer_keys
@@ -900,12 +908,44 @@ device_peer_keys :: proc(ui: ^Ui_State, profile: ^Device_Profile, pass: Device_P
 	} else if keys == nil || keys.len == 0 {
 		device_copy(tr("No contact key alerts."))
 	} else {
-		device_copy(tr("Review a contact's key before accepting a blocked invitation."))
+		device_copy(tr("Check the key with your contact before accepting a blocked invitation."))
+		Summary :: struct {
+			first:            int,
+			changed, missing: bool,
+		}
+		summaries := make(map[string]Summary, context.temp_allocator)
+		for &alert, i in keys.items[:keys.len] {
+			key := device_peer_key(&alert)
+			summary, found := summaries[key.peer]
+			if !found {summary.first = i}
+			if key.observed == "" {summary.missing = true} else {summary.changed = true}
+			summaries[key.peer] = summary
+		}
 		for alert, i in keys.items[:keys.len] {
-			settings_button(
-				fmt.tprintf("DeviceReviewPeerKey%d", i),
-				fmt.tprintf(tr("Review key for %s"), short_hex(string(alert.account_id_hex))),
-			)
+			peer := string(alert.account_id_hex)
+			summary := summaries[peer]
+			if i != summary.first {continue}
+			reason := tr("Encryption key changed.")
+			if summary.missing {
+				reason =
+					summary.changed ? tr("Encryption key changed and was sometimes missing.") : tr("Encryption key missing.")
+			}
+			if nendo.box(nendo.id("DevicePeerRow", u32(i)))(
+			{width = nendo.grow(), gap = 10, align = {y = .Center}},
+			) {
+				contact := device_peer_contact(ui, peer)
+				name := contact_label(ui, contact)
+				avatar("DevicePeerAvatar", u32(i), peer, name, 34, contact_picture(contact))
+				labels := nendo.id_local("PeerLabels")
+				if nendo.box(labels)({width = nendo.grow(), clip = {x = true}}) {
+					width := nendo.element(labels).rect.width
+					row_labels(
+						width > 0 ? text_ellipsis(name, width, FONT_TITLE, 13) : name,
+						reason,
+					)
+				}
+				settings_button(fmt.tprintf("DeviceReviewPeerKey%d", i), tr("Review"))
+			}
 		}
 	}
 	return false
@@ -924,13 +964,45 @@ device_peer_key_fingerprint :: proc(value: string) {
 }
 
 @(private = "file")
+device_key_changes :: proc(
+	profile: ^Device_Profile,
+	selected: Device_Peer_Key,
+) -> (
+	changes: []Device_Peer_Key,
+	index: int,
+) {
+	if !device_peer_key_ready(profile) || profile.view.peer_keys == nil {return nil, -1}
+	keys := profile.view.peer_keys
+	seen := make(map[Device_Peer_Key]bool, context.temp_allocator)
+	unique := make([dynamic]Device_Peer_Key, context.temp_allocator)
+	index = -1
+	for &alert in keys.items[:keys.len] {
+		key := device_peer_key(&alert)
+		if key.peer != selected.peer || key in seen {continue}
+		seen[key] = true
+		if key == selected {index = len(unique)}
+		append(&unique, key)
+	}
+	return unique[:], index
+}
+
+@(private = "file")
 device_modal_peer_key :: proc(ui: ^Ui_State, profile: ^Device_Profile) {
 	if device_read_pending(profile, .Peer_Keys) {
 		device_copy(tr("Checking contact key alerts…"))
 		busy_bar("DevicePeerKeyBusy")
-	} else if device_peer_key_ready(profile) &&
-	   device_find_peer_key(profile.view.peer_keys, ui.devices.peer_key) != nil {
-		key := ui.devices.peer_key
+	} else if changes, index := device_key_changes(profile, ui.devices.peer_key); index >= 0 {
+		key := changes[index]
+		name := contact_label(ui, device_peer_contact(ui, key.peer))
+		heading := nendo.id("DevicePeerName")
+		if nendo.box(heading)({width = nendo.grow(), clip = {x = true}}) {
+			width := nendo.element(heading).rect.width
+			device_heading(width > 0 ? text_ellipsis(name, width, FONT_TITLE, 14) : name)
+		}
+		if len(changes) > 1 {
+			device_copy(fmt.tprintf(tr("Key alert %d of %d"), index + 1, len(changes)))
+			settings_button("DeviceNextPeerKey", tr("Next alert"))
+		}
 		device_heading(tr("Contact public key"))
 		device_peer_key_fingerprint(key.peer)
 		device_heading(tr("Saved fingerprint"))
@@ -1891,6 +1963,14 @@ handle_device_modal :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		device_chat_review_input(ui, client, profile)
 	case .Peer_Key:
 		if close || escape {devices_close(ui); return}
+		if clicked("DeviceNextPeerKey") {
+			changes, index := device_key_changes(profile, ui.devices.peer_key)
+			if index >= 0 && len(changes) > 1 {
+				device_peer_key_free(&ui.devices.peer_key)
+				ui.devices.peer_key = device_peer_key_clone(changes[(index + 1) % len(changes)])
+			}
+			return
+		}
 		command := Device_Command {
 			kind     = .Confirm_Peer_Key,
 			peer_key = ui.devices.peer_key,

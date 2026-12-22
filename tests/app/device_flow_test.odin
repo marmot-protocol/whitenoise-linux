@@ -589,24 +589,59 @@ devices_peer_key_invite_recovery :: proc(t: ^testing.T) {
 		pinned_pq_key_hash_hex   = "1111111111111111222222222222222233333333333333334444444444444444",
 		source                   = .WELCOME,
 	}
+	other := alert
+	other.account_id_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdee"
+	missing := alert
+	missing.observed_pq_key_hash_hex = nil
+	alerts := [?]marmot.Peer_Pq_Key_Alert{alert, other, alert, missing}
 	list := marmot.Peer_Pq_Key_Alert_List {
-		items = &alert,
-		len   = 1,
+		items = &alerts[0],
+		len   = len(alerts),
 	}
+	append(&ui.contacts, Contact_Ui{id_hex = string(alert.account_id_hex), name = "Robin"})
+	append(&ui.contacts, Contact_Ui{id_hex = string(other.account_id_hex), name = "Sam"})
+	defer delete(ui.contacts)
 	profile.view.peer_keys = &list
 	defer profile.view.peer_keys = nil
 	profile.dirty, profile.known = {}, DEVICE_READS
+	text: string
+	for _ in 0 ..< 2 {text = device_test_frame(&ui)}
+	testing.expect(t, strings.contains(text, "Robin"))
+	testing.expect(t, strings.contains(text, "Sam"))
+	testing.expect(t, strings.contains(text, "Encryption key changed."))
+	testing.expect(t, strings.contains(text, "sometimes missing."))
+	testing.expect(t, nendo.element(nendo.id("DeviceReviewPeerKey1")).found)
+	testing.expect(t, !nendo.element(nendo.id("DeviceReviewPeerKey2")).found)
+	testing.expect(t, !nendo.element(nendo.id("DeviceReviewPeerKey3")).found)
+	ui.contacts[0].name = strings.repeat("W", 100, context.temp_allocator)
 	for _ in 0 ..< 2 {device_test_frame(&ui)}
 	row := nendo.element(nendo.id("DeviceReviewPeerKey0"))
 	if !testing.expect(t, row.found) {return}
 	r := row.rect
+	section := nendo.element(nendo.id("DevicePeerKeys")).rect
+	testing.expect(t, r.x + r.width <= min(section.x + section.width, 1140))
 	nendo.set_pointer({r.x + r.width / 2, r.y + r.height / 2}, .Up)
 	forced_release = true
 	testing.expect(t, handle_devices(&ui, nil))
 	forced_release = false
 
-	text: string
 	for _ in 0 ..< 2 {text = device_test_frame(&ui)}
+	testing.expect(t, strings.contains(text, "Key alert 1 of 2"))
+	testing.expect(
+		t,
+		strings.contains(text, "WWW") && !strings.contains(text, ui.contacts[0].name),
+	)
+	ui.contacts[0].name = "Robin"
+	device_test_click(t, &ui, nil, "DeviceNextPeerKey")
+	for _ in 0 ..< 2 {text = device_test_frame(&ui)}
+	testing.expect(t, strings.contains(text, "Key alert 2 of 2"))
+	testing.expect(t, strings.contains(text, "Remove saved key"))
+	testing.expect_value(t, ui.devices.peer_key, device_peer_key(&missing))
+	testing.expect_value(t, device_busy(profile), Device_Action.None)
+	device_test_click(t, &ui, nil, "DeviceNextPeerKey")
+	list.items, list.len = &alert, 1
+	for _ in 0 ..< 2 {text = device_test_frame(&ui)}
+	testing.expect(t, !nendo.element(nendo.id("DeviceNextPeerKey")).found)
 	testing.expect(t, strings.contains(text, "0123456789abcdef"))
 	testing.expect(t, strings.contains(text, "aaaaaaaaaaaaaaaa"))
 	testing.expect(t, strings.contains(text, "1111111111111111"))
