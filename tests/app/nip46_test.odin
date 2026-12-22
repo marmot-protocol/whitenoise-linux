@@ -177,7 +177,14 @@ nip46_login_preserves_previous_pairing :: proc(t: ^testing.T) {
 	}
 
 	erased := job.previous_session
-	if !testing.expect_value(t, marmot.nip46_logout(erased.handle), marmot.Status.OK) {return}
+	// An unapproved logout rejects the RPC but still erases the local keys.
+	testing.expect_value(
+		t,
+		marmot.nip46_logout(erased.handle),
+		marmot.Status.EXTERNAL_SIGNER_REJECTED,
+	)
+	nip46_snapshot(erased.handle, &erased.state)
+	if !testing.expect_value(t, erased.state.state, "logged_out") {return}
 	erased.registered = true
 	delete(job.err); job.err = ""
 	auth_nip46_login(job)

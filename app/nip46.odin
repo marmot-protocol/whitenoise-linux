@@ -51,6 +51,7 @@ Nip46_Account :: struct {
 	attach:           ^thread.Thread,
 	attach_joined:    bool,
 	registered:       bool,
+	detach_pending:   bool,
 	switch_requested: bool,
 	attach_error:     string,
 }
@@ -112,25 +113,13 @@ nip46_restore :: proc(client: ^marmot.Client) {
 }
 
 @(private)
-nip46_recover :: proc(
-	client: ^marmot.Client,
-	account: cstring,
-	resume_error: ^string = nil,
-) -> ^Nip46_Account {
+nip46_recover :: proc(client: ^marmot.Client, account: cstring) -> ^Nip46_Account {
 	handle: ^marmot.Nip46_Session
-	status := marmot.nip46_resume(client, account, &handle)
-	registered := status == .OK
+	registered := marmot.nip46_resume(client, account, &handle) == .OK
 	grants: Nip46_Grants
 	if !registered {
 		descriptor, found := vault_get(fmt.tprintf("nip46:%s", string(account)))
-		if !found {
-			if resume_error != nil &&
-			   status != .UNKNOWN_ACCOUNT &&
-			   status != .EXTERNAL_SIGNER_UNAVAILABLE {
-				resume_error^ = marmot.last_error()
-			}
-			return nil
-		}
+		if !found {return nil}
 		defer {mem.zero_slice(transmute([]u8)descriptor); delete(descriptor)}
 		config := strings.clone_to_cstring(descriptor)
 		defer {mem.zero_slice(transmute([]u8)string(config)); delete(config)}
@@ -147,6 +136,7 @@ nip46_recover :: proc(
 	item.account, item.client = strings.clone(string(account)), client
 	item.state.state = strings.clone("connecting")
 	item.handle, item.registered, item.grants = handle, registered, grants
+	item.detach_pending = !registered
 	return item
 }
 
@@ -184,9 +174,13 @@ nip46_attach_worker :: proc(t: ^thread.Thread) {
 	marmot.string_free(user)
 	account := strings.clone_to_cstring(item.account, context.temp_allocator)
 	// A failed delete can leave a removal marker that blocks registration.
-	if !item.registered && marmot.nip46_remove(item.client, account) != .OK {
-		item.attach_error = marmot.last_error()
-		return
+	if item.detach_pending {
+		if marmot.nip46_remove(item.client, account) != .OK {
+			item.attach_error = marmot.last_error()
+			return
+		}
+		// Register can bind this handle before returning an error.
+		item.detach_pending = false
 	}
 	if marmot.nip46_register(item.client, account, item.handle) != .OK {
 		item.attach_error = marmot.last_error()

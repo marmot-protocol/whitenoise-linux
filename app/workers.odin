@@ -2689,8 +2689,7 @@ auth_nip46_login :: proc(job: ^Auth_Job) {
 	account := strings.clone_to_cstring(job.hex, context.temp_allocator)
 	// A local signer can hide an MDK pairing from the account list.
 	if job.previous_session == nil {
-		job.previous_session = nip46_recover(job.client, account, &job.err)
-		if job.err != "" {return}
+		job.previous_session = nip46_recover(job.client, account)
 	}
 	if previous := job.previous_session; previous != nil && previous.registered {
 		job.err = nip46_backup(previous)
@@ -2876,7 +2875,7 @@ drain_auth :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			.Error,
 		)
 	}
-	if job.err != "" && job.previous_session != nil {
+	if job.err != "" && job.previous_session != nil && local_signer_find(job.hex) == nil {
 		append(&nip46_accounts, job.previous_session)
 		job.previous_session = nil
 	}
