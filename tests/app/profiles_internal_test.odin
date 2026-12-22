@@ -74,6 +74,7 @@ compose_profile_ownership :: proc(t: ^profile_testing.T) {
 		"measuring an unseen mention queues its profile",
 	)
 	drain_refresh(client, &ui)
+	profile_testing.expect(t, len(refresh_queue) == 0, "no account to refresh before sign-in")
 	deadline := time.tick_now()
 	for profile_batch != nil && time.duration_seconds(time.tick_since(deadline)) < 5 {
 		time.sleep(time.Millisecond)

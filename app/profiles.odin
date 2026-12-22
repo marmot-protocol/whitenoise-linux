@@ -299,7 +299,7 @@ refresh_stopping: bool
 
 @(private = "file")
 queue_refresh :: proc(client: ^marmot.Client, hex: string) {
-	if client == nil || refresh_asked[hex] {
+	if client == nil || hex == "" || refresh_asked[hex] {
 		return
 	}
 	refresh_asked[strings.clone(hex)] = true
