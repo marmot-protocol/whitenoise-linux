@@ -2410,6 +2410,7 @@ Auth_Job :: struct {
 	remote_login:              bool,
 	cancelled, cancel_cleanup: bool,
 	previous_session:          ^Nip46_Account,
+	signer_cleanup_failed:     bool,
 	signer_state:              Nip46_State,
 	starter_phase:             Starter_Phase,
 	starter_image:             rl.Image,
@@ -2536,6 +2537,15 @@ auth_worker :: proc(t: ^thread.Thread) {
 		}
 	case .Bunker, .Pair:
 		if job.cancel_cleanup {
+			if job.previous_session != nil {
+				nip46_account_free(job.previous_session)
+				job.previous_session = nip46_recover(
+					job.client,
+					strings.clone_to_cstring(job.hex, context.temp_allocator),
+				)
+				job.err = strings.clone(tr("Connection cancelled."))
+				break
+			}
 			if job.remote_login {
 				outcome: ^marmot.Sign_Out_Outcome
 				status := marmot.sign_out(
@@ -2676,22 +2686,23 @@ auth_connect :: proc(job: ^Auth_Job) {
 
 @(private)
 auth_nip46_login :: proc(job: ^Auth_Job) {
-	if job.previous_session != nil {
-		nip46_account_free(job.previous_session)
-		job.previous_session = nil
+	account := strings.clone_to_cstring(job.hex, context.temp_allocator)
+	// A local signer can hide an MDK pairing from the account list.
+	if job.previous_session == nil {
+		job.previous_session = nip46_recover(job.client, account)
 	}
-	// MDK keeps an account's prior NIP-46 session in its own registry even
-	// after nip46_cancel and nip46_free, so replacing a signer must detach
-	// the old session first or nip46_login fails with "remote signer is busy".
-	if job.hex != "" {
-		account := strings.clone_to_cstring(job.hex, context.temp_allocator)
-		remove_status := marmot.nip46_remove(job.client, account)
-		if remove_status != .OK && remove_status != .UNKNOWN_ACCOUNT {
-			job.err = marmot.last_error()
-			return
-		}
+	if previous := job.previous_session; previous != nil && previous.registered {
+		job.err = nip46_backup(previous)
+		if job.err != "" {return}
 	}
-	// MDK persists the verified session; nothing goes to the vault.
+	// Retry interrupted removals even when only the vault copy remains.
+	detach := marmot.nip46_remove(job.client, account)
+	if detach != .OK && detach != .UNKNOWN_ACCOUNT {
+		job.err = marmot.last_error()
+		if job.previous_session != nil {nip46_account_free(job.previous_session)}
+		job.previous_session = nip46_recover(job.client, account)
+		return
+	}
 	summary: ^marmot.Account_Summary
 	status := marmot.nip46_login(
 		job.client,
@@ -2707,10 +2718,13 @@ auth_nip46_login :: proc(job: ^Auth_Job) {
 	if status != .OK {
 		job.err = marmot.last_error()
 		auth_check_unlinked(job, status, job.err)
+		if job.previous_session != nil {nip46_account_free(job.previous_session)}
+		job.previous_session = nil
+		if !job.refused_unlinked {job.previous_session = nip46_recover(job.client, account)}
 		return
 	}
-	delete(job.hex); job.hex = strings.clone(string(summary.account_id_hex))
 	marmot.account_summary_free(summary)
+	job.signer_cleanup_failed = vault_remove(fmt.tprintf("nip46:%s", job.hex)) != .None
 	// If this account previously signed through a local NIP-5F daemon, drop
 	// its vault entry so boot restores the new NIP-46 session instead.
 	local_signer_remove(job.hex)
@@ -2852,6 +2866,19 @@ drain_auth :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	auth_done = false
 
 	job := auth_job
+	if job.signer_cleanup_failed {
+		set_status(
+			ui,
+			tr(
+				"Your signer is connected, but its old record could not be removed from the encrypted vault.",
+			),
+			.Error,
+		)
+	}
+	if job.err != "" && job.previous_session != nil && local_signer_find(job.hex) == nil {
+		append(&nip46_accounts, job.previous_session)
+		job.previous_session = nil
+	}
 	if job.cancelled && job.session == nil {
 		auth_job = nil
 		defer auth_job_free(job)
@@ -2903,11 +2930,10 @@ drain_auth :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 	if job.err == "" && job.session != nil && !job.remote_login {
 		previous := nip46_find(job.hex)
-		busy := false
+		busy := previous != nil && previous.attach != nil
 		for pending in account_jobs {if pending.account == job.hex {busy = true; break}}
 		if !busy {
 			if previous != nil {
-				marmot.nip46_cancel(previous.handle)
 				for item, i in nip46_accounts {if item == previous {ordered_remove(&nip46_accounts, i); break}}
 				job.previous_session = previous
 			}

@@ -13,6 +13,9 @@ import "nendo"
 import rl "sdlrl"
 
 @(private)
+SIGNER_CLIENT_NAME :: "White Noise"
+
+@(private)
 Login_Method :: enum {
 	Menu,
 	Existing,
@@ -42,13 +45,13 @@ Nip46_Account :: struct {
 	client:           ^marmot.Client,
 	handle:           ^marmot.Nip46_Session,
 	state:            Nip46_State,
-	// Non-empty while a vault export from before MDK owned signer
-	// credentials waits for approval; allowed is the user's click.
+	// A vault import needs approval before it can reconnect.
 	grants:           Nip46_Grants,
 	allowed:          bool,
 	attach:           ^thread.Thread,
 	attach_joined:    bool,
 	registered:       bool,
+	detach_pending:   bool,
 	switch_requested: bool,
 	attach_error:     string,
 }
@@ -93,9 +96,6 @@ nip46_grants_free :: proc(grants: ^Nip46_Grants) {
 	for grant in grants.grants {delete(grant)}
 	delete(grants.grants); grants^ = {}
 }
-// Boot, after client_start restored MDK-owned sessions. A session saved
-// only in the vault predates that; it is imported once the user approves
-// its permissions, then the vault copy is removed.
 @(private)
 nip46_restore :: proc(client: ^marmot.Client) {
 	accounts: ^marmot.Account_Summary_List
@@ -106,31 +106,57 @@ nip46_restore :: proc(client: ^marmot.Client) {
 		if !row.external_signing || row.signed_out {continue}
 		account := string(row.account_id_hex)
 		if local_signer_restore(client, account) {continue}
-		item := new(Nip46_Account)
-		item.account, item.client = strings.clone(account), client
-		item.state.state = strings.clone("connecting")
-		if marmot.nip46_resume(client, row.account_id_hex, &item.handle) == .OK {
-			item.registered = true
+		if item := nip46_recover(client, row.account_id_hex); item != nil {
 			append(&nip46_accounts, item)
-			continue
 		}
-		descriptor, found := vault_get(fmt.tprintf("nip46:%s", account))
-		status := marmot.Status.SECRET_NOT_FOUND
-		if found {
-			config := strings.clone_to_cstring(descriptor)
-			status = marmot.nip46_new(client, config, &item.handle)
-			mem.zero_slice(transmute([]u8)string(config)); delete(config)
-			mem.zero_slice(transmute([]u8)descriptor); delete(descriptor)
-		}
-		err: string
-		if status == .OK {item.grants, err = nip46_review(item.handle)}
-		if status != .OK || err != "" {
-			delete(err)
-			nip46_account_free(item)
-			continue
-		}
-		append(&nip46_accounts, item)
 	}
+}
+
+@(private)
+nip46_recover :: proc(client: ^marmot.Client, account: cstring) -> ^Nip46_Account {
+	handle: ^marmot.Nip46_Session
+	registered := marmot.nip46_resume(client, account, &handle) == .OK
+	grants: Nip46_Grants
+	if !registered {
+		descriptor, found := vault_get(fmt.tprintf("nip46:%s", string(account)))
+		if !found {return nil}
+		defer {mem.zero_slice(transmute([]u8)descriptor); delete(descriptor)}
+		config := strings.clone_to_cstring(descriptor)
+		defer {mem.zero_slice(transmute([]u8)string(config)); delete(config)}
+		if marmot.nip46_new(client, config, &handle) != .OK {return nil}
+		err: string
+		grants, err = nip46_review(handle)
+		if err != "" {
+			delete(err)
+			marmot.nip46_free(handle)
+			return nil
+		}
+	}
+	item := new(Nip46_Account)
+	item.account, item.client = strings.clone(string(account)), client
+	item.state.state = strings.clone("connecting")
+	item.handle, item.registered, item.grants = handle, registered, grants
+	item.detach_pending = !registered
+	return item
+}
+
+@(private)
+nip46_backup :: proc(item: ^Nip46_Account) -> string {
+	descriptor: cstring
+	if marmot.nip46_export(item.handle, &descriptor) != .OK {
+		err := marmot.last_error()
+		nip46_snapshot(item.handle, &item.state)
+		if item.state.state != "logged_out" {return err}
+		delete(err)
+		return ""
+	}
+	defer {mem.zero_slice(transmute([]u8)string(descriptor)); marmot.string_free(descriptor)}
+	if vault_set(fmt.tprintf("nip46:%s", item.account), string(descriptor)) != .None {
+		return strings.clone(
+			tr("Couldn't save your signer session in the encrypted vault. Please try again."),
+		)
+	}
+	return ""
 }
 @(private = "file")
 nip46_attach_worker :: proc(t: ^thread.Thread) {
@@ -146,12 +172,20 @@ nip46_attach_worker :: proc(t: ^thread.Thread) {
 	if marmot.nip46_connect(item.handle, &user) !=
 	   .OK {item.attach_error = marmot.last_error(); return}
 	marmot.string_free(user)
-	if marmot.nip46_register(
-		   item.client,
-		   strings.clone_to_cstring(item.account, context.temp_allocator),
-		   item.handle,
-	   ) !=
-	   .OK {item.attach_error = marmot.last_error(); return}
+	account := strings.clone_to_cstring(item.account, context.temp_allocator)
+	// A failed delete can leave a removal marker that blocks registration.
+	if item.detach_pending {
+		if marmot.nip46_remove(item.client, account) != .OK {
+			item.attach_error = marmot.last_error()
+			return
+		}
+		// Register can bind this handle before returning an error.
+		item.detach_pending = false
+	}
+	if marmot.nip46_register(item.client, account, item.handle) != .OK {
+		item.attach_error = marmot.last_error()
+		return
+	}
 	item.registered = true
 	// MDK now keeps the credentials; the vault copy only served the import.
 	if vault_remove(fmt.tprintf("nip46:%s", item.account)) !=
@@ -300,9 +334,9 @@ nip46_detail :: proc(detail: string) -> string {
 		return tr("Couldn't save your signer session in the encrypted vault. Please try again.")
 	case "invalid NIP-46 process proxy configuration", "invalid proxy configuration":
 		return tr("Check your proxy settings and try again.")
+	case "NIP-46 relay publication failed", "remote signer request publication failed":
+		return tr("Couldn't publish the signer request. Check your relay settings and try again.")
 	case "invalid NIP-46 configuration or protocol response",
-	     "NIP-46 relay publication failed",
-	     "remote signer request publication failed",
 	     "no matching active NIP-46 request",
 	     "remote signer request not found":
 		return tr("Couldn't complete the signer request. Please try again.")
@@ -469,14 +503,14 @@ start_remote_auth :: proc(
 	config: []u8
 	if method == .Bunker {
 		config, _ = json.marshal(struct {
-				uri: string,
-			}{input}, allocator = context.temp_allocator)
+				uri, name: string,
+			}{input, SIGNER_CLIENT_NAME}, allocator = context.temp_allocator)
 	} else {
 		relays := []string{input}
 		config, _ = json.marshal(struct {
 				relays: []string,
 				name:   string,
-			}{relays, "White Noise Linux"}, allocator = context.temp_allocator)
+			}{relays, SIGNER_CLIENT_NAME}, allocator = context.temp_allocator)
 	}
 	handle: ^marmot.Nip46_Session
 	config_c := strings.clone_to_cstring(string(config))

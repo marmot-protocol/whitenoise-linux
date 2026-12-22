@@ -34,12 +34,13 @@ copy_appimage_glibc "$usr/lib"
 # linuxdeploy excludes these, but bundled code needs the build SDK's ABI.
 cp -L "$(c++ -print-file-name=libstdc++.so.6)" \
   "$(cc -print-file-name=libgcc_s.so.1)" \
+  "$(cc -print-file-name=libasound.so.2)" \
   "$(cc -print-file-name=libharfbuzz.so.0)" \
   "$(cc -print-file-name=libfreetype.so.6)" \
   "$(cc -print-file-name=libfontconfig.so.1)" \
   "$(cc -print-file-name=libgpg-error.so.0)" "$usr/lib/"
 cp "$pipewire" "$usr/lib/libpipewire-0.3.so.0"
-for package in libstdc++6 libharfbuzz0b libfreetype6 libfontconfig1 libgpg-error0 libpipewire-0.3-0t64; do
+for package in libstdc++6 libasound2t64 libharfbuzz0b libfreetype6 libfontconfig1 libgpg-error0 libpipewire-0.3-0t64; do
   if [ -f "/usr/share/doc/$package/copyright" ]; then
     cp "/usr/share/doc/$package/copyright" "$usr/lib/LICENSE.$package"
   fi
