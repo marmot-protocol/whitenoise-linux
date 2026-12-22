@@ -150,7 +150,7 @@ nip46_login_preserves_previous_pairing :: proc(t: ^testing.T) {
 
 	if !testing.expect_value(t, vault_create("disposable-test-password"), Vault_Err.None) {return}
 	auth_nip46_login(job)
-	testing.expect(t, job.err != "", "detaching an unknown account fails")
+	testing.expect_value(t, job.err, "remote signer unavailable")
 	if !testing.expect(t, job.previous_session != nil) {return}
 	testing.expect(t, !job.previous_session.registered)
 	testing.expect(t, len(job.previous_session.grants.grants) > 0)
@@ -163,8 +163,24 @@ nip46_login_preserves_previous_pairing :: proc(t: ^testing.T) {
 	testing.expect_value(t, recovered.account, account)
 	testing.expect(t, len(recovered.grants.grants) > 0)
 
+	nip46_account_free(job.previous_session)
+	job.previous_session = nil
 	delete(job.err); job.err = ""
 	auth_nip46_login(job)
 	testing.expect_value(t, job.err, "remote signer unavailable")
-	testing.expect(t, job.previous_session != nil, "failed login keeps the pairing available")
+	if !testing.expect(
+		t,
+		job.previous_session != nil,
+		"failed login keeps the pairing available",
+	) {
+		return
+	}
+
+	erased := job.previous_session
+	if !testing.expect_value(t, marmot.nip46_logout(erased.handle), marmot.Status.OK) {return}
+	erased.registered = true
+	delete(job.err); job.err = ""
+	auth_nip46_login(job)
+	testing.expect_value(t, job.err, "remote signer unavailable")
+	testing.expect(t, job.previous_session != nil && !job.previous_session.registered)
 }

@@ -112,13 +112,25 @@ nip46_restore :: proc(client: ^marmot.Client) {
 }
 
 @(private)
-nip46_recover :: proc(client: ^marmot.Client, account: cstring) -> ^Nip46_Account {
+nip46_recover :: proc(
+	client: ^marmot.Client,
+	account: cstring,
+	resume_error: ^string = nil,
+) -> ^Nip46_Account {
 	handle: ^marmot.Nip46_Session
-	registered := marmot.nip46_resume(client, account, &handle) == .OK
+	status := marmot.nip46_resume(client, account, &handle)
+	registered := status == .OK
 	grants: Nip46_Grants
 	if !registered {
 		descriptor, found := vault_get(fmt.tprintf("nip46:%s", string(account)))
-		if !found {return nil}
+		if !found {
+			if resume_error != nil &&
+			   status != .UNKNOWN_ACCOUNT &&
+			   status != .EXTERNAL_SIGNER_UNAVAILABLE {
+				resume_error^ = marmot.last_error()
+			}
+			return nil
+		}
 		defer {mem.zero_slice(transmute([]u8)descriptor); delete(descriptor)}
 		config := strings.clone_to_cstring(descriptor)
 		defer {mem.zero_slice(transmute([]u8)string(config)); delete(config)}
@@ -141,7 +153,13 @@ nip46_recover :: proc(client: ^marmot.Client, account: cstring) -> ^Nip46_Accoun
 @(private)
 nip46_backup :: proc(item: ^Nip46_Account) -> string {
 	descriptor: cstring
-	if marmot.nip46_export(item.handle, &descriptor) != .OK {return marmot.last_error()}
+	if marmot.nip46_export(item.handle, &descriptor) != .OK {
+		err := marmot.last_error()
+		nip46_snapshot(item.handle, &item.state)
+		if item.state.state != "logged_out" {return err}
+		delete(err)
+		return ""
+	}
 	defer {mem.zero_slice(transmute([]u8)string(descriptor)); marmot.string_free(descriptor)}
 	if vault_set(fmt.tprintf("nip46:%s", item.account), string(descriptor)) != .None {
 		return strings.clone(
@@ -164,12 +182,16 @@ nip46_attach_worker :: proc(t: ^thread.Thread) {
 	if marmot.nip46_connect(item.handle, &user) !=
 	   .OK {item.attach_error = marmot.last_error(); return}
 	marmot.string_free(user)
-	if marmot.nip46_register(
-		   item.client,
-		   strings.clone_to_cstring(item.account, context.temp_allocator),
-		   item.handle,
-	   ) !=
-	   .OK {item.attach_error = marmot.last_error(); return}
+	account := strings.clone_to_cstring(item.account, context.temp_allocator)
+	// A failed delete can leave a removal marker that blocks registration.
+	if !item.registered && marmot.nip46_remove(item.client, account) != .OK {
+		item.attach_error = marmot.last_error()
+		return
+	}
+	if marmot.nip46_register(item.client, account, item.handle) != .OK {
+		item.attach_error = marmot.last_error()
+		return
+	}
 	item.registered = true
 	// MDK now keeps the credentials; the vault copy only served the import.
 	if vault_remove(fmt.tprintf("nip46:%s", item.account)) !=

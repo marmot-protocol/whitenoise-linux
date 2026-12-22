@@ -2687,17 +2687,22 @@ auth_connect :: proc(job: ^Auth_Job) {
 @(private)
 auth_nip46_login :: proc(job: ^Auth_Job) {
 	account := strings.clone_to_cstring(job.hex, context.temp_allocator)
+	// A local signer can hide an MDK pairing from the account list.
+	if job.previous_session == nil {
+		job.previous_session = nip46_recover(job.client, account, &job.err)
+		if job.err != "" {return}
+	}
 	if previous := job.previous_session; previous != nil && previous.registered {
-		// Removal erases the pairing before login can fail. Keep the old
-		// pairing in the vault until MDK has saved the replacement.
 		job.err = nip46_backup(previous)
 		if job.err != "" {return}
-		if marmot.nip46_remove(job.client, account) != .OK {
-			job.err = marmot.last_error()
-			nip46_account_free(previous)
-			job.previous_session = nip46_recover(job.client, account)
-			return
-		}
+	}
+	// Retry interrupted removals even when only the vault copy remains.
+	detach := marmot.nip46_remove(job.client, account)
+	if detach != .OK && detach != .UNKNOWN_ACCOUNT {
+		job.err = marmot.last_error()
+		if job.previous_session != nil {nip46_account_free(job.previous_session)}
+		job.previous_session = nip46_recover(job.client, account)
+		return
 	}
 	summary: ^marmot.Account_Summary
 	status := marmot.nip46_login(
