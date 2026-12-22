@@ -28,9 +28,6 @@ import rl "sdlrl"
 // account White Noise logs in to at that signer.
 
 @(private = "file")
-LOCAL_SIGNER_CLIENT :: "White Noise"
-
-@(private = "file")
 Local_Signer_Record :: struct {
 	path, name: string,
 }
@@ -117,7 +114,10 @@ probe_worker :: proc(t: ^thread.Thread) {
 	defer frame_wake()
 	job := (^Probe)(t.data)
 	name: cstring
-	if marmot.local_signer_probe(strings.clone_to_cstring(job.path, context.temp_allocator), &name) !=
+	if marmot.local_signer_probe(
+		   strings.clone_to_cstring(job.path, context.temp_allocator),
+		   &name,
+	   ) !=
 	   .OK {return}
 	job.found = true
 	job.name = strings.clone(string(name))
@@ -171,7 +171,7 @@ local_signer_stop :: proc() {
 local_signer_config :: proc(path, secret: string) -> marmot.Local_Signer_Config {
 	return {
 		socket_path = strings.clone_to_cstring(path, context.temp_allocator),
-		client_name = LOCAL_SIGNER_CLIENT,
+		client_name = SIGNER_CLIENT_NAME,
 		secret = secret != "" ? strings.clone_to_cstring(secret, context.temp_allocator) : nil,
 	}
 }
@@ -241,7 +241,10 @@ local_signer_remove :: proc(account: string) -> bool {
 		defer local_signer_config_wipe(&config)
 		// Never prompts and gives up after 2 s. A signer that is down keeps
 		// the login until its user removes it there.
-		marmot.local_signer_disconnect(&config, strings.clone_to_cstring(account, context.temp_allocator))
+		marmot.local_signer_disconnect(
+			&config,
+			strings.clone_to_cstring(account, context.temp_allocator),
+		)
 	}
 	return vault_remove(key) == .None
 }
@@ -273,7 +276,10 @@ local_signer_error :: proc(status: marmot.Status, name: string) -> string {
 	label := local_signer_label(name)
 	#partial switch status {
 	case .EXTERNAL_SIGNER_REJECTED:
-		return fmt.aprintf(tr("Couldn't sign in with %s. Allow White Noise there and try again."), label)
+		return fmt.aprintf(
+			tr("Couldn't sign in with %s. Allow White Noise there and try again."),
+			label,
+		)
 	case .EXTERNAL_SIGNER_UNAVAILABLE:
 		return fmt.aprintf(tr("Couldn't reach %s. Unlock it and try again."), label)
 	}
@@ -311,15 +317,17 @@ login_local_progress :: proc(job: ^Auth_Job) {
 	heading := tr("Signing you in")
 	if approval {heading = fmt.tprintf(tr("Waiting for approval in %s"), label)}
 	if stage == .Save_Signer {heading = tr("Saving your signer on this device")}
-	nendo.text(
-		heading,
-		{font = FONT_BODY, size = 15, color = TEXT_DIM},
-	)
+	nendo.text(heading, {font = FONT_BODY, size = 15, color = TEXT_DIM})
 	steps := [?]string{N_("Choose an account"), N_("Sign in"), N_("Save signer")}
 	loading_stages("LoginLocalSteps", approval ? 0 : stage == .Save_Signer ? 2 : 1, steps[:])
 	if approval {
 		nendo.text(
-			fmt.tprintf(tr("Allow White Noise in %s. Choose to always allow it, so it doesn't ask again for every message."), label),
+			fmt.tprintf(
+				tr(
+					"Allow White Noise in %s. Choose to always allow it, so it doesn't ask again for every message.",
+				),
+				label,
+			),
 			{font = FONT_BODY, size = 12, color = TEXT_DIM, align = .Center},
 		)
 	}

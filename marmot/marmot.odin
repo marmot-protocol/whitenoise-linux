@@ -2143,6 +2143,7 @@ foreign lib {
 	// Blocks until the signer relays listen, then yields the nostrconnect URI.
 	nip46_pairing_offer :: proc(session: ^Nip46_Session, out_uri: ^cstring) -> Status ---
 	nip46_connect :: proc(session: ^Nip46_Session, out_user_hex: ^cstring) -> Status ---
+	nip46_export :: proc(session: ^Nip46_Session, out_json: ^cstring) -> Status ---
 	nip46_login :: proc(client: ^Client, session: ^Nip46_Session, default_relays: [^]cstring, default_len: uint, bootstrap_relays: [^]cstring, bootstrap_len: uint, inbox_relays: [^]cstring, inbox_len: uint, out: ^^Account_Summary) -> Status ---
 	nip46_register :: proc(client: ^Client, account_ref: cstring, session: ^Nip46_Session) -> Status ---
 	// MDK persists login/register credentials and restores them during

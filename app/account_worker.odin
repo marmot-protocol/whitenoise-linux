@@ -105,6 +105,13 @@ account_job_new :: proc(
 ) -> ^Account_Job {
 	owner := account == "" ? ui.account_ref : account
 	if client == nil || owner == "" {return nil}
+	if auth_job != nil &&
+	   auth_job.remote_login &&
+	   auth_job.hex == owner &&
+	   kind != .Wipe_Unlinked {
+		set_status(ui, tr("Your previous account action is still running."), .Info)
+		return nil
+	}
 	revoked := account_revoked(ui, owner)
 	if kind == .Wipe_Unlinked {
 		if !revoked {return nil}
@@ -1370,7 +1377,6 @@ account_pending_ui :: proc(ui: ^Ui_State) {
 	}
 	for item, i in nip46_accounts {
 		if account_departing(item.account) || account_revoked(ui, item.account) {continue}
-		// A signer saved before MDK owned its credentials needs one approval.
 		if item.attach == nil && len(item.grants.grants) > 0 {
 			if nendo.box(nendo.id("SignerPending", u32(i)))(
 			{
