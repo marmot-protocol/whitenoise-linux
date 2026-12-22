@@ -613,9 +613,13 @@ devices_peer_key_invite_recovery :: proc(t: ^testing.T) {
 	testing.expect(t, nendo.element(nendo.id("DeviceReviewPeerKey1")).found)
 	testing.expect(t, !nendo.element(nendo.id("DeviceReviewPeerKey2")).found)
 	testing.expect(t, !nendo.element(nendo.id("DeviceReviewPeerKey3")).found)
+	ui.contacts[0].name = strings.repeat("W", 100, context.temp_allocator)
+	for _ in 0 ..< 2 {device_test_frame(&ui)}
 	row := nendo.element(nendo.id("DeviceReviewPeerKey0"))
 	if !testing.expect(t, row.found) {return}
 	r := row.rect
+	section := nendo.element(nendo.id("DevicePeerKeys")).rect
+	testing.expect(t, r.x + r.width <= min(section.x + section.width, 1140))
 	nendo.set_pointer({r.x + r.width / 2, r.y + r.height / 2}, .Up)
 	forced_release = true
 	testing.expect(t, handle_devices(&ui, nil))
@@ -623,6 +627,11 @@ devices_peer_key_invite_recovery :: proc(t: ^testing.T) {
 
 	for _ in 0 ..< 2 {text = device_test_frame(&ui)}
 	testing.expect(t, strings.contains(text, "Key alert 1 of 2"))
+	testing.expect(
+		t,
+		strings.contains(text, "WWW") && !strings.contains(text, ui.contacts[0].name),
+	)
+	ui.contacts[0].name = "Robin"
 	device_test_click(t, &ui, nil, "DeviceNextPeerKey")
 	for _ in 0 ..< 2 {text = device_test_frame(&ui)}
 	testing.expect(t, strings.contains(text, "Key alert 2 of 2"))

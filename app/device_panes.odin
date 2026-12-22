@@ -936,7 +936,14 @@ device_peer_keys :: proc(ui: ^Ui_State, profile: ^Device_Profile, pass: Device_P
 				contact := device_peer_contact(ui, peer)
 				name := contact_label(ui, contact)
 				avatar("DevicePeerAvatar", u32(i), peer, name, 34, contact_picture(contact))
-				row_labels(name, reason)
+				labels := nendo.id_local("PeerLabels")
+				if nendo.box(labels)({width = nendo.grow(), clip = {x = true}}) {
+					width := nendo.element(labels).rect.width
+					row_labels(
+						width > 0 ? text_ellipsis(name, width, FONT_TITLE, 13) : name,
+						reason,
+					)
+				}
 				settings_button(fmt.tprintf("DeviceReviewPeerKey%d", i), tr("Review"))
 			}
 		}
@@ -986,7 +993,12 @@ device_modal_peer_key :: proc(ui: ^Ui_State, profile: ^Device_Profile) {
 		busy_bar("DevicePeerKeyBusy")
 	} else if changes, index := device_key_changes(profile, ui.devices.peer_key); index >= 0 {
 		key := changes[index]
-		device_heading(contact_label(ui, device_peer_contact(ui, key.peer)))
+		name := contact_label(ui, device_peer_contact(ui, key.peer))
+		heading := nendo.id("DevicePeerName")
+		if nendo.box(heading)({width = nendo.grow(), clip = {x = true}}) {
+			width := nendo.element(heading).rect.width
+			device_heading(width > 0 ? text_ellipsis(name, width, FONT_TITLE, 14) : name)
+		}
 		if len(changes) > 1 {
 			device_copy(fmt.tprintf(tr("Key alert %d of %d"), index + 1, len(changes)))
 			settings_button("DeviceNextPeerKey", tr("Next alert"))
