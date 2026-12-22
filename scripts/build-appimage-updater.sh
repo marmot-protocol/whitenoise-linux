@@ -43,21 +43,10 @@ checkout appimageupdate-zsync2 AppImageCommunity/zsync2
 checkout appimageupdate-libappimage AppImageCommunity/libappimage
 checkout appimageupdate-cpr libcpr/cpr
 checkout appimageupdate-xdgutils AppImageCommunity/xdg-utils-cxx
-# Keep validator and worker lifetime fixes against the pinned upstream source.
-for patch in upstream-safety gpg-context-lifetime; do
-  PATCH="$HERE/scripts/appimage-updater/$patch.patch"
-  if ! git -C "$SOURCE/appimageupdate" apply --reverse --check "$PATCH" 2>/dev/null; then
-    git -C "$SOURCE/appimageupdate" apply --check "$PATCH"
-    git -C "$SOURCE/appimageupdate" apply "$PATCH"
-  fi
-done
-for patch in zsync-types zsync-library-only; do
-  PATCH="$HERE/scripts/appimage-updater/$patch.patch"
-  if ! git -C "$SOURCE/appimageupdate-zsync2" apply --reverse --check "$PATCH" 2>/dev/null; then
-    git -C "$SOURCE/appimageupdate-zsync2" apply --check "$PATCH"
-    git -C "$SOURCE/appimageupdate-zsync2" apply "$PATCH"
-  fi
-done
+bash "$HERE/scripts/apply-mdk-patches.sh" "$SOURCE/appimageupdate" \
+  "$HERE/scripts/appimage-updater/"{upstream-safety,gpg-context-lifetime,gpg-keyring-cleanup}.patch
+bash "$HERE/scripts/apply-mdk-patches.sh" "$SOURCE/appimageupdate-zsync2" \
+  "$HERE/scripts/appimage-updater/"{zsync-types,zsync-library-only}.patch
 # libappimage otherwise downloads xdg-utils-cxx master. Install our pinned copy
 # to a private prefix and make the upstream build use that package instead.
 cmake -S "$SOURCE/appimageupdate-xdgutils" -B "$WORK/xdg" -G Ninja \
