@@ -278,7 +278,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: build/orchard-publish
-          key: orchard-publisher-v1-ubuntu24-x64-${{ env.ORCHARD_RUST_VERSION }}-${{ steps.orchard-source.outputs.digest }}-${{ hashFiles('scripts/build-orchard.sh', 'scripts/fetch.sh', 'scripts/ci-boat.sh', 'scripts/ci-container.sh', 'packaging/ci/Containerfile', 'patches/orchard-*.patch') }}
+          key: orchard-publisher-v1-ubuntu24-x64-${{ env.ORCHARD_RUST_VERSION }}-${{ steps.orchard-source.outputs.digest }}-${{ hashFiles('scripts/build-orchard.sh', 'scripts/fetch.sh', 'scripts/ci-boat.sh', 'scripts/ci-container.sh', 'packaging/ci/Containerfile') }}
 
       - name: Start native build guest
         if: steps.orchard-cache.outputs.cache-hit != 'true'
