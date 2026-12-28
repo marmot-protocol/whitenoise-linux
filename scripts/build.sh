@@ -894,6 +894,9 @@ if [ "${1:-}" = test ]; then
     cc -O2 -Wall -Wextra "$HERE/tests/location-portal-test.c" \
       $(pkg-config --cflags --libs gio-2.0) -lm -o "$HERE/build/location-portal-test"
     "$HERE/build/location-portal-test" "$HERE/build/wn-location-test-helper"
+    cc -O2 -Wall -Wextra -pthread -rdynamic "$HERE/tests/broker-fork-safety-test.c" \
+      "$HERE/app/helper_broker.c" -Wl,--wrap=execve -ldl -o "$HERE/build/broker-fork-safety-test"
+    "$HERE/build/broker-fork-safety-test"
     cc -O2 -Wall -Wextra "$HERE/tests/notify-test.c" "$HERE/app/notify.c" \
       $(pkg-config --cflags --libs gio-2.0) -o "$HERE/build/notify-test"
     "$HERE/build/notify-test"

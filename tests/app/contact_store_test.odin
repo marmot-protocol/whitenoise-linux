@@ -1,11 +1,13 @@
 package main
 
+import "base:runtime"
 import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "core:thread"
 import "core:time"
 
 import rl "sdlrl"
@@ -296,4 +298,46 @@ contact_store_round_trip :: proc(t: ^testing.T) {
 	testing.expect(t, entry != nil && entry.note == "accepted before switch")
 	contact_store_purge_all()
 	testing.expect(t, !os.exists(fmt.tprintf("%s/private-contacts", data_home)))
+}
+
+@(test)
+contact_store_lock_order :: proc(t: ^testing.T) {
+	if !test_isolated() {return}
+	testing.set_fail_timeout(t, 60 * time.Second)
+	sync.lock(&test_home_lock)
+	defer sync.unlock(&test_home_lock)
+	home, err := os.make_directory_temp("", "wn-contact-locks-*", context.temp_allocator)
+	if !testing.expect(t, err == nil) {return}
+	defer os.remove_all(home)
+	prev_home := data_home
+	data_home = home
+	defer data_home = prev_home
+	defer vault_lock()
+	if !testing.expect(t, vault_create("contact locks") == .None) {return}
+	defer contact_store_stop()
+
+	Purge :: struct {
+		stop:  bool,
+		count: int,
+	}
+	purge: Purge
+	purger := thread.create_and_start_with_poly_data(&purge, proc(purge: ^Purge) {
+		context.allocator = runtime.default_context().allocator
+		for !sync.atomic_load(&purge.stop) {
+			contact_store_purge(CONTACT_TEST_OTHER)
+			sync.atomic_add(&purge.count, 1)
+			free_all(context.temp_allocator)
+		}
+	})
+	for round := 0; round < 2000 || sync.atomic_load(&purge.count) <= 100; round += 1 {
+		contact_store_select("")
+		contact_store_select(CONTACT_TEST_OWNER)
+		for contact_store_entry(CONTACT_TEST_OWNER, CONTACT_TEST_PEER) == nil {
+			contact_store_drain()
+			thread.yield()
+		}
+	}
+	sync.atomic_store(&purge.stop, true)
+	thread.join(purger)
+	thread.destroy(purger)
 }
