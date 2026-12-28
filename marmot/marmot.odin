@@ -2717,7 +2717,7 @@ App_Message_Record :: struct {
 	has_retention_expires_at:                                   bool,
 	retention_expires_at:                                       u64,
 	recorded_at, received_at:                                   u64,
-	invalidated, has_moderation_grant, moderation_grant:        bool,
+	invalidated:                                                bool,
 }
 App_Message_List :: struct {
 	items: [^]App_Message_Record,
@@ -2738,7 +2738,6 @@ foreign lib {
 
 #assert(size_of(App_Message_Record) == 184)
 #assert(offset_of(App_Message_Record, invalidated) == 176)
-#assert(offset_of(App_Message_Record, has_moderation_grant) == 177)
 #assert(size_of(Group_App_Component) == 24)
 
 Timeline_Edit_Summary :: struct {

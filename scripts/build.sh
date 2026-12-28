@@ -267,8 +267,6 @@ BUNDLE="$MDK/crates/marmot-c/output"
 # Applied in this order. One per line, so when two branches each add a patch
 # the conflict is resolved by keeping both lines.
 MDK_PATCHES=(
-  "$HERE/patches/mdk-message-authority.patch"
-  "$HERE/patches/mdk-thread-media-retention.patch"
   "$HERE/patches/mdk-solo-group-reset.patch"
   "$HERE/patches/mdk-timeline-quotes.patch"
   "$HERE/patches/mdk-thread-send-context.patch"
