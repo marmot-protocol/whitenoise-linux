@@ -124,7 +124,6 @@ _Static_assert(sizeof(MarmotChatNotificationSettings) == 56, "chat notification 
 _Static_assert(MARMOT_STATUS_NIP46_ACCOUNT_BOUND == 143, "bound signer status");
 _Static_assert(MARMOT_STATUS_NIP46_CLIENT_KEY_IN_USE == 144, "signer key status");
 _Static_assert(MARMOT_STATUS_REFUSED == 145, "device group refusal status");
-_Static_assert(sizeof(MarmotGroupAppComponent) == 24, "component stride");
 _Static_assert(MARMOT_HOST_PERFORMANCE_OPERATION_LINUX_STARTUP_BEFORE_VAULT == 6,
                "host operation order");
 _Static_assert(sizeof(MarmotMemberResolutionOutcome) == 16, "member outcome stride");

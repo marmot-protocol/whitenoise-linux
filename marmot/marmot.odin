@@ -2697,12 +2697,6 @@ foreign lib {
 	diagnostics_status_free :: proc(status: ^Diagnostics_Status) ---
 }
 
-// Optional private-use MLS state, committed with MDK's admin checks.
-Group_App_Component :: struct {
-	component_id: u16,
-	data:         [^]u8,
-	data_len:     uint,
-}
 App_Message_Record :: struct {
 	message_id_hex, direction, group_id_hex, sender, plaintext: cstring,
 	content_tokens:                                             Markdown_Document,
@@ -2724,12 +2718,6 @@ App_Message_List :: struct {
 	len:   uint,
 }
 foreign lib {
-	@(link_name = "marmot_group_app_component")
-	group_app_component :: proc(client: ^Client, account, group: cstring, id: u16, out: ^^Group_App_Component) -> Status ---
-	@(link_name = "marmot_update_app_component")
-	update_app_component :: proc(client: ^Client, account, group: cstring, id: u16, data: [^]u8, count: uint, out: ^^Send_Summary) -> Status ---
-	@(link_name = "marmot_group_app_component_free")
-	group_app_component_free :: proc(value: ^Group_App_Component) ---
 	@(link_name = "marmot_messages")
 	messages :: proc(client: ^Client, account, group: cstring, has_limit: u8, limit: u32, kinds: [^]u64, kinds_len: uint, out: ^^App_Message_List) -> Status ---
 	@(link_name = "marmot_app_message_record_list_free")
@@ -2738,7 +2726,6 @@ foreign lib {
 
 #assert(size_of(App_Message_Record) == 184)
 #assert(offset_of(App_Message_Record, invalidated) == 176)
-#assert(size_of(Group_App_Component) == 24)
 
 Timeline_Edit_Summary :: struct {
 	edit_count: u64,
