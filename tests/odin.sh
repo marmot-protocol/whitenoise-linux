@@ -37,7 +37,8 @@ done
 if $runner && ((${#focused[@]} == 0)); then usage; fi
 set -- "${flags[@]}" -define:ODIN_TEST_LOG_STATE_CHANGES=true -define:ODIN_TEST_FANCY=false
 export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-dummy}"
-bash "$HERE/scripts/observability.sh"
+# build.sh already wrote this input, and compilers may be reading it now.
+if [ -z "${WN_ODIN_TEST_BUILD_KEY:-}" ]; then bash "$HERE/scripts/observability.sh"; fi
 
 if [ -d "$HERE/build/odin-root" ]; then
   export ODIN_ROOT="$HERE/build/odin-root"
@@ -207,6 +208,7 @@ if [ -n "${WN_ODIN_TEST_BUILD_KEY:-}" ]; then
   fixture="$HERE/build/odin-test-cache/$variant"
   if build_cache_fresh "$key" "$fixture/stamp" "$fixture/test"; then
     echo "==> native test cache hit: $package $*"
+    if [ -n "${WN_ODIN_TEST_BUILD_ONLY:-}" ]; then exit 0; fi
     run_tests
     exit 0
   fi
@@ -235,7 +237,9 @@ for helper in wn-archive wn-pdf wn-mesh wn-fbx wn-math wn-font wn-image; do
 done
 if [ "$(uname -s)" = Linux ]; then ln -s "$HERE/build/wn-ocarina" "$fixture/wn-ocarina"; fi
 odin build "$fixture/$package" -build-mode:test -out:"$fixture/test" "${LINK_ARGS[@]}" "$@"
-run_tests
+# The stamp covers the executable, not its results: a hit still runs every test.
 if [ -n "${WN_ODIN_TEST_BUILD_KEY:-}" ]; then
   build_cache_store "$key" "$fixture/stamp" "$fixture/test"
 fi
+if [ -n "${WN_ODIN_TEST_BUILD_ONLY:-}" ]; then exit 0; fi
+run_tests

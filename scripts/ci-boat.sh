@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-op=${1:?Expected start, run, push, pull, or stop}
+op=${1:?Expected start, run, push, pull, save, or stop}
 shift
 if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
   case "$op" in
     start | run | stop) exec bash scripts/ci-container.sh "$op" "$@" ;;
-    push | pull) exit 0 ;;
+    push | pull | save) exit 0 ;;
   esac
 fi
 
@@ -14,6 +14,16 @@ state="$RUNNER_TEMP/wn-boat"
 cli="$state/boat"
 receipt="$state/sandbox.jsonl"
 export BOAT_NO_UPDATE=1 BOAT_API_KEY="${BOAT_CI_KEY:?Missing the scoped Boat key}"
+
+# Boat restores a snapshot through FUSE, then swaps in the real disk. A
+# container started before the swap keeps the slow mount for its whole life.
+hydrated() {
+  local deadline=$((SECONDS + 300))
+  until "$cli" info "$1" --json | jq -e '.sandbox.hydrated == true' >/dev/null; do
+    if ((SECONDS >= deadline)); then return 1; fi
+    sleep 2
+  done
+}
 
 if [[ $op == start ]]; then
   kind=${1:?Expected a build environment}
@@ -23,8 +33,28 @@ if [[ $op == start ]]; then
   printf '%s  %s\n' 9f2fb5529ad7ca58e4d724bb6bfcd6ff94cb3077a7c12a0941e501aa0e9335ec "$cli" | sha256sum -c -
   chmod 700 "$cli"
   printf '%s\n' "$kind" >"$state/kind"
-  "$cli" new --type "$size" --name "wn-gh-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$GITHUB_JOB-$(hostname -s)" \
-    --environment wn-github-build --no-snapshots --ttl 11400 --json | tee "$receipt"
+  new=(new --type "$size" --name "wn-gh-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$GITHUB_JOB-$(hostname -s)"
+    --environment wn-github-build --ttl 11400 --json)
+  # A snapshot holds the SDK image, crates and Cargo output from the last run
+  # with these dependencies. It only saves time: without one, build from blank.
+  rm -f "$state/warm"
+  if [[ -n ${WN_BOAT_SNAPSHOT:-} && ${WN_BOAT_COLD:-} == true ]]; then
+    "$cli" "${new[@]}" | tee "$receipt"
+  elif [[ -n ${WN_BOAT_SNAPSHOT:-} ]]; then
+    if "$cli" "${new[@]}" --from "$WN_BOAT_SNAPSHOT" | tee "$receipt" &&
+      id=$(jq -er 'select(.event == "ready") | .id' "$receipt") && hydrated "$id"; then
+      touch "$state/warm"
+    else
+      echo "::warning::Could not start from Boat snapshot $WN_BOAT_SNAPSHOT. Building from blank."
+      if [[ -s $receipt ]]; then
+        id=$(jq -r 'select(.event == "created") | .id' "$receipt")
+        if [[ -n $id ]]; then "$cli" delete "$id" --yes --json; fi
+      fi
+      "$cli" "${new[@]}" | tee "$receipt"
+    fi
+  else
+    "$cli" "${new[@]}" --no-snapshots | tee "$receipt"
+  fi
 fi
 
 if [[ $op == stop ]]; then
@@ -41,7 +71,18 @@ case "$op" in
   start)
     git archive --format=tar.gz HEAD >"$state/source.tar.gz"
     "$cli" scp "$state/source.tar.gz" "$id:wn-source.tar.gz"
-    "$cli" ssh "$id" -- 'mkdir wn-ci wn-runner-temp && tar xzf wn-source.tar.gz -C wn-ci && rm wn-source.tar.gz'
+    if [[ -e $state/warm ]]; then
+      # Cargo compares nanosecond mtimes, which snapshots round. Restore them,
+      # then replace only source files whose contents changed.
+      "$cli" ssh "$id" -- 'set -e
+        python3 wn-ci/scripts/ci-mtimes.py restore wn-mtimes
+        mkdir wn-source wn-runner-temp
+        tar xzf wn-source.tar.gz -C wn-source
+        rsync -rlpc --delete --exclude=/vendor --exclude=/build wn-source/ wn-ci/
+        rm -rf wn-source wn-source.tar.gz'
+    else
+      "$cli" ssh "$id" -- 'mkdir wn-ci wn-runner-temp && tar xzf wn-source.tar.gz -C wn-ci && rm wn-source.tar.gz'
+    fi
     if [[ $kind != openbsd ]]; then
       printf 'bash scripts/ci-container.sh start %q\n' "$kind" >"$state/start.sh"
       WN_BOAT_HOST_STEP=1 bash "$0" run "$state/start.sh"
@@ -71,6 +112,25 @@ case "$op" in
   pull)
     printf -v paths ' %q' "$@"
     "$cli" ssh "$id" -- "cd \"\$HOME/wn-ci\" && tar -cf - --$paths" | tar -xf -
+    ;;
+  save)
+    # Replace the snapshot when the inputs that decide a warm start changed.
+    name=${WN_BOAT_SNAPSHOT:?Expected a snapshot name}
+    key=$(git ls-tree -r HEAD -- DEPS_PIN patches packaging/{ci,android,flatpak} svg-decoder/Cargo.lock \
+      scripts/android-{deps,sdk}.sh scripts/staging-flatpak.sh scripts/ci-container.sh scripts/ci-mtimes.py |
+      sha256sum | cut -d' ' -f1)
+    if [[ $("$cli" ssh "$id" -- 'cat wn-warm-key 2>/dev/null || true') == "$key" ]]; then
+      echo "Boat snapshot $name already matches these dependencies."
+      exit 0
+    fi
+    printf 'bash scripts/ci-container.sh stop\n' >"$state/stop.sh"
+    WN_BOAT_HOST_STEP=1 bash "$0" run "$state/stop.sh"
+    "$cli" ssh "$id" -- "set -e
+      rm -rf wn-runner-temp wn-ci/nightly-output wn-ci/AppDir wn-ci/*.AppImage wn-ci/linuxdeploy wn-ci/appimagetool
+      echo $key >wn-warm-key
+      python3 wn-ci/scripts/ci-mtimes.py record wn-mtimes wn-ci .local/share/containers/storage/volumes
+      sync"
+    "$cli" snapshot "$id" "$name" --json
     ;;
   *)
     echo "Unknown Boat operation: $op" >&2

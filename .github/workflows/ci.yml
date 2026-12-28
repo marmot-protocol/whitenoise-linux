@@ -3,6 +3,27 @@ name: CI
 
 on:
   workflow_dispatch:
+    inputs:
+      cold:
+        description: Ignore the Boat snapshots, build from blank, then replace them
+        type: boolean
+        default: false
+  # Refresh the warm Boat snapshots as soon as their dependencies change.
+  push:
+    branches: [develop]
+    # Keep in step with the key in scripts/ci-boat.sh save.
+    paths:
+      - DEPS_PIN
+      - 'patches/**'
+      - 'packaging/ci/**'
+      - 'packaging/android/**'
+      - 'packaging/flatpak/**'
+      - svg-decoder/Cargo.lock
+      - scripts/android-deps.sh
+      - scripts/android-sdk.sh
+      - scripts/staging-flatpak.sh
+      - scripts/ci-container.sh
+      - scripts/ci-mtimes.py
   schedule:
     - cron: '17 3 * * *'
   pull_request:
@@ -13,10 +34,11 @@ permissions:
 concurrency:
   group: >-
     ${{ github.event_name == 'pull_request' && format('wn-pr-{0}', github.ref)
-    || format('wn-nightly-{0}', github.ref) }}
+    || format('wn-{0}-{1}', github.event_name == 'push' && 'refresh' || 'nightly', github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  WN_BOAT_COLD: ${{ inputs.cold }}
   CARGO_BUILD_JOBS: 6
   WN_BUILD_JOBS: 6
   CMAKE_BUILD_PARALLEL_LEVEL: 6
@@ -99,6 +121,7 @@ jobs:
       BOAT_CI_KEY: ${{ github.event_name != 'pull_request' && secrets.BOAT_CI_KEY || '' }}
       WN_STAGING: ${{ github.event_name != 'pull_request' && '1' || '0' }}
       WN_PACKAGE_STEM: ${{ needs.nightly-source.outputs.stem }}
+      WN_BOAT_SNAPSHOT: ${{ github.event_name != 'pull_request' && 'wn-github-native' || '' }}
     timeout-minutes: 90
     defaults:
       run:
@@ -112,7 +135,7 @@ jobs:
       - name: Start Ubuntu build environment
         id: start
         shell: bash
-        run: bash scripts/ci-boat.sh start native xlarge
+        run: bash scripts/ci-boat.sh start native large
 
       # Fail a hung test before the job deadline.
       - name: Build and test
@@ -169,6 +192,14 @@ jobs:
           overwrite: true
           compression-level: 0
 
+      # Runs last: it stops the container and drops this run's scratch files.
+      - name: Keep dependencies for the next run
+        if: env.WN_BOAT_SNAPSHOT != ''
+        continue-on-error: true
+        timeout-minutes: 10
+        shell: bash
+        run: bash scripts/ci-boat.sh save
+
       - name: Stop build environment
         if: always() && steps.start.outcome != 'skipped' && steps.start.outcome != ''
         shell: bash
@@ -181,8 +212,7 @@ jobs:
 
   nightly-packages:
     name: Build staging ${{ matrix.target }}
-    needs: [nightly-source, build]
-    if: ${{ !cancelled() && needs.nightly-source.result == 'success' && needs.build.result == 'success' }}
+    needs: nightly-source
     runs-on: ubuntu-24.04
     environment: wn-boat-build
     timeout-minutes: 180
@@ -195,6 +225,7 @@ jobs:
         shell: bash scripts/ci-boat.sh run {0}
     env:
       BOAT_CI_KEY: ${{ secrets.BOAT_CI_KEY }}
+      WN_BOAT_SNAPSHOT: wn-github-${{ matrix.target }}
       WN_STAGING: '1'
       WN_ANDROID_VERSION_CODE: ${{ github.run_number }}
       WN_SOURCE_SHA: ${{ needs.nightly-source.outputs.sha }}
@@ -207,7 +238,7 @@ jobs:
       - name: Start build environment
         id: start
         shell: bash
-        run: bash scripts/ci-boat.sh start '${{ matrix.target == 'android' && 'native' || 'flatpak' }}' xlarge
+        run: bash scripts/ci-boat.sh start '${{ matrix.target == 'android' && 'native' || 'flatpak' }}' large
       - name: Build and smoke Flatpak
         if: matrix.target == 'flatpak'
         run: |
@@ -216,7 +247,7 @@ jobs:
       - name: Build unsigned Android APK
         if: matrix.target == 'android'
         run: |
-          export ANDROID_HOME="$RUNNER_TEMP/android-sdk"
+          export ANDROID_HOME="$PWD/build/android-sdk"
           export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 WN_ANDROID_BUILD_SCOPED=1
           bash scripts/android-sdk.sh
           bash scripts/android-build.sh android-arm64
@@ -233,6 +264,11 @@ jobs:
           overwrite: true
           compression-level: 0
           retention-days: 3
+      - name: Keep dependencies for the next run
+        continue-on-error: true
+        timeout-minutes: 10
+        shell: bash
+        run: bash scripts/ci-boat.sh save
       - name: Stop build environment
         if: always() && steps.start.outcome != 'skipped' && steps.start.outcome != ''
         shell: bash
@@ -241,7 +277,7 @@ jobs:
   nightly-artifacts:
     name: Sign APK and upload staging packages
     needs: [nightly-source, build, nightly-packages]
-    if: ${{ !cancelled() && needs.nightly-source.result == 'success' && needs.build.result == 'success' && needs.nightly-packages.result == 'success' }}
+    if: ${{ !cancelled() && github.event_name != 'push' && needs.nightly-source.result == 'success' && needs.build.result == 'success' && needs.nightly-packages.result == 'success' }}
     runs-on: ubuntu-24.04
     environment: wn-staging-signing
     env:

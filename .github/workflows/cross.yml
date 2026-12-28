@@ -74,7 +74,7 @@ jobs:
       - name: Start cross build environment
         id: start
         shell: bash
-        run: bash scripts/ci-boat.sh start cross '${{ matrix.target == 'linux-arm64' && 'xlarge' || 'large' }}'
+        run: bash scripts/ci-boat.sh start cross large
       - name: Identify Windows cross SDK
         if: env.VCPKG_BINARY_SOURCES != ''
         id: windows-sdk

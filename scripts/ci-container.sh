@@ -23,11 +23,18 @@ case "${1:-}" in
         fi
         if [ "$kind" = native ]; then
           args+=(--cap-drop=DAC_OVERRIDE --cap-drop=DAC_READ_SEARCH)
+          # Crates and MDK's pinned toolchain outlive the container, so a
+          # snapshot of this machine starts the next run with them. Podman
+          # fills an empty volume from the image.
+          for dir in .cargo/registry .cargo/git .rustup; do
+            args+=(-v "wn-${key:0:12}-${dir//[.\/]/}:/root/$dir")
+          done
         fi
         ;;
       flatpak)
         image=ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08
-        args+=(--privileged)
+        # Keep the installed SDK with the machine, like the crates above.
+        args+=(--privileged -v wn-flatpak:/root/.local/share/flatpak)
         ;;
       *)
         echo "Unknown CI container: $kind" >&2
