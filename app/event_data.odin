@@ -339,11 +339,12 @@ event_field_row :: proc(id: nendo.Id, name: string, values: []string, width: f32
 		if nendo.box(nendo.id_local("Key"))({width = nendo.fixed(label_w), direction = .Column}) {
 			event_data_text(name, label_w, FONT_MONO, 11, ACCENT)
 		}
-		if len(values) > 0 &&
-		   nendo.box(nendo.id_local("Values"))(
-		   {width = nendo.fixed(value_w), direction = .Column, gap = 3},
-		   ) {
-			for value in values {event_data_text(value, value_w, FONT_BODY, 13, TEXT)}
+		if len(values) > 0 {
+			if nendo.box(nendo.id_local("Values"))(
+			{width = nendo.fixed(value_w), direction = .Column, gap = 3},
+			) {
+				for value in values {event_data_text(value, value_w, FONT_BODY, 13, TEXT)}
+			}
 		}
 	}
 }

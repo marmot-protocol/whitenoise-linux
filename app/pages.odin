@@ -3,6 +3,7 @@ package main
 import "core:fmt"
 import "core:mem"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 import "core:sync"
 import "core:thread"
@@ -54,7 +55,7 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if handle_page_navigation(ui, client) {return}
 	if handle_archive_release(ui, client, archive_visible, same_poll) {return}
 	if ui.page == .Profile {handle_profile(ui, client)}
-	if ui.page == .Contacts {handle_contacts_release(ui, client)}
+	handle_contacts_release(ui, client)
 }
 
 @(private = "file")
@@ -318,54 +319,56 @@ handle_archive_release :: proc(
 
 @(private = "file")
 handle_contacts_release :: proc(ui: ^Ui_State, client: ^marmot.Client) {
-	if clicked("ContactsManage") {ui.contact_tools_open = !ui.contact_tools_open; return}
-	if clicked("ContactsAddNpub") {
-		if hex := contact_query_hex(ui); hex != "" {add_contact(ui, client, hex)}
-		return
-	}
-	if clicked("NoContactsNewChat") {
-		clear(&ui.sidebar_filter)
-		clear(&ui.filter_hits)
-		ui.page = .Chats
-		open_new_chat(ui, client)
-		return
-	}
-	if clicked("ContactsImportBtn") || clicked("NoContactsImport") {
-		if ui.contact_import != nil || ui.picking_contacts {return}
-		ui.picking_contacts = true
-		set_status(ui, tr("Choose a contacts CSV or JSON export to import."), .Info)
-		rl.OpenFileDialog(false)
-		return
-	}
-	if clicked("ContactsCsvBtn") {
-		export_contacts(ui, .Csv)
-		return
-	}
-	if clicked("ContactsJsonBtn") {
-		export_contacts(ui, .Json)
-		return
-	}
-	if clicked("ContactsClearSearch") {
-		clear(&ui.sidebar_filter)
-		ui.focus = .Filter
-		return
-	}
-	if clicked("ContactsShowList") {
-		toggle_rail(ui)
-		return
-	}
-	for contact, i in ui.contacts {
-		if nendo.pointer_over(nendo.id("ContactRow", u32(i))) {
-			reset_profile_view(ui)
-			ui.selected_contact = i
-			probe_key_package(ui, client, contact.id_hex)
-			load_contact_relays(ui, client, contact.id_hex)
-			contact_nickname_close(ui)
-			ui.focus = .Compose
+	if ui.page == .Contacts {
+		if clicked("ContactsManage") {ui.contact_tools_open = !ui.contact_tools_open; return}
+		if clicked("ContactsAddNpub") {
+			if hex := contact_query_hex(ui); hex != "" {add_contact(ui, client, hex)}
 			return
 		}
+		if clicked("NoContactsNewChat") {
+			clear(&ui.sidebar_filter)
+			clear(&ui.filter_hits)
+			ui.page = .Chats
+			open_new_chat(ui, client)
+			return
+		}
+		if clicked("ContactsImportBtn") || clicked("NoContactsImport") {
+			if ui.contact_import != nil || ui.picking_contacts {return}
+			ui.picking_contacts = true
+			set_status(ui, tr("Choose a contacts CSV or JSON export to import."), .Info)
+			rl.OpenFileDialog(false)
+			return
+		}
+		if clicked("ContactsCsvBtn") {
+			export_contacts(ui, .Csv)
+			return
+		}
+		if clicked("ContactsJsonBtn") {
+			export_contacts(ui, .Json)
+			return
+		}
+		if clicked("ContactsClearSearch") {
+			clear(&ui.sidebar_filter)
+			ui.focus = .Filter
+			return
+		}
+		if clicked("ContactsShowList") {
+			toggle_rail(ui)
+			return
+		}
+		for contact, i in ui.contacts {
+			if nendo.pointer_over(nendo.id("ContactRow", u32(i))) {
+				reset_profile_view(ui)
+				ui.selected_contact = i
+				probe_key_package(ui, client, contact.id_hex)
+				load_contact_relays(ui, client, contact.id_hex)
+				contact_nickname_close(ui)
+				ui.focus = .Compose
+				return
+			}
+		}
+		handle_contact_detail_release(ui, client)
 	}
-	handle_contact_detail_release(ui, client)
 }
 
 @(private = "file")
@@ -1438,6 +1441,20 @@ error_handler :: proc(errorData: nendo.Error) {
 	   errorData.kind == .Text_Measurement_Capacity_Exceeded ||
 	   errorData.kind == .Hash_Map_Capacity_Exceeded {
 		layout_overflow = true
+		return
+	}
+	if errorData.kind == .Internal_Error {
+		loc := errorData.location
+		fmt.eprintfln(
+			"nendo: %v: %s Index %d, length %d, in %s (%s:%d).",
+			errorData.kind,
+			errorData.text,
+			errorData.index,
+			errorData.length,
+			loc.procedure,
+			filepath.base(loc.file_path),
+			loc.line,
+		)
 		return
 	}
 	fmt.eprintfln("nendo: %v: %s", errorData.kind, errorData.text)

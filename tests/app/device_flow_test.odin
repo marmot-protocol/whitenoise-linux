@@ -152,6 +152,38 @@ device_test_frame :: proc(ui: ^Ui_State) -> string {
 }
 
 @(test)
+devices_layout_is_balanced :: proc(t: ^testing.T) {
+	if !test_isolated() {return}
+	context.allocator = runtime.default_context().allocator
+	ui: Ui_State
+	memory: []u8
+	old := device_test_ui(&ui, &memory)
+	defer device_test_finish(&ui, memory, old)
+	errors := 0
+	nendo.current_context().error_handler = {
+		handler = proc(err: nendo.Error) {(^int)(err.user_data)^ += 1},
+		user_data = &errors,
+	}
+	settings_open(&ui, nil, .Devices)
+	profile := device_current(&ui)
+	if !testing.expect(t, profile != nil) {return}
+	profile.dirty, profile.known = {}, DEVICE_READS
+	testing.expect(t, !handle_devices(&ui, nil))
+	device_test_frame(&ui)
+	testing.expect(t, nendo.element(nendo.id("DevicesSignInFooter")).found)
+	testing.expect(t, !handle_devices(&ui, nil))
+	testing.expect_value(t, errors, 0)
+
+	profiles := ui.devices.profiles
+	ui.devices.profiles = nil
+	device_test_frame(&ui)
+	ui.devices.profiles = profiles
+	testing.expect(t, nendo.element(nendo.id("DevicesPairing")).found)
+	testing.expect(t, !nendo.element(nendo.id("DevicesSignIns")).found)
+	testing.expect_value(t, errors, 0)
+}
+
+@(test)
 devices_visibility :: proc(t: ^testing.T) {
 	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator

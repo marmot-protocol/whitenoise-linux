@@ -103,7 +103,7 @@ Maintainers regenerate the bundle with `bash scripts/emoji-bundle.sh`, using lib
 | --- | --- |
 | ngit PR checks | Boat, dispatched by the exe.dev coordinator |
 | GitHub nightly builds | Boat workers, with Android signing on GitHub-hosted Ubuntu |
-| GitHub Linux release builds | GitHub-hosted Ubuntu dispatches disposable Boat workers (32 GiB for Linux ARM64) |
+| GitHub Linux release builds | GitHub-hosted Ubuntu dispatches disposable Boat workers |
 | OpenBSD | KVM guest inside a Boat worker |
 | GitHub pull requests | GitHub-hosted runners, no Boat credentials |
 | macOS | GitHub-hosted `macos-15` |
@@ -113,6 +113,23 @@ The Boat key in `wn-boat-build` can start, access, and delete its own workers
 in the `wn-github-build` Boat environment. Rotate the key before it expires.
 The key stays on GitHub. Each job sends only the settings it needs and copies
 its artifacts back for upload.
+
+Nightly jobs start from the Boat snapshots `wn-github-native`,
+`wn-github-android` and `wn-github-flatpak`. A snapshot holds the SDK, crates,
+Cargo output and other dependency caches, so an unchanged MDK is not compiled
+again. Every native run still runs every test. The Android and Flatpak jobs
+start beside the native job, and signing waits for all three.
+
+Each job replaces its own snapshot after it succeeds if `DEPS_PIN`, `patches/`,
+an SDK or package recipe, or `svg-decoder/Cargo.lock` changed. A `develop` push
+that touches those files runs the jobs right away and signs nothing. If a
+snapshot cannot be restored, the job warns and builds from a blank worker. If a
+restored snapshot breaks the build, run the workflow by hand with `cold`
+selected to replace it.
+
+The key needs `snapshot.read` to start from a snapshot and `snapshot.write` to
+replace one. Production releases never use them. Workers use Boat's `large`
+size (8 vCPUs, 16 GB), except OpenBSD, which asks for `xlarge`.
 
 ## Cross releases for other platforms
 

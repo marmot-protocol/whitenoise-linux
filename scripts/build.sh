@@ -294,9 +294,17 @@ if [ "$(git -C "$MDK" rev-parse HEAD)" != "$MDK_PIN" ]; then
   rm -rf "$BUNDLE"
 fi
 
+PATCHES_HASH="$(sha256sum "${MDK_PATCHES[@]}")"
+# A dropped or edited patch cannot be recognized in a tree that has the old
+# one applied. CI trees hold no edits worth keeping, so start those clean.
+if [ -n "${CI:-}" ] && [ -f "$BUNDLE/.mdk-patches" ] && [ "$(cat "$BUNDLE/.mdk-patches")" != "$PATCHES_HASH" ]; then
+  git -C "$MDK" reset --hard -q
+  git -C "$MDK" clean -fdq
+fi
 # Apply Linux integration changes to a fresh or partially patched checkout.
 bash "$HERE/scripts/apply-mdk-patches.sh" "$MDK" "${MDK_PATCHES[@]}"
-PATCHES_HASH="$(sha256sum "${MDK_PATCHES[@]}")"
+mkdir -p "$BUNDLE"
+printf '%s\n' "$PATCHES_HASH" >"$BUNDLE/.mdk-patches"
 if [ "${1:-}" != sources ]; then
   RUST_ENV=()
   MDK_FEATURES=(otlp-export)
@@ -351,7 +359,10 @@ if [ "${1:-}" != sources ]; then
     export CC="${CC:-clang}"
     # marmot-c is an rlib by default. Keep `lib` beside staticlib: without it
     # Cargo applies thin LTO and the archive's bytes differ from MDK's release.
-    env "${RUST_ENV[@]}" cargo rustc --release --locked -p marmot-c --lib --crate-type staticlib,lib --features "${MDK_FEATURES[*]}"
+    mkdir -p "$MDK_CARGO_TARGET"
+    messages="$MDK_CARGO_TARGET/marmot-c.jsonl"
+    env "${RUST_ENV[@]}" cargo rustc --release --locked -p marmot-c --lib --crate-type staticlib,lib \
+      --features "${MDK_FEATURES[*]}" --message-format=json-render-diagnostics >"$messages"
     mkdir -p "$BUNDLE/lib"
     archive="$MDK_CARGO_TARGET/release/libmarmot_c.a"
     if ! cmp -s "$archive" "$BUNDLE/lib/libmarmot_c.a"; then cp "$archive" "$BUNDLE/lib/libmarmot_c.a"; fi
@@ -372,12 +383,21 @@ if [ "${1:-}" != sources ]; then
       # c-header.sh does the same, but only with the cbindgen on PATH.
       mkdir -p "$BUNDLE/include"
       expanded="$MDK_CARGO_TARGET/marmot-c-expanded.rs"
-      env "${RUST_ENV[@]}" python3 -B scripts/check_c_binding_parity.py --write-expanded "$expanded"
+      # The build script above already generated these bindings. Without them
+      # the parity script compiles all of MDK again to extract the metadata.
+      generated="$(python3 -c '
+import json, sys
+for line in open(sys.argv[1]):
+    message = json.loads(line)
+    if message["reason"] == "build-script-executed" and "/crates/marmot-c#" in message["package_id"]:
+        print(message["out_dir"] + "/src")
+' "$messages")"
+      test -d "$generated"
+      env "${RUST_ENV[@]}" MARMOT_C_PREBUILT_GENERATED_DIR="$generated" python3 -B scripts/check_c_binding_parity.py --write-expanded "$expanded"
       "$cbindgen" --config crates/marmot-c/cbindgen.toml \
         --output "$BUNDLE/include/marmot.h" "$expanded"
     fi
   )
-  printf '%s\n' "$PATCHES_HASH" >"$BUNDLE/.mdk-patches"
   native_env
 fi
 
@@ -617,8 +637,8 @@ cp "$PASSWORDS_LICENSE" "$HERE/vendor/common-passwords.LICENSE"
 
 # Bundled fonts, staged like the emoji tiles above so every package ships
 # byte-identical faces regardless of the build host's font packages.
-# Both archives are pinned by sha256; bump a pin and `rm -rf
-# vendor/fonts` to restage.
+# Both archives are pinned by sha256. A changed pin or committed face
+# restages the whole directory, so a removed face cannot stay behind.
 #
 #   JetBrainsMonoNerdFont-Regular.ttf  icons (Nerd Font private-use
 #                                      codepoints, no system fallback)
@@ -627,6 +647,11 @@ cp "$PASSWORDS_LICENSE" "$HERE/vendor/common-passwords.LICENSE"
 FONTS="$HERE/vendor/fonts"
 # Theme faces are converted once from the pinned Sidecar revision, with
 # licences and conversion provenance retained alongside the committed TTFs.
+FONTS_STAMP="$HERE/vendor/fonts.stamp"
+FONTS_KEY="$(build_cache_key "$(grep -E '^(nerd-fonts|liberation-fonts|noto-sans-.*|noto-fonts-license|dejavu-license)-file = ' "$HERE/DEPS_PIN")" "$HERE/assets/fonts")"
+if [ "$(cat "$FONTS_STAMP" 2>/dev/null || true)" != "$FONTS_KEY" ]; then
+  rm -rf "$FONTS_STAMP" "$FONTS"
+fi
 mkdir -p "$FONTS"
 cp "$HERE/assets/fonts/sidecar/"*.ttf "$HERE/assets/fonts/sidecar/"*.txt "$FONTS/"
 # Kalam is committed unmodified at the revision documented by its provenance.
@@ -690,6 +715,7 @@ if [ ! -f "$FONTS/DejaVu-LICENSE.txt" ]; then
   DEJAVU_LICENSE="$(fetch dejavu-license)"
   cp "$DEJAVU_LICENSE" "$FONTS/DejaVu-LICENSE.txt"
 fi
+printf '%s\n' "$FONTS_KEY" >"$FONTS_STAMP"
 
 mkdir -p "$HERE/build"
 if [ "${1:-}" = sources ]; then
@@ -849,12 +875,17 @@ native_odin_build smoke "$HERE/tests/smoke" "$SMOKE_ODIN" default "$SMOKE_OBJECT
 if [[ -n $LOCAL_INPUTS ]]; then
   local_stage_store local
 fi
-source "$HERE/scripts/build-app.sh"
-if [[ -n ${stage_fd:-} ]]; then exec {stage_fd}>&-; fi
-
-# `just test` also runs the app package's test procs, which is what CI
-# does after the build.
-if [ "${1:-}" = test ]; then
+# The helpers are final here. Test them while the app compiles: most of the
+# time goes to deadlines, and the compilers run at a lower priority.
+helper_tests() (
+  set -e
+  if [[ -n ${stage_fd:-} ]]; then exec {stage_fd}>&-; fi
+  # These three mostly wait for deadlines to expire. Run them side by side.
+  waiting=()
+  await_test() {
+    "$HERE/build/$1" "${@:2}" >"$HERE/build/$1.log" 2>&1 &
+    waiting+=("$!:$1")
+  }
   bash "$HERE/tests/build-cache-test.sh"
   bash "$HERE/tests/odin-report-test.sh"
   bash "$HERE/tests/version-test.sh"
@@ -872,7 +903,7 @@ if [ "${1:-}" = test ]; then
   "$HERE/build/timestamp-test"
   cc -O2 -Wall -Wextra -I"${IMAGE_ODIN%/}/vendor/stb/src" "$HERE/tests/image-test.c" \
     "$HERE/build/libwndecoder.a" $(pkg-config --cflags --libs libwebp) -lm -o "$HERE/build/image-test"
-  "$HERE/build/image-test" "$HERE/build/wn-image"
+  await_test image-test "$HERE/build/wn-image"
   cc -O2 -Wall -Wextra "$HERE/tests/archive-helper-test.c" "$HERE/build/libwndecoder.a" \
     $(pkg-config --cflags --libs libarchive) -o "$HERE/build/archive-helper-test"
   "$HERE/build/archive-helper-test" "$HERE/build/wn-archive"
@@ -881,10 +912,10 @@ if [ "${1:-}" = test ]; then
   "$HERE/build/pdf-helper-test" "$HERE/build/wn-pdf" "$HERE/vendor/fonts"
   cc -O2 -Wall -Wextra "$HERE/tests/model-transport-test.c" "$HERE/build/libwndecoder.a" \
     -o "$HERE/build/model-transport-test"
-  "$HERE/build/model-transport-test" --test
+  await_test model-transport-test --test
   cc -O2 -Wall -Wextra "$HERE/tests/math-helper-test.c" "$HERE/build/libwndecoder.a" \
     -o "$HERE/build/math-helper-test"
-  "$HERE/build/math-helper-test" "$HERE/build/wn-math"
+  await_test math-helper-test "$HERE/build/wn-math"
   cc -std=c11 -I"$BUNDLE/include" "$HERE/tests/event-layout-test.c" -o "$HERE/build/event-layout-test"
   "$HERE/build/event-layout-test"
   # Needs the Linux-only speech runtime (see the speech helpers above).
@@ -906,10 +937,65 @@ if [ "${1:-}" = test ]; then
     $(pkg-config --cflags --libs glib-2.0 libavformat libavcodec libavutil libswresample) \
     -pthread -lm -o "$HERE/build/speech-decode-test"
   "$HERE/build/speech-decode-test"
+  failed=0
+  for entry in "${waiting[@]}"; do
+    wait "${entry%%:*}" || failed=1
+    cat "$HERE/build/${entry#*:}.log"
+  done
+  [ "$failed" = 0 ]
+)
+# Background jobs ignore Ctrl-C, so stop them here. This also shows the helper
+# results when something else fails first.
+stop_tree() {
+  local child
+  for child in $(pgrep -P "$1"); do stop_tree "$child"; done
+  kill "$1" 2>/dev/null || true
+}
+finish_tests() {
+  local status=$? pid
+  trap '' INT TERM
+  trap - EXIT
+  for pid in $(jobs -rp); do stop_tree "$pid"; done
+  wait
+  cat "$HERE/build/helper-tests.log"
+  if [ "$status" != 0 ]; then echo '==> Tests failed' >&2; fi
+  exit "$status"
+}
+if [ "${1:-}" = test ]; then
+  trap finish_tests EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  helper_tests >"$HERE/build/helper-tests.log" 2>&1 &
+  helper_pid=$!
+fi
+source "$HERE/scripts/build-app.sh"
+if [[ -n ${stage_fd:-} ]]; then exec {stage_fd}>&-; fi
+
+# `just test` also runs the app package's test procs, which is what CI
+# does after the build.
+if [ "${1:-}" = test ]; then
   WN_ODIN_TEST_BUILD_KEY="$(build_cache_key "$APP_OBJECT_KEY $APP_KEY" "$HERE/tests/odin.sh" "$HERE/tests/app" "$HERE/scripts/build-cache.sh")"
   export WN_ODIN_TEST_BUILD_KEY
+  # Compile both app test binaries beside the app, then run them: UI test
+  # deadlines must not compete with the compilers.
+  build_test() {
+    renice -n 10 -p "$BASHPID" >/dev/null 2>&1 || true
+    WN_ODIN_TEST_BUILD_ONLY=1 WN_TEST_MANIFEST="$HERE/build/odin-build-$1.tsv" \
+      env "${ODIN_ROOT_ARG[@]}" "$HERE/tests/odin.sh" app "${@:2}"
+  }
+  build_test release >"$HERE/build/odin-build-release.log" 2>&1 &
+  release_pid=$!
+  build_test debug -debug -o:none >"$HERE/build/odin-build-debug.log" 2>&1 &
+  debug_pid=$!
+  failed=0
+  wait "$release_pid" || { cat "$HERE/build/odin-build-release.log"; failed=1; }
+  wait "$debug_pid" || { cat "$HERE/build/odin-build-debug.log"; failed=1; }
+  wait "$APP_PID" || failed=1
+  if [ "$failed" = 1 ]; then exit 1; fi
+  echo "==> Done: $HERE/build/{smoke,app}"
   env "${ODIN_ROOT_ARG[@]}" "$HERE/tests/odin.sh" app --isolated
   WN_TEST_MANIFEST="$HERE/build/odin-xchacha-debug.tsv" \
     env "${ODIN_ROOT_ARG[@]}" "$HERE/tests/odin.sh" app -debug -o:none -- -tests:xchacha_known_answer
   SDL_VIDEODRIVER=dummy env "${ODIN_ROOT_ARG[@]}" "$HERE/tests/odin.sh" app/sdlrl
+  wait "$helper_pid"
 fi

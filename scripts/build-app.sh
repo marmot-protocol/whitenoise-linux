@@ -39,7 +39,18 @@ if [[ $APP_MODE == local ]]; then
   vet_pid=$!
   trap 'wait "$vet_pid" || true' EXIT
 fi
-native_odin_build app "$HERE/app" "$ACTIVE_ODIN" "$APP_MODE" "$APP_OBJECT_KEY" "$APP_KEY" "${APP_ODIN_ARGS[@]}"
+# Tests compile alongside the app; build.sh waits for APP_PID before running them.
+APP_PID=''
+if [ "${1:-}" = test ]; then
+  (
+    if [[ -n ${stage_fd:-} ]]; then exec {stage_fd}>&-; fi
+    renice -n 10 -p "$BASHPID" >/dev/null 2>&1 || true
+    native_odin_build app "$HERE/app" "$ACTIVE_ODIN" "$APP_MODE" "$APP_OBJECT_KEY" "$APP_KEY" "${APP_ODIN_ARGS[@]}"
+  ) &
+  APP_PID=$!
+else
+  native_odin_build app "$HERE/app" "$ACTIVE_ODIN" "$APP_MODE" "$APP_OBJECT_KEY" "$APP_KEY" "${APP_ODIN_ARGS[@]}"
+fi
 if [[ $APP_MODE == local ]]; then
   trap - EXIT
   wait "$vet_pid" || echo "==> warning: unused imports in app/ (fatal in CI)." >&2
@@ -51,4 +62,4 @@ elif ! vet_imports; then
   echo "==> warning: unused imports in app/ (fatal in CI)." >&2
 fi
 
-echo "==> Done: $HERE/build/{smoke,app}"
+if [ -z "$APP_PID" ]; then echo "==> Done: $HERE/build/{smoke,app}"; fi
