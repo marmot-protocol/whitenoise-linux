@@ -1,5 +1,5 @@
 [Unit]
-Description=Check master for White Noise MDK input changes
+Description=Check develop for White Noise MDK input changes
 
 [Timer]
 OnCalendar=*:0/10

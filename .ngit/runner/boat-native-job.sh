@@ -64,10 +64,12 @@ if ! systemd-run --unit=wn-native-seed-job --wait --pipe --collect \
 fi
 [[ $(git -C "$root/worktree" rev-parse HEAD) == "$sha" ]]
 if [[ $mode == verify ]]; then
+  # build.sh compiles MDK first, so its result is the first release profile
+  # Cargo finishes. A valid seed compiles nothing before that line.
   awk '
-    /==> Building release cdylib \+ staticlib/ { mdk=1 }
-    mdk && /[[:space:]]Compiling[[:space:]]/ { misses++ }
-    mdk && /Finished .*release.* profile/ { print; hit=1; mdk=0 }
+    hit { next }
+    /[[:space:]]Compiling[[:space:]]/ { misses++ }
+    /Finished .*release.* profile/ { print; hit=1 }
     END {
       printf "MDK crates recompiled: %d\n", misses
       if (!hit || misses) exit 1
