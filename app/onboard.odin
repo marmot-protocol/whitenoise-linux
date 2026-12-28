@@ -163,8 +163,8 @@ step_view :: proc(ui: ^Ui_State, step: Step) -> Step_View {
 		}
 		return {
 			N_("Connect to relays"),
-			N_("Relays carry your encrypted messages. The defaults are already configured."),
-			N_("Check now"),
+			health_checking ? N_("Checking relays...") : N_("Relays carry your encrypted messages. The defaults are already configured."),
+			health_checking ? "" : N_("Check now"),
 			false,
 		}
 	case .Key_Package:
@@ -276,6 +276,9 @@ get_started_pane :: proc(ui: ^Ui_State, mode: Onboard_Layout = .Scroll) {
 							{font = FONT_TITLE, size = 14, color = view.done ? TEXT_DIM : TEXT},
 						)
 						nendo.text(tr(view.sub), {font = FONT_BODY, size = 11, color = TEXT_LO})
+						if step == .Relays && !view.done && health_checking {
+							busy_bar("StepRelaysProgress")
+						}
 					}
 					if len(view.action) > 0 {
 						micro_button(step_action_id(step), tr(view.action))
@@ -314,7 +317,7 @@ step_action_id :: proc(step: Step) -> string {
 // Checklist clicks. Runs only while the pane is on screen.
 handle_onboard :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
 	if clicked("StepRelays") {
-		health_refresh(ui, client)
+		health_check(ui, client)
 		return true
 	}
 	if clicked("StepKp") {

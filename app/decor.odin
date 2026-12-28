@@ -133,8 +133,6 @@ wash_draw :: proc(bounds: nendo.Rect) {
 		if THEME_WALLPAPER.width <= 0 || THEME_WALLPAPER.height <= 0 {return}
 		// One wall, anchored to the window even inside a scrolled timeline.
 		// Cover with one scale factor; crop excess rather than stretch the artwork.
-		// ponytail: a 1280x800 raster scales with the window; regenerate at higher
-		// resolution or port tiled layers if large-window detail needs more pixels.
 		window_w := f64(rl.GetScreenWidth()) / f64(UI_ZOOM)
 		window_h := f64(rl.GetScreenHeight()) / f64(UI_ZOOM)
 		scale := max(window_w / f64(THEME_WALLPAPER.width), window_h / f64(THEME_WALLPAPER.height))

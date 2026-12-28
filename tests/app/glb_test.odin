@@ -318,3 +318,24 @@ mesh_reply_rejects_encoded_image_bounds :: proc(t: ^testing.T) {
 	_, bad_signature := mesh_validate(bytes, 3)
 	testing.expect(t, !bad_signature)
 }
+
+@(test)
+mesh_reply_rejects_bad_bead_width :: proc(t: ^testing.T) {
+	words := [13]u32le {
+		0  = 1,
+		1  = 1,
+		2  = 8,
+		12 = 0x3e800000,
+	}
+	bytes := mem.slice_to_bytes(words[:])
+	reply, ok := mesh_validate(bytes, 4)
+	testing.expect(t, ok)
+	testing.expect_value(t, mesh_float(reply.tris, 24), f32(0.25))
+	for bits in ([]u32{0xbe800000, 0x7fc00000, 0x40000000}) {
+		words[12] = u32le(bits)
+		_, accepted := mesh_validate(bytes, 4)
+		testing.expect(t, !accepted)
+	}
+	_, endpoints_only := mesh_validate(bytes[:48], 4)
+	testing.expect(t, !endpoints_only)
+}

@@ -16,10 +16,10 @@ index 36e765cda..9e89a87a1 100644
              out,
 diff --git a/crates/marmot-c-bindgen/src/local_signer.rs b/crates/marmot-c-bindgen/src/local_signer.rs
 new file mode 100644
-index 000000000..21bdd4e96
+index 000000000..620e0fd8b
 --- /dev/null
 +++ b/crates/marmot-c-bindgen/src/local_signer.rs
-@@ -0,0 +1,1016 @@
+@@ -0,0 +1,1083 @@
 +//! Accounts whose key stays in a signer daemon on the same machine, reached
 +//! over its NIP-5F Unix socket (nostrd, Amber Desktop).
 +//!
@@ -46,7 +46,7 @@ index 000000000..21bdd4e96
 +//! The runtime calls [`ExternalAccountSignerFfi`] methods on blocking
 +//! threads, so the socket I/O here is plain blocking std I/O.
 +
-+use std::ffi::c_char;
++use std::ffi::{CString, c_char};
 +use std::io::{BufRead, BufReader, Read, Write};
 +use std::path::{Path, PathBuf};
 +use std::sync::atomic::{AtomicU64, Ordering};
@@ -62,6 +62,38 @@ index 000000000..21bdd4e96
 +use crate::status::{MarmotStatus, set_last_error, status_from_error};
 +use crate::types::account::MarmotAccountSummary;
 +use crate::{Abi, client_ref, ffi_guard};
++
++pub type MarmotLocalSignerSecretCallback =
++    Option<unsafe extern "C" fn(socket_path: *const c_char, secret: *const c_char)>;
++
++static SECRET_CALLBACK: Mutex<MarmotLocalSignerSecretCallback> = Mutex::new(None);
++
++#[unsafe(no_mangle)]
++pub extern "C" fn marmot_local_signer_set_secret_callback(
++    callback: MarmotLocalSignerSecretCallback,
++) {
++    memory::free_guard(|| {
++        *SECRET_CALLBACK
++            .lock()
++            .unwrap_or_else(|poisoned| poisoned.into_inner()) = callback;
++    });
++}
++
++fn publish_secret(path: &Path, secret: &Zeroizing<String>) {
++    let (Ok(path), Ok(secret)) = (
++        CString::new(path.as_os_str().as_encoded_bytes()),
++        CString::new(secret.as_str()),
++    ) else {
++        return;
++    };
++    let secret = Zeroizing::new(secret);
++    let callback = SECRET_CALLBACK
++        .lock()
++        .unwrap_or_else(|poisoned| poisoned.into_inner());
++    if let Some(callback) = *callback {
++        unsafe { callback(path.as_ptr(), secret.as_ptr()) };
++    }
++}
 +
 +/// How long a call that never prompts waits: a probe's handshake, a
 +/// disconnect. A live signer answers at once.
@@ -460,14 +492,13 @@ index 000000000..21bdd4e96
 +        let mut answer = Session::hello(&endpoint, REQUEST_TIMEOUT)
 +            .and_then(|mut session| session.request(method, params))
 +            .map_err(|error| error.into_kit(&self.account))?;
-+        // ponytail: a secret issued after login lasts until this client
-+        // stops, so the next run sends the old one. Handing it to the host
-+        // to store in the vault would keep it.
 +        if let Some(secret) = issued_secret(&mut answer, endpoint.secret.as_ref()) {
-+            self.endpoint
++            let mut current = self
++                .endpoint
 +                .lock()
-+                .unwrap_or_else(|poisoned| poisoned.into_inner())
-+                .secret = Some(secret);
++                .unwrap_or_else(|poisoned| poisoned.into_inner());
++            publish_secret(&current.path, &secret);
++            current.secret = Some(secret);
 +        }
 +        Ok(answer.remove("result").unwrap_or(Value::Null))
 +    }
@@ -853,6 +884,42 @@ index 000000000..21bdd4e96
 +
 +    fn declined() -> Value {
 +        json!({ "result": null, "error": { "code": 5, "message": "user rejected" } })
++    }
++
++    static STORED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
++
++    unsafe extern "C" fn record_secret(path: *const c_char, secret: *const c_char) {
++        let text = |value| {
++            unsafe { std::ffi::CStr::from_ptr(value) }
++                .to_str()
++                .unwrap()
++                .to_owned()
++        };
++        STORED.lock().unwrap().push((text(path), text(secret)));
++    }
++
++    #[test]
++    fn a_secret_issued_after_login_reaches_the_host_once() {
++        let _serial = serial();
++        let signer = FakeSigner::start(
++            |_, _| json!({ "result": "ciphertext", "secret": "s2", "error": null }),
++        );
++        let keys = Keys::generate();
++        let local = LocalSigner::new(signer.endpoint(Some("s1")), keys.public_key());
++        let peer = Keys::generate().public_key().to_hex();
++        STORED.lock().unwrap().clear();
++        marmot_local_signer_set_secret_callback(Some(record_secret));
++        local.nip44_encrypt(peer.clone(), "a".into()).unwrap();
++        local.nip44_encrypt(peer.clone(), "b".into()).unwrap();
++        marmot_local_signer_set_secret_callback(None);
++        assert_eq!(
++            *STORED.lock().unwrap(),
++            [(signer.path.to_str().unwrap().to_owned(), "s2".to_owned())]
++        );
++
++        let removed = LocalSigner::new(signer.endpoint(Some("s1")), keys.public_key());
++        removed.nip44_encrypt(peer, "c".into()).unwrap();
++        assert_eq!(STORED.lock().unwrap().len(), 1);
 +    }
 +
 +    /// A cancel ends every connection in the process, so these run one at a time.

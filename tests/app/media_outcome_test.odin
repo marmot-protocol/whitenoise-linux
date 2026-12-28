@@ -1,6 +1,8 @@
 package main
 
+import "base:runtime"
 import "core:reflect"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -132,6 +134,18 @@ media_outcome_slots :: proc(t: ^testing.T) {
 		}
 		testing.expect(t, drawn, "reply must render the parent image")
 	}
+	locators := [?]marmot.Media_Locator{{kind = "url", value = "https://blossom/reply"}}
+	reference := &outcomes[4].body.accepted.reference
+	reference.locators, reference.locators_len = raw_data(locators[:]), len(locators)
+	emoji_values := [?]cstring{"emoji", "reply", "https://blossom/reply"}
+	emoji_tags := [?]marmot.Message_Tag{{raw_data(emoji_values[:]), len(emoji_values)}}
+	preview.plaintext = "a photo named :reply:"
+	named := reply_image_load(nil, "account", "group", &preview)
+	testing.expect_value(t, named, "reply-test-image")
+	delete(named)
+	preview.tags, preview.tags_len = raw_data(emoji_tags[:]), len(emoji_tags)
+	testing.expect_value(t, reply_image_load(nil, "account", "group", &preview), "")
+	preview.tags_len = 0
 	preview.deleted = true
 	testing.expect_value(t, reply_image_load(nil, "account", "group", &preview), "")
 	preview.deleted = false
@@ -415,4 +429,61 @@ media_ready_variants :: proc(t: ^testing.T) {
 		testing.expect_value(t, failed.state, Att_State.Failed)
 		testing.expect(t, failed.view == nil)
 	}
+}
+
+@(test)
+reaction_emoji_lookup_queue :: proc(t: ^testing.T) {
+	sync.lock(&nendo_test_mutex)
+	defer sync.unlock(&nendo_test_mutex)
+	context.allocator = runtime.default_context().allocator
+	old_jobs, old_inflight, old_missed := media_jobs, media_inflight, remote_emoji_missed
+	media_jobs, media_inflight, remote_emoji_missed = {}, {}, {}
+	defer {
+		for id in remote_emoji_missed {delete(id)}
+		delete(media_jobs); delete(media_inflight); delete(remote_emoji_missed)
+		media_jobs, media_inflight, remote_emoji_missed = old_jobs, old_inflight, old_missed
+	}
+	first := [?]marmot.Timeline_User_Reaction {
+		{reaction_message_id_hex = "r1", emoji = ":lookup_fox:"},
+		{reaction_message_id_hex = "r2", emoji = ":other:"},
+		{reaction_message_id_hex = "r3", emoji = ":lookup_fox:"},
+	}
+	second := [?]marmot.Timeline_User_Reaction {
+		{reaction_message_id_hex = "r4", emoji = ":lookup_fox:"},
+	}
+	reaction_emoji_enqueue(nil, "account", "group", ":lookup_fox:", first[:])
+	reaction_emoji_enqueue(nil, "account", "group", ":lookup_fox:", second[:])
+	reaction_emoji_enqueue(nil, "account", "group", ":lookup_fox:", first[:])
+	if !testing.expect_value(t, len(media_jobs), 1) {return}
+	testing.expect(t, slice.equal(media_jobs[0].reactions[:], []string{"r3", "r1", "r4"}))
+	media_publish(media_jobs[0])
+	media_job_free(media_jobs[0])
+	clear(&media_jobs)
+	reaction_emoji_enqueue(nil, "account", "group", ":lookup_fox:", first[:])
+	testing.expect_value(t, len(media_jobs), 0)
+	first[1] = {
+		reaction_message_id_hex = "r5",
+		emoji                   = ":lookup_fox:",
+	}
+	reaction_emoji_enqueue(nil, "account", "group", ":lookup_fox:", first[:])
+	if !testing.expect_value(t, len(media_jobs), 1) {return}
+	testing.expect(t, slice.equal(media_jobs[0].reactions[:], []string{"r5"}))
+	media_job_free(media_jobs[0])
+}
+
+@(test)
+reaction_emoji_tag_names_code :: proc(t: ^testing.T) {
+	other := [?]cstring{"emoji", "wave", "https://e/wave"}
+	short := [?]cstring{"emoji", "party"}
+	party := [?]cstring{"emoji", "party", "https://e/party"}
+	tags := [?]marmot.Message_Tag {
+		{raw_data(other[:]), len(other)},
+		{raw_data(short[:]), len(short)},
+		{raw_data(party[:]), len(party)},
+	}
+	url, set := reaction_emoji_tag(tags[:], "party")
+	testing.expect_value(t, url, "https://e/party")
+	testing.expect_value(t, set, "")
+	url, _ = reaction_emoji_tag(tags[:], "missing")
+	testing.expect_value(t, url, "")
 }

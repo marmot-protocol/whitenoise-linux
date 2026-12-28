@@ -11,23 +11,26 @@
 // cannot point this at a host of its own choosing. The card falls back
 // to "owner/repo #12" when the fetch fails. Clicking it goes through
 // the same external-link guard a text link does.
-//
-// ponytail: cards are cached for the session and never refetched, and
-// the unauthenticated API allows 60 calls an hour. Persist the cache
-// and back off on 403 when a busy chat starts hitting the ceiling.
 package main
 
 import "core:encoding/json"
 import "core:fmt"
+import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:thread"
+import "core:time"
 
 import "nendo"
 import rl "sdlrl"
 
 GH_PREFIX :: "https://github.com/"
 GH_API :: "https://api.github.com/repos/"
+GH_TTL :: 60 * 60
+GH_SETTLED_TTL :: 24 * 60 * 60
+GH_FAIL_TTL :: 5 * 60
+GH_BACKOFF_MIN :: 60
+GH_BACKOFF_MAX :: 60 * 60
 
 Gh_Ref :: struct {
 	owner: string, // all four slice into the message body
@@ -38,23 +41,28 @@ Gh_Ref :: struct {
 }
 
 Gh_Card :: struct {
-	title:  string, // "" = pending, or a fetch that failed
-	state:  string, // open / draft / merged / closed
-	author: string,
+	title:      string, // "" = pending, or a fetch that failed
+	state:      string, // open / draft / merged / closed
+	author:     string,
+	refetch_at: i64,
 }
 
 // api path ("owner/repo/pulls/12") → card. An entry appears the frame
-// the link is first laid out and is overwritten when its worker lands,
-// so presence also means "already requested".
+// the link is first laid out and is overwritten when its worker lands.
 gh_cards: map[string]Gh_Card
 
 @(private = "file")
 gh_mutex: sync.Mutex
 @(private = "file")
-gh_fresh: [dynamic]struct {
-	key:  string, // owned, moves into gh_cards
-	card: Gh_Card,
+gh_fresh: [dynamic]Gh_Fresh
+@(private = "file")
+Gh_Fresh :: struct {
+	key:   string, // the gh_cards key
+	card:  Gh_Card,
+	known: bool,
 }
+@(private)
+gh_blocked_until: i64
 
 // Set while a message body lays out: render_segs draws a card or chip
 // in place of every GitHub link it meets. Off everywhere else, so the
@@ -114,25 +122,105 @@ gh_key :: proc(ref: Gh_Ref, allocator := context.temp_allocator) -> string {
 	)
 }
 
+@(private)
+gh_backoff :: proc(reply: Http_Reply, now: i64) -> i64 {
+	limited := reply.status == 403 || reply.status == 429
+	until: i64
+	switch {
+	case limited && reply.retry_after >= 0:
+		until = now + reply.retry_after
+	case reply.limit_remaining == 0 && reply.limit_reset > 0:
+		until = reply.limit_reset
+	case !limited:
+		return 0
+	}
+	return clamp(until, now + GH_BACKOFF_MIN, now + GH_BACKOFF_MAX)
+}
+
+@(private)
+gh_cache_path :: proc(key: string) -> string {
+	name, ok := vault_blob_name(fmt.tprintf("github-card/%s", key))
+	return ok ? fmt.tprintf("%s/github-%s.bin", media_cache_dir(), name) : ""
+}
+
+@(private = "file")
+gh_cache_read :: proc(path: string) -> (card: Gh_Card, ok: bool) {
+	sealed, err := os.read_entire_file(path, context.temp_allocator)
+	if err != nil {return}
+	plain := vault_open_blob(sealed, context.temp_allocator) or_return
+	ok = json.unmarshal(plain, &card) == nil
+	return
+}
+
+@(private = "file")
+gh_card_free :: proc(card: Gh_Card) {
+	delete(card.title)
+	delete(card.state)
+	delete(card.author)
+}
+
+@(private = "file")
+gh_request :: proc(key: string, reply: ^Http_Reply) -> []u8 {
+	return http_get(
+		fmt.tprintf("%s%s", GH_API, key),
+		4 << 20,
+		10,
+		header = "Accept: application/vnd.github+json",
+		reply = reply,
+	)
+}
+
+@(private)
+gh_load :: proc(key: string, now: i64, fetch := gh_request) -> (card: Gh_Card, known: bool) {
+	path := gh_cache_path(key)
+	card, known = gh_cache_read(path)
+	if known && card.refetch_at > now {return}
+
+	sync.lock(&gh_mutex)
+	blocked := gh_blocked_until
+	sync.unlock(&gh_mutex)
+	if blocked > now {
+		card.refetch_at = blocked
+		return
+	}
+
+	reply: Http_Reply
+	out := fetch(key, &reply)
+	defer delete(out)
+	until := gh_backoff(reply, now)
+	if until > 0 {
+		sync.lock(&gh_mutex)
+		gh_blocked_until = max(gh_blocked_until, until)
+		sync.unlock(&gh_mutex)
+	}
+
+	fetched := gh_parse(out)
+	switch {
+	case fetched.state == "merged" || fetched.state == "closed":
+		fetched.refetch_at = now + GH_SETTLED_TTL
+	case fetched.title != "":
+		fetched.refetch_at = now + GH_TTL
+	case reply.status == 301 || reply.status == 404 || reply.status == 410 || reply.status == 451:
+		fetched.refetch_at = now + GH_TTL
+	case:
+		card.refetch_at = max(until, now + GH_FAIL_TTL)
+		return
+	}
+	gh_card_free(card)
+	if data, err := json.marshal(fetched, allocator = context.temp_allocator);
+	   err == nil && path != "" {
+		media_write_sealed(path, data)
+	}
+	return fetched, true
+}
+
 @(private = "file")
 gh_worker :: proc(key: string) {
 	context.allocator = reload_allocator()
 	defer frame_wake()
-	url := fmt.aprintf("%s%s", GH_API, key)
-	defer delete(url)
-	out := http_get(url, 4 << 20, 10, header = "Accept: application/vnd.github+json")
-	defer delete(out)
-
-	card: Gh_Card
-	if out != nil && len(out) > 0 {
-		card = gh_parse(out)
-	}
-
+	card, known := gh_load(key, time.time_to_unix(time.now()))
 	sync.lock(&gh_mutex)
-	append(&gh_fresh, struct {
-		key:  string,
-		card: Gh_Card,
-	}{key, card})
+	append(&gh_fresh, Gh_Fresh{key, card, known})
 	sync.unlock(&gh_mutex)
 }
 
@@ -181,22 +269,28 @@ drain_gh :: proc() {
 	sync.lock(&gh_mutex)
 	defer sync.unlock(&gh_mutex)
 	for f in gh_fresh {
-		gh_cards[f.key] = f.card
+		card := &gh_cards[f.key]
+		if f.known {
+			gh_card_free(card^)
+			card^ = f.card
+		} else {
+			card.refetch_at = f.card.refetch_at
+		}
 	}
 	clear(&gh_fresh)
 }
 
-// The cached card for a link, requesting it the first time it is drawn.
-@(private = "file")
+// The cached card for a link, requesting it when it is due.
+@(private)
 gh_fetch :: proc(ref: Gh_Ref) -> Gh_Card {
 	key := gh_key(ref)
-	card, cached := gh_cards[key]
-	if !cached {
-		owned := strings.clone(key)
-		gh_cards[owned] = Gh_Card{}
-		append(&send_threads, thread.create_and_start_with_poly_data(owned, gh_worker))
+	owned, card, inserted, _ := map_entry(&gh_cards, key)
+	if inserted {owned^ = strings.clone(key)}
+	if card.refetch_at <= time.time_to_unix(time.now()) {
+		card.refetch_at = max(i64)
+		append(&send_threads, thread.create_and_start_with_poly_data(owned^, gh_worker))
 	}
-	return card
+	return card^
 }
 
 @(private = "file")

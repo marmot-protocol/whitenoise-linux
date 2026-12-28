@@ -57,6 +57,8 @@ Group_File_Menu :: enum {
 	Sender,
 }
 @(private)
+GROUP_FILES_PAGE :: 100
+@(private)
 GROUP_FILE_CARD_H :: 196
 @(private)
 GROUP_FILE_GAP :: 12
@@ -65,10 +67,9 @@ GROUP_FILE_OPTION_H :: 32
 
 @(private)
 Group_File :: struct {
-	record: ^marmot.Timeline_Message_Record,
-	group:  cstring,
-	index:  int,
-	kind:   Group_File_Type,
+	entry: ^marmot.Attachment_Entry,
+	group: cstring,
+	kind:  Group_File_Type,
 }
 @(private)
 Group_Files_Job :: struct {
@@ -77,7 +78,7 @@ Group_Files_Job :: struct {
 	account: cstring,
 	groups:  []cstring,
 	cancel:  bool, // atomic; checked between history pages
-	pages:   [dynamic]^marmot.Timeline_Page, // owns records referenced by files
+	pages:   [dynamic]^marmot.Attachment_Page_Read, // owns entries referenced by files
 	files:   [dynamic]Group_File,
 	senders: [dynamic]string, // borrowed from pages; includes former members
 	err:     string,
@@ -119,39 +120,42 @@ group_file_type :: proc(name, media_type: string) -> Group_File_Type {
 }
 
 @(private)
-group_files_collect :: proc(job: ^Group_Files_Job, group: cstring, page: ^marmot.Timeline_Page) {
-	for i := int(page.messages_len) - 1; i >= 0; i -= 1 {
-		record := &page.messages[i]
-		if record.deleted ||
-		   record.invalidation_status != nil ||
-		   record_class(record.kind, string(record.plaintext)) == .Modifier {continue}
-		for &outcome, index in record.media[:record.media_len] {
-			if outcome.tag != .ACCEPTED {continue}
-			ref := &outcome.body.accepted.reference
-			append(
-				&job.files,
-				Group_File {
-					record = record,
-					group = group,
-					index = index,
-					kind = group_file_type(string(ref.file_name), string(ref.media_type)),
-				},
-			)
-		}
+group_file_reference :: proc(file: Group_File) -> ^marmot.Media_Attachment_Reference {
+	return &file.entry.attachment.body.accepted.reference
+}
+
+@(private)
+group_file_index :: proc(file: Group_File) -> int {
+	return int(file.entry.attachment.body.accepted.attachment_index)
+}
+
+@(private)
+group_files_collect :: proc(job: ^Group_Files_Job, group: cstring, page: ^marmot.Attachment_Page) {
+	for &entry in page.entries[:page.entries_len] {
+		if entry.attachment.tag != .ACCEPTED || entry.role == .INLINE_EMOJI {continue}
+		ref := &entry.attachment.body.accepted.reference
+		append(
+			&job.files,
+			Group_File {
+				entry = &entry,
+				group = group,
+				kind = group_file_type(string(ref.file_name), string(ref.media_type)),
+			},
+		)
 	}
 }
 
 @(private)
 group_files_sort :: proc(files: []Group_File) {
 	slice.sort_by(files, proc(a, b: Group_File) -> bool {
-		if a.record.timeline_at != b.record.timeline_at {
-			return a.record.timeline_at > b.record.timeline_at
+		if a.entry.timeline_at != b.entry.timeline_at {
+			return a.entry.timeline_at > b.entry.timeline_at
 		}
-		a_id, b_id := string(a.record.message_id_hex), string(b.record.message_id_hex)
+		a_id, b_id := string(a.entry.message_id_hex), string(b.entry.message_id_hex)
 		if a_id != b_id {return a_id > b_id}
 		a_group, b_group := string(a.group), string(b.group)
 		if a_group != b_group {return a_group < b_group}
-		return a.index < b.index
+		return group_file_index(a) < group_file_index(b)
 	})
 }
 
@@ -161,49 +165,45 @@ group_files_worker :: proc(t: ^thread.Thread) {
 	job := (^Group_Files_Job)(t.data)
 	defer frame_wake()
 	defer free_all(context.temp_allocator)
-	seen := make(map[string]bool)
-	defer delete(seen)
 	for group in job.groups {
-		if sync.atomic_load(&job.cancel) {return}
-		if !group_files_scan(job, group, &seen) {return}
+		if !group_files_scan(job, group) {return}
+	}
+	seen := make(map[string]bool, context.temp_allocator)
+	for file in job.files {
+		sender := string(file.entry.sender)
+		if !seen[sender] {seen[sender] = true; append(&job.senders, sender)}
 	}
 	if len(job.groups) > 1 {group_files_sort(job.files[:])}
 }
 
 @(private)
-group_files_scan :: proc(job: ^Group_Files_Job, group: cstring, seen: ^map[string]bool) -> bool {
-	query := marmot.Timeline_Message_Query {
-		group_id_hex = group,
-		has_limit    = true,
-		limit        = TL_PAGE,
-	}
-	defer delete(query.before_message_id)
-	// ponytail: the C API has no attachment query. Scan history and retain
-	// only pages with attachments; replace with an attachment query when available.
+group_files_scan :: proc(job: ^Group_Files_Job, group: cstring) -> bool {
+	first_page, first_file := len(job.pages), len(job.files)
+	cursor: ^marmot.Attachment_History_Cursor
 	for !sync.atomic_load(&job.cancel) {
-		page: ^marmot.Timeline_Page
-		if marmot.timeline_messages(job.client, job.account, &query, &page) != .OK {
+		read: ^marmot.Attachment_Page_Read
+		status := marmot.attachment_history_page(
+			job.client,
+			job.account,
+			group,
+			GROUP_FILES_PAGE,
+			cursor,
+			&read,
+		)
+		if read != nil {append(&job.pages, read)}
+		if status == .OK && read.tag == .PAGE {
+			group_files_collect(job, group, &read.page)
+			if !read.page.has_more {return true}
+			cursor = read.page.next_cursor
+		} else if status == .OK && read.tag == .RESTART_REQUIRED {
+			for stale in job.pages[first_page:] {marmot.attachment_page_read_free(stale)}
+			resize(&job.pages, first_page)
+			resize(&job.files, first_file)
+			cursor = nil
+		} else {
 			job.err = strings.clone("Couldn't load files. Please try again.")
 			return false
 		}
-		before := len(job.files)
-		group_files_collect(job, group, page)
-		for file in job.files[before:] {
-			sender := string(file.record.sender)
-			if !seen^[sender] {seen^[sender] = true; append(&job.senders, sender)}
-		}
-		more := page.has_more_before && page.messages_len > 0
-		if more {
-			delete(query.before_message_id)
-			query.has_before, query.before = true, page.messages[0].timeline_at
-			query.before_message_id = strings.clone_to_cstring(
-				string(page.messages[0].message_id_hex),
-			)
-		}
-		if len(job.files) >
-		   before {append(&job.pages, page)} else {marmot.timeline_page_free(page)}
-		free_all(context.temp_allocator)
-		if !more {return true}
 	}
 	return false
 }
@@ -214,7 +214,7 @@ group_files_stop :: proc() {
 	if job == nil {return}
 	sync.atomic_store(&job.cancel, true)
 	if job.worker != nil {thread.join(job.worker); thread.destroy(job.worker)}
-	for page in job.pages {marmot.timeline_page_free(page)}
+	for page in job.pages {marmot.attachment_page_read_free(page)}
 	delete(job.pages); delete(job.files); delete(job.senders)
 	for group in job.groups {delete(group)}
 	delete(job.groups); delete(job.account); delete(job.err)
@@ -275,21 +275,20 @@ group_files_tick :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 
 @(private)
 group_file_visible :: proc(ui: ^Ui_State, file: Group_File) -> bool {
-	record := file.record
-	if message_hidden(ui.hidden, string(file.group), string(record.message_id_hex)) {return false}
+	entry := file.entry
+	if message_hidden(ui.hidden, string(file.group), string(entry.message_id_hex)) {return false}
 	return(
-		!record.has_retention_expires_at ||
-		record.retention_expires_at > u64(time.now()._nsec / 1_000_000_000) \
+		!entry.has_retention_expires_at ||
+		entry.retention_expires_at > u64(time.now()._nsec / 1_000_000_000) \
 	)
 }
 
 @(private)
 group_file_matches :: proc(ui: ^Ui_State, file: Group_File) -> bool {
-	record := file.record
 	if !group_file_visible(ui, file) {return false}
 	return(
 		(ui.group_files_type == .All || ui.group_files_type == file.kind) &&
-		(ui.group_files_sender == "" || ui.group_files_sender == string(record.sender)) \
+		(ui.group_files_sender == "" || ui.group_files_sender == string(file.entry.sender)) \
 	)
 }
 
@@ -522,7 +521,7 @@ group_files_panel :: proc(ui: ^Ui_State) {
 group_file_card :: proc(ui: ^Ui_State, job: ^Group_Files_Job, index: int, size: nendo.Dimensions) {
 	width := size.width
 	file := job.files[index]
-	ref := media_reference(file.record, file.index)
+	ref := group_file_reference(file)
 	name := string(ref.display_name)
 	if name == "" {name = tr("Attachment")}
 	key := string(ref.plaintext_sha256)
@@ -535,7 +534,7 @@ group_file_card :: proc(ui: ^Ui_State, job: ^Group_Files_Job, index: int, size: 
 				job.client,
 				job.account,
 				file.group,
-				string(file.record.message_id_hex),
+				string(file.entry.message_id_hex),
 				ref,
 				.Image,
 				key,
@@ -601,7 +600,7 @@ group_file_card :: proc(ui: ^Ui_State, job: ^Group_Files_Job, index: int, size: 
 				) {
 					nendo.text(
 						text_ellipsis(
-							group_sender_label(ui, string(file.record.sender)),
+							group_sender_label(ui, string(file.entry.sender)),
 							max(1, width - (tap_size() ? 70 : 50)),
 							FONT_BODY,
 							11,
@@ -610,7 +609,7 @@ group_file_card :: proc(ui: ^Ui_State, job: ^Group_Files_Job, index: int, size: 
 					)
 					date: string
 					{context.allocator = context.temp_allocator
-						date = format_day(file.record.timeline_at)}
+						date = format_day(file.entry.timeline_at)}
 					nendo.text(date, {font = FONT_BODY, size = 10, color = TEXT_LO, wrap = .None})
 				}
 				if nendo.box(nendo.id("GroupFileSave", u32(index)))(
@@ -688,10 +687,15 @@ handle_group_files :: proc(ui: ^Ui_State) {
 	for file, i in job.files {
 		if !group_file_matches(ui, file) ||
 		   !nendo.pointer_over(nendo.id("GroupFile", u32(i))) {continue}
-		ref := media_reference(file.record, file.index)
+		ref := group_file_reference(file)
 		name := string(ref.display_name)
 		if name == "" {name = tr("Attachment")}
-		pick := Att_Pick{string(file.group), string(file.record.message_id_hex), file.index, name}
+		pick := Att_Pick {
+			string(file.group),
+			string(file.entry.message_id_hex),
+			group_file_index(file),
+			name,
+		}
 		if nendo.pointer_over(nendo.id("GroupFileSave", u32(i))) {
 			start_att_save(ui, job.client, pick)
 		} else {

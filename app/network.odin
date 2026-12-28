@@ -1,9 +1,5 @@
 // Connection settings: relay health, published and event-fetch relay lists,
 // SOCKS5, and link preferences.
-//
-// ponytail: every marmot call here runs on the UI thread, like the
-// rest of the port. A frame stalls for the round trip; move to the
-// worker pool when the stall gets noticed.
 package main
 
 import "core:encoding/json"
@@ -13,6 +9,7 @@ import "core:mem"
 import "core:net"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:thread"
 import "core:unicode"
 import "core:unicode/utf8"
@@ -28,6 +25,24 @@ HEALTH_REFRESH_SECS :: 5.0
 @(private = "file")
 health_last: f64 = -1
 
+@(private)
+Health_Job :: struct {
+	worker:   ^thread.Thread,
+	client:   ^marmot.Client,
+	revision: u64,
+	result:   marmot.Relay_Health,
+	ok:       bool,
+	done:     bool,
+}
+@(private)
+health_job: ^Health_Job
+@(private = "file")
+health_revision: u64
+@(private = "file")
+health_wanted: bool
+@(private)
+health_checking: bool
+
 @(private = "file")
 socks5_previous: [2]u64
 @(private = "file")
@@ -40,8 +55,6 @@ socks5_attempted: bool
 relay_error_focus: Focus
 @(private = "file")
 relay_error_hash: u64
-@(private = "file")
-net_refresh_frames: int
 
 @(private = "file")
 socks5_hashes :: proc(ui: ^Ui_State) -> [2]u64 {
@@ -222,10 +235,10 @@ settings_network :: proc(ui: ^Ui_State) {
 				"NetRefresh",
 				tr("Refresh"),
 				{},
-				net_refresh_frames > 0 ? .Disabled : .Enabled,
+				health_checking ? .Disabled : .Enabled,
 			)
 		}
-		if net_refresh_frames > 0 {
+		if health_checking {
 			nendo.text(tr("Checking relays..."), {font = FONT_BODY, size = 13, color = TEXT})
 			busy_bar("NetRefreshProgress")
 		}
@@ -337,6 +350,14 @@ settings_network :: proc(ui: ^Ui_State) {
 			),
 			{font = FONT_BODY, size = 11, color = TEXT_DIM},
 		)
+		if len(ui.prefs.fetch_relays) == 0 {
+			nendo.text(
+				tr(
+					"No event fetch relays. Linked events load only from relays named in their links.",
+				),
+				{font = FONT_BODY, size = 13, color = TEXT_DIM},
+			)
+		}
 		for relay, i in ui.prefs.fetch_relays {
 			relay_row("FetchRow", "FetchCopy", "FetchRemove", u32(i), relay)
 		}
@@ -864,41 +885,91 @@ health_detail :: proc(ui: ^Ui_State) -> string {
 
 // ── Actions ─────────────────────────────────────────────────────────
 
-health_refresh :: proc(ui: ^Ui_State, client: ^marmot.Client) {
+health_refresh :: proc() {
+	health_revision += 1
+	health_wanted = true
+	frame_wake()
+}
+
+@(private)
+health_check :: proc(ui: ^Ui_State, client: ^marmot.Client) {
+	if health_checking {return}
 	if client == nil {
+		set_status(ui, tr("Couldn't check your relays. Please try again."), .Error)
 		return
 	}
+	health_checking = true
+	health_refresh()
+}
+
+@(private = "file")
+health_worker :: proc(t: ^thread.Thread) {
+	context.allocator = reload_allocator()
+	defer free_all(context.temp_allocator)
+	job := (^Health_Job)(t.data)
 	out: ^marmot.Relay_Health
-	if marmot.relay_health(client, &out) != .OK || out == nil {
-		ui.health_ok = false
-		return
+	if marmot.relay_health(job.client, &out) == .OK && out != nil {
+		job.result = out^
+		job.ok = true
+		marmot.relay_health_free(out)
 	}
-	ui.health = out^
-	ui.health_ok = true
-	marmot.relay_health_free(out)
+	sync.atomic_store(&job.done, true)
+	frame_wake()
+}
+
+@(private = "file")
+health_drain :: proc(ui: ^Ui_State) {
+	job := health_job
+	if job == nil || !sync.atomic_load(&job.done) {return}
+	if job.revision == health_revision {
+		ui.health_ok = job.ok
+		if job.ok {ui.health = job.result}
+		if health_checking {
+			health_checking = false
+			if job.ok {
+				set_status(ui, tr("Relays checked."), .Info)
+			} else {
+				set_status(ui, tr("Couldn't check your relays. Please try again."), .Error)
+			}
+		}
+	}
+	health_job_free()
+}
+
+@(private = "file")
+health_job_free :: proc() {
+	if health_job == nil {return}
+	thread.join(health_job.worker)
+	thread.destroy(health_job.worker)
+	free(health_job)
+	health_job = nil
+}
+
+@(private)
+health_stop :: proc() {
+	health_job_free()
+	health_revision += 1
+	health_wanted, health_checking = false, false
+	health_last = -1
 }
 
 // Frame-loop poll; the Network page's Refresh button forces one. Runs
 // everywhere because the rail's relay counter reads the same numbers.
 health_tick :: proc(ui: ^Ui_State, client: ^marmot.Client) {
-	if net_refresh_frames > 0 {
-		net_refresh_frames -= 1
-		if net_refresh_frames == 0 {
-			health_refresh(ui, client)
-			reload_profile(ui, client)
-			set_status(ui, tr("Relays checked."), .Info)
-		}
-		return
-	}
-	if client == nil {
-		return
-	}
+	health_drain(ui)
+	if client == nil || health_job != nil {return}
 	now := rl.GetTime()
-	if health_last >= 0 && now - health_last < HEALTH_REFRESH_SECS {
-		return
-	}
+	due := health_last < 0 || now - health_last >= HEALTH_REFRESH_SECS
+	if !due && !health_wanted {return}
 	health_last = now
-	health_refresh(ui, client)
+	health_wanted = false
+	job := new(Health_Job)
+	job.client = client
+	job.revision = health_revision
+	job.worker = thread.create(health_worker)
+	job.worker.data = job
+	health_job = job
+	thread.start(job.worker)
 }
 
 // Replace and publish the kind-10050 inbox list, then re-read both
@@ -1060,7 +1131,10 @@ handle_network :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		return
 	}
 	if clicked("NetRefresh") {
-		if net_refresh_frames == 0 {net_refresh_frames = 3}
+		if !health_checking {
+			health_check(ui, client)
+			reload_profile(ui, client)
+		}
 		return
 	}
 	if clicked("RepublishBtn") {

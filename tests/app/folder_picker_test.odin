@@ -144,3 +144,61 @@ folder_picker_dispatch :: proc(t: ^testing.T) {
 		testing.expect_value(t, ui.focus == .Folder, count > 5)
 	}
 }
+
+@(test)
+row_menu_edge_clamp :: proc(t: ^testing.T) {
+	if !test_isolated() {return}
+	context.allocator = runtime.default_context().allocator
+	rl.InitWindow(1024, 700, "Row menu")
+	defer rl.CloseWindow()
+	UI_ZOOM, UI_SCALE = 1, 1
+	init_fonts()
+	load_themes()
+	apply_theme(0, 0)
+	locale := g_prefs != nil ? g_prefs.locale : "en"
+	defer set_locale(locale)
+	memory: []u8
+	init_layout(&memory, 32768, {1024, 700})
+	defer delete(memory)
+	ui := Ui_State {
+		page          = .Chats,
+		selected      = -1,
+		row_menu      = -1,
+		member_menu   = -1,
+		audit_scanned = true,
+	}
+	ui.prefs = default_prefs()
+	ui.prefs.reduce_motion = true
+	ui.account_ref = "offline-fixture"
+	append(&ui.chats, Chat_Row_Ui{group_id = "offline-chat", title = "Example chat"})
+	g_ui, g_prefs = &ui, &ui.prefs
+	defer {g_ui, g_prefs = nil, nil}
+	for language in ([]string{"en", "de", "ja"}) {
+		set_locale(language)
+		for corner in ([][2]f32{{1020, 696}, {300, 696}, {1020, 100}, {300, 100}}) {
+			ui.row_menu = -1
+			for _ in 0 ..< 2 {anim_tick(1.0 / 60); build_layout(&ui, 0)}
+			ui.row_menu, ui.row_menu_x, ui.row_menu_y = 0, corner.x, corner.y
+			anim_tick(1.0 / 60)
+			build_layout(&ui, 0)
+			first := nendo.element(nendo.id("RowMenu"))
+			if !testing.expect(t, first.found) {return}
+			want := [2]f32 {
+				min(corner.x, 1024 - first.rect.width),
+				min(corner.y, 700 - first.rect.height),
+			}
+			testing.expectf(
+				t,
+				abs(first.rect.x - want.x) < 1 && abs(first.rect.y - want.y) < 1,
+				"%s %v: %v, want %v",
+				language,
+				corner,
+				first.rect,
+				want,
+			)
+			anim_tick(1.0 / 60)
+			build_layout(&ui, 0)
+			testing.expect_value(t, nendo.element(nendo.id("RowMenu")).rect, first.rect)
+		}
+	}
+}

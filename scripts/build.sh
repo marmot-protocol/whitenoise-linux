@@ -277,6 +277,7 @@ MDK_PATCHES=(
   "$HERE/patches/mdk-client-call-observer.patch"
   "$HERE/patches/mdk-hold-invite-media.patch"
   "$HERE/patches/mdk-openbsd-host-tools.patch"
+  "$HERE/patches/mdk-message-lookups.patch"
 )
 
 if [ ! -d "$MDK" ]; then
@@ -312,7 +313,7 @@ if [ "${1:-}" != sources ]; then
   1 | true) MDK_FEATURES+=(product-analytics-export) ;;
   esac
   if [ "$(uname -s)" = OpenBSD ]; then
-    # ponytail: OpenBSD has no rustup, and its rust package (1.94) predates
+    # OpenBSD has no rustup, and its rust package (1.94) predates
     # MDK's pinned toolchain. libsqlite3-sys's build script uses cfg_select!
     # and marmot-observability uses AtomicU64::try_update, both still
     # unstable there. Unlock those features on the stable compiler.
@@ -523,11 +524,12 @@ if [ "${1:-}" != sources ]; then
   fi
 
   # Parent/child IPC is used by the speech helpers.
-  IPC_KEY="$(native_key 'IPC O2 PIC pthread' "$HERE/app/helper_ipc.c")"
+  IPC_KEY="$(native_key 'IPC O2 PIC pthread' "$HERE/app/helper_ipc.c" "$HERE/app/sentence.c")"
   if ! build_cache_fresh "$IPC_KEY" "$HERE/build/ipc.stamp" "$HERE/build/libwnipc.a"; then
     rm -f "$HERE/build/ipc.stamp" "$HERE/build/libwnipc.a"
     cc -c -O2 -fPIC -pthread "$HERE/app/helper_ipc.c" -o "$HERE/build/helper_ipc.o"
-    ar rcs "$HERE/build/libwnipc.a" "$HERE/build/helper_ipc.o"
+    cc -c -O2 -fPIC -Wall -Wextra "$HERE/app/sentence.c" -o "$HERE/build/sentence.o"
+    ar rcs "$HERE/build/libwnipc.a" "$HERE/build/helper_ipc.o" "$HERE/build/sentence.o"
     build_cache_store "$IPC_KEY" "$HERE/build/ipc.stamp" "$HERE/build/libwnipc.a"
   fi
 
@@ -932,6 +934,10 @@ helper_tests() (
       -L"$TTS/lib" -lsherpa-onnx-c-api -Wl,-rpath,'$ORIGIN/tts-lib' \
       $(pkg-config --cflags --libs sdl3 libcurl glib-2.0 libavformat libavcodec libavutil libswresample) -pthread -lm -o "$HERE/build/stt-test"
     "$HERE/build/stt-test"
+    cc -O2 -Wall -Wextra -I"$TTS/include" "$HERE/tests/tts-test.c" "$HERE/build/libwnipc.a" \
+      -L"$TTS/lib" -lsherpa-onnx-c-api -Wl,-rpath,'$ORIGIN/tts-lib' \
+      $(pkg-config --cflags --libs sdl3 libcurl glib-2.0) -pthread -lm -o "$HERE/build/tts-test"
+    "$HERE/build/tts-test"
   fi
   cc -O2 -Wall -Wextra "$HERE/tests/speech-decode-test.c" "$HERE/app/helper_ipc.c" \
     $(pkg-config --cflags --libs glib-2.0 libavformat libavcodec libavutil libswresample) \

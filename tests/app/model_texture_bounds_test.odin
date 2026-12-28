@@ -50,6 +50,10 @@ model_texture_missing_material_raster :: proc(t: ^testing.T) {
 	defer delete(view.insp.images)
 	defer delete(view.pix)
 	defer delete(view.zbuf)
+	defer for queue in view.blend {
+		delete(queue.tris)
+		delete(queue.heads)
+	}
 
 	// First capture the ordinary no-texture fallback for both triangles.
 	resize(&view.insp.images, 0)

@@ -98,6 +98,7 @@ nip46_grants_free :: proc(grants: ^Nip46_Grants) {
 }
 @(private)
 nip46_restore :: proc(client: ^marmot.Client) {
+	marmot.local_signer_set_secret_callback(local_signer_secret_issued)
 	accounts: ^marmot.Account_Summary_List
 	if marmot.list_accounts(client, &accounts) != .OK {return}
 	defer marmot.account_summary_list_free(accounts)

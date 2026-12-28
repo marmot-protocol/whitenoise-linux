@@ -16,13 +16,16 @@ _ :: fmt
 // deletes, kind-7 reactions, kind-1210 system rows) must not notify.
 KIND_CHAT_MESSAGE :: 9
 
-// group id → the message id last notified for it. Dedupes a refire on
-// the same latest message: an edit or reaction rewrites the chat row
-// without changing the row's latest message id.
-// ponytail: unbounded in group count (one short string per chat, and
-// chats are already all resident in ui.chats); cap it if that changes.
 @(private = "file")
-notify_seen: map[string]string
+Notify_Seen :: struct {
+	account, msg_id: string,
+}
+
+// group id → the message id last notified for it, per account. Dedupes a
+// refire on the same latest message: an edit or reaction rewrites the chat
+// row without changing the row's latest message id.
+@(private = "file")
+notify_seen: map[string][dynamic]Notify_Seen
 
 // Which new messages in one chat raise a desktop alert, chosen per
 // account and chat. Zero is the default for new chats.
@@ -139,7 +142,7 @@ Notify_Gate :: struct {
 	fresh:   bool, // the chat's unread count went up in this update
 	kind:    u64, // latest message's event kind
 	msg_id:  string, // latest message id, "" = none
-	seen_id: string, // last id notified for this group
+	seen:    bool, // this message was already recorded for the group
 }
 
 should_notify :: proc(g: Notify_Gate) -> bool {
@@ -161,25 +164,57 @@ should_notify :: proc(g: Notify_Gate) -> bool {
 	if g.kind != KIND_CHAT_MESSAGE || len(g.msg_id) == 0 {
 		return false
 	}
-	return g.msg_id != g.seen_id
+	return !g.seen
 }
 
-notify_seen_id :: proc(group_id: string) -> string {
-	return notify_seen[group_id]
+notify_was_seen :: proc(group_id, msg_id: string) -> bool {
+	for seen in notify_seen[group_id] {
+		if seen.msg_id == msg_id {return true}
+	}
+	return false
 }
 
 // Record a chat's latest message id whether or not it notified, so
 // switching away from an open chat later doesn't re-announce it.
-notify_mark :: proc(group_id: string, msg_id: string) {
-	if len(msg_id) == 0 || notify_seen[group_id] == msg_id {
+notify_mark :: proc(account, group_id, msg_id: string) {
+	if len(msg_id) == 0 {return}
+	rows, known := &notify_seen[group_id]
+	if !known {
+		notify_seen[strings.clone(group_id)] = {}
+		rows = &notify_seen[group_id]
+	}
+	for &seen in rows {
+		if seen.account != account {continue}
+		if seen.msg_id != msg_id {
+			delete(seen.msg_id)
+			seen.msg_id = strings.clone(msg_id)
+		}
 		return
 	}
-	if old, ok := notify_seen[group_id]; ok {
-		delete(old)
-		notify_seen[group_id] = strings.clone(msg_id)
-		return
+	append(rows, Notify_Seen{strings.clone(account), strings.clone(msg_id)})
+}
+
+@(private)
+notify_forget_chat :: proc(account, group_id: string) {
+	rows, known := &notify_seen[group_id]
+	if !known {return}
+	#reverse for seen, i in rows {
+		if seen.account != account {continue}
+		delete(seen.account)
+		delete(seen.msg_id)
+		unordered_remove(rows, i)
 	}
-	notify_seen[strings.clone(group_id)] = strings.clone(msg_id)
+	if len(rows) > 0 {return}
+	delete(rows^)
+	key, _ := delete_key(&notify_seen, group_id)
+	delete(key)
+}
+
+@(private)
+notify_forget_account :: proc(account: string) {
+	groups := make([dynamic]string, context.temp_allocator)
+	for group in notify_seen {append(&groups, group)}
+	for group in groups {notify_forget_chat(account, group)}
 }
 
 do_notify :: proc(ui: ^Ui_State, title, body: string) -> bool {

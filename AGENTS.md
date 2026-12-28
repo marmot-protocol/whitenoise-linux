@@ -37,8 +37,9 @@ output is already present, so only the first run is slow:
   the player modal (`app/nes.odin`).
 - `svg-decoder/`, a Rust crate around resvg with its own `Cargo.lock`,
   builds `libwn_svg.a` with MDK's pinned toolchain. It is linked only into
-  `build/wn-image`, which draws SVG attachments with the Liberation faces
-  embedded from `vendor/fonts`, so fonts are staged before it builds.
+  `build/wn-image`, which draws SVG attachments with the text, math, symbol
+  and Devanagari faces embedded from `vendor/fonts`, so fonts are staged
+  before it builds.
 - `vendor/emoji/{noto,twemoji,openmoji}`, the three 128x128 PNG sets the user
   picks between in Appearance, come from the `emoji-bundle-file` pin.
   `scripts/build-emoji.sh` verifies and extracts the zstd archive, including

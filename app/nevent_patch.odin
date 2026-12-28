@@ -7,11 +7,18 @@ import "core:strconv"
 import "core:strings"
 
 import "nendo"
+import rl "sdlrl"
+
+@(private = "file")
+PATCH_FONT_SIZE :: u16(11)
+@(private = "file")
+PATCH_LINE_PAD :: u16(2)
 
 @(private)
 Nev_Patch_Line :: struct {
 	text: string, // borrows card.content, never interpreted as Markdown
 	mark: u8, // '+', '-', '@' (hunk), 'd' (file), or context
+	rows: [2]int,
 }
 
 @(private)
@@ -20,6 +27,10 @@ Nev_Patch :: struct {
 	series:                string, // owned mail patch/revision marker
 	description:           string, // borrows card.content
 	lines:                 [dynamic]Nev_Patch_Line,
+	rows:                  [dynamic][2]int,
+	offsets:               [dynamic]f32,
+	complete:              int,
+	plan:                  Mono_Plan,
 	files, added, removed: int,
 }
 
@@ -117,7 +128,34 @@ nev_patch_parse :: proc(card: ^Nev_Card, ev: json.Object) {
 		} else if strings.has_prefix(line, "index ") ||
 		   strings.has_prefix(line, "--- ") ||
 		   strings.has_prefix(line, "+++ ") {continue}
-		append(&p.lines, Nev_Patch_Line{line, mark})
+		append(&p.lines, Nev_Patch_Line{text = line, mark = mark})
+	}
+}
+
+@(private = "file")
+nev_patch_plan :: proc(p: ^Nev_Patch, width: f32, limit: int) {
+	plan := mono_plan(width, limit)
+	if p.plan == plan {return}
+	p.plan = plan
+	p.complete = 0
+	clear(&p.rows)
+	clear(&p.offsets)
+	append(&p.offsets, 0)
+	row_height := f32(PATCH_FONT_SIZE) * rl.TextScale
+	cell := rl.MeasureTextLine(FONT_MONO, PATCH_FONT_SIZE, "0", 0).x
+	for &line in p.lines {
+		if len(p.rows) >= limit {break}
+		first, at := len(p.rows), 0
+		for {
+			cut := mono_break(line.text, at, width, cell, PATCH_FONT_SIZE, false)
+			append(&p.rows, [2]int{at, cut})
+			at = cut
+			if at == len(line.text) || len(p.rows) >= limit {break}
+		}
+		line.rows = {first, len(p.rows)}
+		height := f32(len(p.rows) - first) * row_height + 2 * f32(PATCH_LINE_PAD)
+		append(&p.offsets, p.offsets[len(p.offsets) - 1] + height)
+		if at == len(line.text) {p.complete += 1}
 	}
 }
 
@@ -152,51 +190,62 @@ nev_patch_card :: proc(id: u32, key: string, card: Nev_Card, width: f32) {
 	description_lines := 0
 	if len(p.description) >
 	   0 {description_lines = body_text(base + 2, p.description, 13, TEXT_DIM, wrap_w = width, max_lines = limit)}
-	// ponytail: cap wrapped rows at the source viewer's ceiling to bound nendo
-	// elements. Open in client has the complete patch; virtualize for larger diffs.
-	rows_left := min(limit, CODE_MODAL_LINES)
-	shown := 0
+	complete := 0
 	if len(p.lines) > 0 {
+		patch := &(&nev_cards[key]).patch
+		nev_patch_plan(patch, max(width - 28, 1), limit)
+		complete = patch.complete
 		if nendo.box(nendo.id("NevPatchDiff", id))(
 		{
 			direction = .Column,
 			width = nendo.fixed(width),
 			padding = nendo.pad(10),
-			gap = 3,
 			color = CODE_PLATE,
 			radius = rr(7),
 		},
 		) {
-			for line, index in p.lines {
-				if rows_left <= 0 {break}
+			row_height := f32(PATCH_FONT_SIZE) * rl.TextScale
+			lines := nendo.virtual_rows(nendo.id("NevPatchLines", id), patch.offsets[:], gap = 3)
+			for index in lines.first ..< lines.end {
+				line := patch.lines[index]
 				color :=
 					line.mark == '+' ? ACCENT_DIM : (line.mark == '-' ? DANGER : (line.mark == '@' || line.mark == 'd' ? ACCENT : TEXT_LO))
-				complete := false
-				if nendo.box(nendo.id("NevPatchLine", id * (CODE_MODAL_LINES + 1) + u32(index)))(
+				if nendo.box(nendo.id_local("NevPatchLine", u32(index)))(
 				{
 					direction = .Column,
 					width = nendo.grow(),
-					padding = {left = 4, right = 4, top = 2, bottom = 2},
+					height = nendo.fixed(patch.offsets[index + 1] - patch.offsets[index]),
+					padding = {left = 4, right = 4, top = PATCH_LINE_PAD, bottom = PATCH_LINE_PAD},
 					color = line.mark == '+' ? fade(ACCENT_DIM, 0.08) : (line.mark == '-' ? fade(DANGER, 0.08) : nendo.Color{}),
 				},
 				) {
-					used: int
-					used, complete = mono_lines(line.text, max(width - 28, 1), color, rows_left)
-					rows_left -= max(used, 1)
+					parts := patch.rows[line.rows[0]:line.rows[1]]
+					rows := nendo.virtual_rows(
+						nendo.id_local("NevPatchRows"),
+						len(parts),
+						row_height,
+					)
+					for i in rows.first ..< rows.end {
+						if nendo.box(nendo.id_local("NevPatchRow", u32(i)))(
+						{width = nendo.grow(), height = nendo.fixed(row_height)},
+						) {
+							nendo.text(
+								line.text[parts[i][0]:parts[i][1]],
+								{
+									font = FONT_MONO,
+									size = PATCH_FONT_SIZE,
+									color = color,
+									wrap = .None,
+								},
+							)
+						}
+					}
 				}
-				if !complete {break}
-				shown += 1
 			}
-			if len(p.lines) > shown &&
-			   (card.excerpt.expanded ||
-					   limit ==
-						   max(
-							   int,
-						   )) {body_text(base + 3, fmt.tprintf(tr("and %d more lines"), len(p.lines) - shown), 11, TEXT_LO, wrap_w = max(width - 20, 1))}
 		}
 	}
 	if message_line_limit() != max(int) &&
-	   (shown < len(p.lines) ||
+	   (complete < len(p.lines) ||
 			   description_lines >= message_line_limit() ||
 			   card.excerpt.expanded) {
 		if nendo.box(nendo.id("NevMore", id))(

@@ -244,20 +244,61 @@ chat_row_menu :: proc(ui: ^Ui_State) {
 	chat := &ui.chats[index]
 	key := chat.group_id
 
-	width := fit_w(single_pane() ? 280 : 230)
-	height := modal_h(tap_size() ? 412 : 320)
-	if data := nendo.element(nendo.id("RowMenu")); data.found {
-		width = min(fit_w(560), max(width, data.rect.width))
-		height = min(modal_h(560), max(height, data.rect.height))
+	Item :: struct {
+		id, icon, label: string,
 	}
+	items: [8]Item
+	count := 0
+	add :: proc(items: []Item, count: ^int, id, icon, label: string) {
+		items[count^] = {id, icon, label}
+		count^ += 1
+	}
+	media := chat_holds_media(chat^)
+	if !media {
+		add(
+			items[:],
+			&count,
+			"RowInfo",
+			ICON_SETTINGS,
+			chat_is_dm(chat^) ? tr("Chat settings") : tr("Group settings"),
+		)
+	}
+	add(
+		items[:],
+		&count,
+		"RowPin",
+		ICON_PIN,
+		ui.prefs.pinned[key] ? tr("Unpin") : tr("Pin to top"),
+	)
+	muted := chat_notify_mode(ui, chat^, notify_now_ms()) == .Nothing
+	add(items[:], &count, "RowMute", ICON_BELL_OFF, muted ? tr("Unmute") : tr("Mute"))
+	if chat.unread > 0 || ui.prefs.unread_ids[key] {
+		add(items[:], &count, "RowRead", ICON_ENVELOPE_OPEN, tr("Mark read"))
+	} else {
+		add(items[:], &count, "RowUnread", ICON_ENVELOPE, tr("Mark unread"))
+	}
+	add(items[:], &count, "RowFolder", ICON_FOLDER, tr("Move to folder"))
+	add(items[:], &count, "RowArchive", ICON_ARCHIVE, tr("Archive"))
+	if !media {add(items[:], &count, "RowExportHtml", ICON_DOWNLOAD, tr("Export as HTML"))}
+	add(items[:], &count, "RowExportMd", ICON_DOWNLOAD, tr("Export as Markdown"))
+
+	MENU_PAD :: 4
+	MENU_GAP :: 1
+	width := f32(210)
+	for item in items[:count] {width = max(width, ctx_item_width(item.label) + 2 * MENU_PAD)}
+	width = min(width, fit_w(560))
+	height := min(
+		f32(count) * ctx_item_height() + f32(count - 1) * MENU_GAP + 2 * MENU_PAD,
+		modal_h(560),
+	)
 	x, y := panel_pos(ui.row_menu_x, ui.row_menu_y, width, height)
 	if nendo.box(nendo.id("RowMenu"))(
 	{
 		direction = .Column,
 		width = single_pane() ? nendo.fixed(f32(rl.GetScreenWidth()) / UI_ZOOM) : nendo.fit(min = 210, max = fit_w(560)),
 		height = nendo.fit(max = single_pane() ? sheet_max_h() : modal_h(560)),
-		padding = nendo.pad(4),
-		gap = 1,
+		padding = nendo.pad(MENU_PAD),
+		gap = MENU_GAP,
 		floating = {
 			attach_to = .Root,
 			offset = {
@@ -277,27 +318,7 @@ chat_row_menu :: proc(ui: ^Ui_State) {
 	},
 	) {
 		if single_pane() {sheet_title(chat.title)}
-		if !chat_holds_media(chat^) {
-			ctx_item(
-				"RowInfo",
-				ICON_SETTINGS,
-				chat_is_dm(chat^) ? tr("Chat settings") : tr("Group settings"),
-			)
-		}
-		ctx_item("RowPin", ICON_PIN, ui.prefs.pinned[key] ? tr("Unpin") : tr("Pin to top"))
-		muted := chat_notify_mode(ui, chat^, notify_now_ms()) == .Nothing
-		ctx_item("RowMute", ICON_BELL_OFF, muted ? tr("Unmute") : tr("Mute"))
-		if chat.unread > 0 || ui.prefs.unread_ids[key] {
-			ctx_item("RowRead", ICON_ENVELOPE_OPEN, tr("Mark read"))
-		} else {
-			ctx_item("RowUnread", ICON_ENVELOPE, tr("Mark unread"))
-		}
-		ctx_item("RowFolder", ICON_FOLDER, tr("Move to folder"))
-		ctx_item("RowArchive", ICON_ARCHIVE, tr("Archive"))
-		if !chat_holds_media(chat^) {
-			ctx_item("RowExportHtml", ICON_DOWNLOAD, tr("Export as HTML"))
-		}
-		ctx_item("RowExportMd", ICON_DOWNLOAD, tr("Export as Markdown"))
+		for item in items[:count] {ctx_item(item.id, item.icon, item.label)}
 	}
 	scrollbar(nendo.id("RowMenu"), 11)
 }
@@ -1218,12 +1239,11 @@ folder_modal :: proc(ui: ^Ui_State) {
 	if moving {scrollbar(nendo.id("FolderModal"), 14)}
 }
 
-// Open the row menu at the pointer, clamped like the message one
-// (ponytail: rough clamp from an estimated panel size).
+// Open the row menu at the pointer; chat_row_menu keeps it on screen.
 open_row_menu :: proc(ui: ^Ui_State, index: int) {
 	m := rl.GetMousePosition()
 	ui.row_menu = index
-	ui.row_menu_x, ui.row_menu_y = panel_pos(m.x / UI_ZOOM, m.y / UI_ZOOM, 230, 320)
+	ui.row_menu_x, ui.row_menu_y = m.x / UI_ZOOM, m.y / UI_ZOOM
 }
 
 // Clicks in the open row menu; anything unhandled closes it.

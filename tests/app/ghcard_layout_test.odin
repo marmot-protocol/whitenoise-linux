@@ -48,6 +48,7 @@ gh_card_layout :: proc(t: ^testing.T) {
 	defer delete(memory)
 	ui: Ui_State
 	ui.prefs.reduce_motion = true
+	ui.prefs.link_previews = true
 	g_ui, g_prefs = &ui, &ui.prefs
 	defer {g_ui, g_prefs = nil, nil}
 	refs := [5]Gh_Ref {
@@ -88,15 +89,16 @@ gh_card_layout :: proc(t: ^testing.T) {
 		},
 	}
 	cards := [5]Gh_Card {
-		{"Reduce repeated conversation presentation work", "open", "dannym-arx"},
-		{"Report missing invitation key packages", "merged", "dannym-arx"},
+		{"Reduce repeated conversation presentation work", "open", "dannym-arx", max(i64)},
+		{"Report missing invitation key packages", "merged", "dannym-arx", max(i64)},
 		{
 			"A draft with a longer title that wraps across multiple lines",
 			"draft",
 			"a-long-author-name",
+			max(i64),
 		},
-		{"Restore profile pictures after a restart", "closed", "dannym-arx"},
-		{},
+		{"Restore profile pictures after a restart", "closed", "dannym-arx", max(i64)},
+		{refetch_at = max(i64)},
 	}
 	for ref, i in refs {gh_cards[gh_key(ref, context.allocator)] = cards[i]}
 	for theme in ([]int{0, 1}) {

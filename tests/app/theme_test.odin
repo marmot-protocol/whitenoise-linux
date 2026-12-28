@@ -331,6 +331,60 @@ theme_din_palette :: proc(t: ^testing.T) {
 	}
 }
 
+@(test)
+theme_watch_replacement :: proc(t: ^testing.T) {
+	when ODIN_OS == .Linux {
+		if !test_isolated() {return}
+		root, err := os.make_directory_temp("", "wn-theme-watch", context.temp_allocator)
+		if !testing.expect(t, err == nil) {return}
+		defer os.remove_all(root)
+		current := fmt.tprintf("%s/omarchy/current", root)
+		if !testing.expect(t, os.make_directory_all(current) == nil) ||
+		   !testing.expect(t, theme_stop_init()) {return}
+		defer theme_stop_destroy()
+		path := fmt.tprintf("%s/theme/colors.toml", current)
+		stage :: proc(t: ^testing.T, dir, text: string) -> bool {
+			return(
+				testing.expect(t, os.make_directory(dir) == nil) &&
+				testing.expect(
+					t,
+					os.write_entire_file(
+						fmt.tprintf("%s/colors.toml", dir),
+						transmute([]u8)text,
+					) ==
+					nil,
+				) \
+			)
+		}
+		theme := fmt.tprintf("%s/theme", current)
+		next := fmt.tprintf("%s/next-theme", current)
+
+		watch := theme_watch_open(path)
+		testing.expect(t, watch.complete)
+		if !stage(t, next, "one") {return}
+		testing.expect(t, os.rename(next, theme) == nil)
+		testing.expect_value(t, theme_watch_wait(&watch, true), Theme_Wake.Changed)
+		theme_watch_close(&watch)
+
+		watch = theme_watch_open(path)
+		temporary := fmt.tprintf("%s/colors.toml.tmp", theme)
+		testing.expect(t, os.write_entire_file(temporary, transmute([]u8)string("two")) == nil)
+		testing.expect_value(t, theme_watch_wait(&watch, true), Theme_Wake.Refresh)
+		testing.expect(t, os.rename(temporary, path) == nil)
+		testing.expect_value(t, theme_watch_wait(&watch, true), Theme_Wake.Changed)
+		theme_watch_close(&watch)
+
+		watch = theme_watch_open(path)
+		testing.expect(t, os.remove_all(theme) == nil)
+		if !stage(t, next, "three") {return}
+		testing.expect(t, os.rename(next, theme) == nil)
+		testing.expect_value(t, theme_watch_wait(&watch, true), Theme_Wake.Changed)
+		theme_stop_signal()
+		testing.expect_value(t, theme_watch_wait(&watch, false), Theme_Wake.Stopped)
+		theme_watch_close(&watch)
+	}
+}
+
 // Run alone: this test owns the theme registry, renderer colors and environment.
 @(test)
 theme_din_live :: proc(t: ^testing.T) {
@@ -360,9 +414,9 @@ theme_din_live :: proc(t: ^testing.T) {
 				testing.expect(t, os.rename(temporary, path) == nil) \
 			)
 		}
-		wait_for :: proc(ui: ^Ui_State, want: [4]f32, now: f64) -> bool {
+		wait_for :: proc(ui: ^Ui_State, want: [4]f32) -> bool {
 			for _ in 0 ..< 1000 {
-				poll_system_theme(ui, now)
+				poll_system_theme(ui)
 				if theme_packs[system_theme_index].bg == want {return true}
 				time.sleep(time.Millisecond)
 			}
@@ -370,12 +424,12 @@ theme_din_live :: proc(t: ^testing.T) {
 		}
 		desktop := read_din_appearance()
 		if desktop.tone == .Light {
-			if !testing.expect(t, wait_for(&ui, theme_packs[1].bg, 0)) {return}
+			if !testing.expect(t, wait_for(&ui, theme_packs[1].bg)) {return}
 			testing.expect_value(t, BG, theme_packs[1].bg)
 		}
 		if !publish(t, temporary, path, DIN_NATIVE_CSS) {return}
 		dark := [4]f32{19, 21, 24, 255}
-		if !testing.expect(t, wait_for(&ui, dark, 1)) {return}
+		if !testing.expect(t, wait_for(&ui, dark)) {return}
 		testing.expect_value(t, BG, dark)
 		testing.expect_value(t, reduce_motion_enabled(&ui.prefs), desktop.reduce_motion)
 		testing.expect_value(t, high_contrast_enabled(&ui.prefs), desktop.high_contrast)
@@ -398,7 +452,7 @@ theme_din_live :: proc(t: ^testing.T) {
 			context.temp_allocator,
 		)
 		if !publish(t, temporary, path, light) {return}
-		if !testing.expect(t, wait_for(&ui, {238, 238, 238, 255}, 2)) {return}
+		if !testing.expect(t, wait_for(&ui, {238, 238, 238, 255})) {return}
 		testing.expect_value(t, BG, [4]f32{238, 238, 238, 255})
 		testing.expect_value(t, ui.theme_tone, Theme_Tone.Dark)
 
@@ -406,7 +460,7 @@ theme_din_live :: proc(t: ^testing.T) {
 		ui.theme = 0
 		apply_theme(ui.theme, 0)
 		if !publish(t, temporary, path, DIN_NATIVE_CSS) {return}
-		if !testing.expect(t, wait_for(&ui, dark, 3)) {return}
+		if !testing.expect(t, wait_for(&ui, dark)) {return}
 		testing.expect_value(t, BG, theme_packs[0].bg)
 		testing.expect_value(t, theme_packs[system_theme_index].tone, Theme_Tone.Dark)
 

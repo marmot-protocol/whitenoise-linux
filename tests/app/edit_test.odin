@@ -27,6 +27,16 @@ sentence_selection :: proc(t: ^testing.T) {
 }
 
 @(test)
+sentence_abbreviations :: proc(t: ^testing.T) {
+	for tc in ([]struct {
+			text, click, want: string,
+		}{{"Ask Dr. Smith today. Then go.", "Smith", "Ask Dr. Smith today."}, {"By J. R. R. Tolkien. Read it.", "Tolkien", "By J. R. R. Tolkien."}, {"Bring milk, eggs, etc. Then call.", "Then", "Then call."}, {"Bring milk, etc. and call. Thanks.", "call", "Bring milk, etc. and call."}, {"Answer no. Then leave.", "Then", "Then leave."}, {"So do I. Then leave.", "Then", "Then leave."}, {"Er kommt z. B. am 3. Mai. Gut.", "Mai", "Er kommt z. B. am 3. Mai."}, {"См. ул. Ленина, т. е. центр. Потом.", "центр", "См. ул. Ленина, т. е. центр."}, {"First. (See Fig. 3.) Last.", "Fig", "(See Fig. 3.)"}, {"Call Mr.\nNext line", "Next", "Next line"}}) {
+		lo, hi := sentence_bounds(tc.text, strings.index(tc.text, tc.click))
+		testing.expect_value(t, tc.text[lo:hi], tc.want)
+	}
+}
+
+@(test)
 wrapped_caret_motion :: proc(t: ^testing.T) {
 	sync.lock(&nendo_test_mutex)
 	defer sync.unlock(&nendo_test_mutex)

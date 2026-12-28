@@ -579,6 +579,7 @@ build_layout_pass :: proc(ui: ^Ui_State, frame_time: f32) -> []nendo.Render_Comm
 		ui.timeline_retry_back = {}
 	}
 	nendo.begin()
+	geo_pass_begin()
 
 	if profile := ui.devices.profiles[ui.account_ref]; profile != nil && profile.unlink_check {
 		device_unlink_screen(ui)
@@ -1274,10 +1275,7 @@ app_main :: proc() {
 			select_by_id(&ui, client, reopen)
 		}
 
-		// Last splash beat: the relay pool is polled once here so the status
-		// bar opens with a real count instead of the pre-poll placeholder.
 		splash_frame(2)
-		health_refresh(&ui, client)
 
 		test_thread_pending := os.get_env("WN_TEST_THREAD", context.allocator) != ""
 		live: Live
@@ -1311,7 +1309,7 @@ app_main :: proc() {
 			defer messages_collect()
 			defer chats_collect()
 			defer {if wrap_flush {wrap_clear()}}
-			poll_system_theme(&ui, rl.GetTime())
+			poll_system_theme(&ui)
 			if stamps_tick(&ui) {live.refresh_dirty = true}
 
 			focused := rl.IsWindowFocused()

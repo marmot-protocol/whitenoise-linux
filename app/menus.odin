@@ -42,6 +42,33 @@ first_body_link :: proc(text, fonts: string, links: []Inline_Link) -> Inline_Lin
 	return {}
 }
 
+@(private = "file")
+CTX_PAD_LEFT :: 10
+@(private = "file")
+CTX_PAD_RIGHT :: 16
+@(private = "file")
+CTX_GAP :: 9
+@(private = "file")
+CTX_GLYPH_W :: 16
+@(private = "file")
+CTX_LABEL_SIZE :: 12
+
+@(private)
+ctx_item_height :: proc() -> f32 {
+	return tap_size() ? tap_min() : 32
+}
+
+@(private)
+ctx_item_width :: proc(label: string) -> f32 {
+	return(
+		rl.MeasureTextLine(FONT_BODY, CTX_LABEL_SIZE, label, 0).x +
+		CTX_PAD_LEFT +
+		CTX_GLYPH_W +
+		CTX_GAP +
+		CTX_PAD_RIGHT \
+	)
+}
+
 ctx_item :: proc(
 	id_str: string,
 	glyph: string,
@@ -60,9 +87,9 @@ ctx_item :: proc(
 	if nendo.box(id)(
 	{
 		width = nendo.grow(),
-		height = nendo.fit(min = tap_size() ? tap_min() : 32),
-		padding = {left = 10, right = 16},
-		gap = 9,
+		height = nendo.fit(min = ctx_item_height()),
+		padding = {left = CTX_PAD_LEFT, right = CTX_PAD_RIGHT},
+		gap = CTX_GAP,
 		align = {y = .Center},
 		color = focused || hovered() ? HOVER : {},
 		radius = rr(6),
@@ -70,7 +97,7 @@ ctx_item :: proc(
 	},
 	) {
 		if nendo.box(nendo.id_local("CtxGlyph"))(
-		{width = nendo.fixed(16), align = {x = .Center}},
+		{width = nendo.fixed(CTX_GLYPH_W), align = {x = .Center}},
 		) {
 			nendo.text(
 				glyph,
@@ -81,7 +108,10 @@ ctx_item :: proc(
 				},
 			)
 		}
-		nendo.text(label, {font = FONT_BODY, size = 12, color = color.a > 0 ? color : TEXT})
+		nendo.text(
+			label,
+			{font = FONT_BODY, size = CTX_LABEL_SIZE, color = color.a > 0 ? color : TEXT},
+		)
 	}
 }
 

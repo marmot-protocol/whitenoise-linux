@@ -28,16 +28,18 @@ The model supports English, Japanese, Korean, Arabic, Bulgarian, Czech, Danish, 
 | Text | Reading language |
 | --- | --- |
 | Japanese kana, even mixed with Latin text | Japanese |
-| Only kanji, app language Japanese | Japanese |
-| Anything else | Your app's language, else English |
+| Mostly kanji, Hangul, Greek, Arabic or Devanagari | Japanese, Korean, Greek, Arabic or Hindi |
+| Mostly Latin or Cyrillic letters, translation model downloaded | The detected language, when detection is confident |
+| Mostly Latin or Cyrillic letters otherwise | Your app's language if it uses that alphabet, else English or Russian |
+| No letters | Your app's language, else English |
 
-This does not detect different languages that share the Latin alphabet. Mixed-language sentences use one reading language, not independent detection for each word.
+Detection reuses the small language detector downloaded with the translation model on Linux. Reading aloud never downloads it. Without it, Ukrainian and Russian are still recognized by letters that only one of them uses. Mixed-language messages use one reading language, not independent detection for each word.
 
 ## What stays on your machine
 
 Messages and audio stay in memory. A separate helper runs CPU inference through sherpa-onnx and ONNX Runtime.
 
-- **Long messages are read in pieces.** They are split at sentence boundaries, with a 240-byte ceiling that preserves UTF-8, and generation overlaps playback.
+- **Long messages are read in pieces.** They are split at sentence boundaries, not after common abbreviations, initials or dates, with a 240-byte ceiling that preserves UTF-8, and generation overlaps playback.
 - **Messages over 1 MiB are rejected.** They are not truncated.
 - **The helper stops with speech.** Turning speech off, switching accounts or closing the app stops the helper.
 

@@ -1,8 +1,13 @@
 package main
 
 import "base:runtime"
+import "core:crypto/legacy/sha1"
+import "core:encoding/base64"
 import nev_mem "core:mem"
+import "core:net"
+import "core:sys/posix"
 import "core:testing"
+import sdl "vendor:sdl3"
 
 // Run explicitly: tests/odin.sh app -- -tests:trailing_image_grid
 @(test)
@@ -199,6 +204,7 @@ preview_metadata_ownership :: proc(t: ^testing.T) {
 nev_highlight_test_free :: proc(card: Nev_Card) {
 	blocks_free(card.blocks)
 	delete(card.patch.repository); delete(card.patch.series); delete(card.patch.lines)
+	delete(card.patch.rows); delete(card.patch.offsets)
 	for value in ([]string{card.raw, card.content, card.pubkey, card.stamp, card.subject, card.highlight.comment, card.highlight.surrounding}) {delete(value)}
 	delete(card.highlight.fonts)
 	for source in card.highlight.sources {delete(source.text); delete(source.url)}
@@ -855,15 +861,13 @@ patch_card_layout :: proc(t: ^testing.T) {
 	event :: `{"kind":1617,"pubkey":"author","created_at":1792776017,"tags":[["a","30617:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:whitenoise-linux"]],"content":"From 0123456789abcdef Mon Sep 17 00:00:00 2001\nFrom: Contributor <dev@example.com>\nSubject: [PATCH v2 1/2] Guard missing model texture\n material assignments\n\nKeep models with missing materials readable.\n\n---\n app/mesh.odin | 3 ++-\n 1 file changed, 2 insertions(+), 1 deletion(-)\n\ndiff --git a/app/mesh.odin b/app/mesh.odin\nindex 1234567..abcdef0 100644\n--- a/app/mesh.odin\n+++ b/app/mesh.odin\n@@ -1,2 +1,3 @@\n mesh := load_model(path)\n-draw(mesh.materials[0])\n+if len(mesh.materials) > 0 {\n+    draw(mesh.materials[0])\n-- \n2.50.0\n"}`
 	card := nev_parse(transmute([]u8)string(event), .Event)
 	card.stamp = format_full(u64(card.created))
-	defer nev_highlight_test_free(card)
 	nev_cards[token] = card
 	defer delete_key(&nev_cards, token)
 	for theme in ([]int{0, 1}) {
 		apply_theme(theme, 0)
 		for width in ([]f32{240, 520}) {
 			for expanded in ([]bool{false, true}) {
-				card.excerpt.expanded = expanded
-				nev_cards[token] = card
+				(&nev_cards[token]).excerpt.expanded = expanded
 				for frame in 0 ..< 3 {
 					nendo.begin()
 					if nendo.box(nendo.id("Timeline"))(
@@ -913,6 +917,7 @@ patch_card_layout :: proc(t: ^testing.T) {
 			}
 		}
 	}
+	nev_highlight_test_free(nev_cards[token])
 	// One unbroken source line must respect the same row budget as many lines.
 	long_line := strings.repeat("界", 10000, context.temp_allocator)
 	content := fmt.tprintf("diff --git a/long.txt b/long.txt\n@@ -0,0 +1 @@\n+%s\n", long_line)
@@ -924,9 +929,9 @@ patch_card_layout :: proc(t: ^testing.T) {
 		),
 		.Event,
 	)
-	defer nev_highlight_test_free(bounded)
 	bounded.excerpt.expanded = true
 	nev_cards[token] = bounded
+	defer nev_highlight_test_free(nev_cards[token])
 	nendo.begin()
 	if nendo.box(nendo.id("Timeline"))(
 	{direction = .Column, width = nendo.fixed(318)},
@@ -936,7 +941,7 @@ patch_card_layout :: proc(t: ^testing.T) {
 	for command in commands {if command.kind == .Text {text_rows += 1}}
 	testing.expect(
 		t,
-		text_rows <= CODE_MODAL_LINES + 20,
+		text_rows <= 200,
 		"Long source lines must not exhaust nendo's element budget.",
 	)
 }
@@ -1024,12 +1029,11 @@ nostr_live_lookup :: proc(t: ^testing.T) {
 	for token in ([]string{TEST_PRODUCT, TEST_GEOCACHE, "naddr1qvzqqqrcvypzppscgyy746fhmrt0nq955z6xmf80pkvrat0yq0hpknqtd00z8z68qqgkwet0vdskx6rfdenj6etkv4h8guc6gs5y5"}) {
 		_, ref := nostr_at(token, 0)
 		testing.expect_value(t, ref.kind, Nostr_Kind.Address)
-		job := new(Nev_Job)
-		job.id, job.author = strings.clone(ref.key), strings.clone(ref.author)
-		job.relays = make([]string, len(DEFAULT_FETCH_RELAYS))
-		for relay, i in DEFAULT_FETCH_RELAYS {job.relays[i] = strings.clone(relay)}
-		nev_worker(job)
-		card := nev_fresh[len(nev_fresh) - 1].card
+		job_id := strings.clone(ref.key)
+		nev_enqueue(job_id, ref.author, DEFAULT_FETCH_RELAYS, nil)
+		nev_join()
+		card: Nev_Card
+		for fresh in nev_fresh {if fresh.id == job_id && len(fresh.card.raw) > 0 {card = fresh.card}}
 		testing.expect(
 			t,
 			len(card.raw) > 0,
@@ -1108,4 +1112,509 @@ geocache_card_layout :: proc(t: ^testing.T) {
 	}
 	preview_message(card.geocache.hint)
 	testing.expect_value(t, string(preview.bytes), card.geocache.hint)
+}
+
+Relay_Fixture :: struct {
+	listener: net.TCP_Socket,
+	url:      string,
+	event:    string,
+	outbox:   string,
+	stalled:  bool,
+	stopping: bool,
+	hung_up:  bool,
+	asked:    sync.Sema,
+	after:    ^Relay_Fixture,
+	worker:   ^thread.Thread,
+}
+
+relay_fixture_read :: proc(client: net.TCP_Socket, bytes: []u8) -> bool {
+	at := 0
+	for at < len(bytes) {
+		n, err := net.recv_tcp(client, bytes[at:])
+		if err != nil || n == 0 {return false}
+		at += n
+	}
+	return true
+}
+
+relay_fixture_answer :: proc(relay: ^Relay_Fixture, client: net.TCP_Socket) {
+	head: [dynamic]u8
+	defer delete(head)
+	for !strings.has_suffix(string(head[:]), "\r\n\r\n") {
+		byte: [1]u8
+		if !relay_fixture_read(client, byte[:]) {return}
+		append(&head, byte[0])
+	}
+	if relay.stalled {
+		sync.sema_post(&relay.asked)
+		byte: [1]u8
+		relay_fixture_read(client, byte[:])
+		sync.atomic_store(&relay.hung_up, true)
+		return
+	}
+	if relay.after != nil {sync.sema_wait(&relay.after.asked)}
+	name :: "Sec-WebSocket-Key: "
+	key := string(head[strings.index(string(head[:]), name) + len(name):])[:24]
+	ctx: sha1.Context
+	digest: [sha1.DIGEST_SIZE]u8
+	sha1.init(&ctx)
+	sha1.update(&ctx, transmute([]u8)key)
+	sha1.update(&ctx, transmute([]u8)string("258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+	sha1.final(&ctx, digest[:])
+	accept, _ := base64.encode(digest[:], allocator = context.temp_allocator)
+	net.send_tcp(
+		client,
+		transmute([]u8)fmt.tprintf(
+			"HTTP/1.1 101 Switching Protocols\r\nsec-websocket-accept: %s\r\n\r\n",
+			accept,
+		),
+	)
+	header: [2]u8
+	if !relay_fixture_read(client, header[:]) {return}
+	size := int(header[1] & 0x7f)
+	if size == 126 {
+		extended: [2]u8
+		if !relay_fixture_read(client, extended[:]) {return}
+		size = int(extended[0]) << 8 | int(extended[1])
+	}
+	request := make([]u8, size + 4, context.temp_allocator)
+	if !relay_fixture_read(client, request) {return}
+	for &byte, i in request[4:] {byte ~= request[i & 3]}
+	reply := `["EOSE","wn"]`
+	event := strings.contains(string(request[4:]), "10002") ? relay.outbox : relay.event
+	if event != "" {reply = fmt.tprintf(`["EVENT","wn",%s]`, event)}
+	frame := [4]u8{0x81, 126, u8(len(reply) >> 8), u8(len(reply))}
+	net.send_tcp(client, frame[:])
+	net.send_tcp(client, transmute([]u8)reply)
+	relay_fixture_read(client, header[:1])
+}
+
+relay_fixture_worker :: proc(relay: ^Relay_Fixture) {
+	for {
+		client, _, err := net.accept_tcp(relay.listener)
+		if err != nil {return}
+		if !sync.atomic_load(&relay.stopping) {relay_fixture_answer(relay, client)}
+		net.close(client)
+		if sync.atomic_load(&relay.stopping) {return}
+	}
+}
+
+relay_fixture_start :: proc(relay: ^Relay_Fixture) -> bool {
+	err: net.Network_Error
+	relay.listener, err = net.listen_tcp({net.IP4_Loopback, 0})
+	if err != nil {return false}
+	endpoint, _ := net.bound_endpoint(relay.listener)
+	relay.url = fmt.aprintf("ws://127.0.0.1:%d", endpoint.port)
+	relay.worker = thread.create_and_start_with_poly_data(relay, relay_fixture_worker)
+	return true
+}
+
+relay_fixture_stop :: proc(relay: ^Relay_Fixture) {
+	sync.atomic_store(&relay.stopping, true)
+	endpoint, _ := net.bound_endpoint(relay.listener)
+	if wake, err := net.dial_tcp(endpoint); err == nil {net.close(wake)}
+	thread.join(relay.worker)
+	thread.destroy(relay.worker)
+	net.close(relay.listener)
+	delete(relay.url)
+}
+
+nev_fixture_fetch :: proc(
+	t: ^testing.T,
+	key, author: string,
+	relays: []Relay_Fixture,
+) -> (
+	raw: string,
+	elapsed: time.Duration,
+) {
+	for &relay in relays {if !testing.expect(t, relay_fixture_start(&relay)) {return}}
+	defer {for &relay in relays {relay_fixture_stop(&relay)}}
+	urls := make([]string, len(relays), context.temp_allocator)
+	for &relay, i in relays {urls[i] = relay.url}
+	started := time.tick_now()
+	nev_enqueue(strings.clone(key), author, urls, nil)
+	nev_join()
+	elapsed = time.tick_since(started)
+	drain_nev()
+	card := nev_cards[key]
+	testing.expect(t, card.done)
+	return card.raw, elapsed
+}
+
+nev_fixture_forget :: proc(key: string) {
+	os.remove(nev_cache_path(key))
+	for owned, card in nev_cards {
+		if owned != key {continue}
+		old := card
+		delete_key(&nev_cards, key)
+		nev_card_free(&old)
+		delete(owned)
+		break
+	}
+}
+
+nev_fixture_outbox :: proc(relay: string) -> string {
+	event := Sticker_Event {
+		pubkey     = "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
+		kind       = 10002,
+		created_at = 1,
+		tags       = {{"r", relay, "write"}},
+	}
+	canonical := fmt.tprintf(`[0,"%s",1,10002,[["r","%s","write"]],""]`, event.pubkey, relay)
+	digest := hash.hash_string(.SHA256, canonical, context.temp_allocator)
+	event.id = string(hex.encode(digest, context.temp_allocator))
+	secret: [32]u8
+	secret[31] = 3
+	pair: [96]u8
+	signature: [64]u8
+	ctx := context_create(1)
+	defer context_destroy(ctx)
+	assert(keypair_create(ctx, &pair, raw_data(secret[:])) == 1)
+	assert(schnorrsig_sign32(ctx, &signature, raw_data(digest), &pair, nil) == 1)
+	event.sig = string(hex.encode(signature[:], context.temp_allocator))
+	encoded, _ := json.marshal(event)
+	return string(encoded)
+}
+
+@(test)
+nostr_relay_race :: proc(t: ^testing.T) {
+	if !test_isolated() {return}
+	context.allocator = runtime.default_context().allocator
+	home, home_err := os.make_directory_temp("", "wn-nostr-race-*", context.allocator)
+	if !testing.expect(t, home_err == nil) {return}
+	old_home := data_home
+	data_home = home
+	defer {os.remove_all(home); data_home = old_home; delete(home)}
+
+	older, newer := emoji_test_event("race", "Older", 100), emoji_test_event("race", "Newer", 200)
+	encode :: proc(event: Sticker_Event) -> string {
+		bytes, _ := json.marshal(event)
+		return string(bytes)
+	}
+	old_json, new_json := encode(older), encode(newer)
+	forged, _ := strings.replace_all(new_json, "Newer", "Faked")
+	wrong_sig := newer
+	wrong_sig.sig = older.sig
+	unsigned := encode(wrong_sig)
+
+	payload: [dynamic]u8
+	append(&payload, 0, 4, 'r', 'a', 'c', 'e', 2, 32)
+	author, _ := hex.decode(transmute([]u8)newer.pubkey)
+	append(&payload, ..author)
+	append(&payload, 3, 4, 0, 0, 0x75, 0x4e)
+	address := bech32_encode("naddr", payload[:])
+
+	slow := [?]Relay_Fixture{{stalled = true}, {event = new_json}}
+	slow[1].after = &slow[0]
+	raw, elapsed := nev_fixture_fetch(t, newer.id, "", slow[:])
+	testing.expect_value(t, raw, new_json)
+	testing.expect(t, elapsed < 3 * time.Second, "A stalled relay must not hold back a fast one.")
+	testing.expect(t, slow[0].hung_up, "The losing relay must be disconnected.")
+	nev_fixture_forget(newer.id)
+
+	for lie in ([]string{forged, unsigned, old_json}) {
+		liar := [?]Relay_Fixture{{event = lie}}
+		raw, _ = nev_fixture_fetch(t, newer.id, "", liar[:])
+		testing.expect_value(t, raw, "")
+		testing.expect(t, !os.exists(nev_cache_path(newer.id)))
+		nev_fixture_forget(newer.id)
+	}
+	mixed := [?]Relay_Fixture{{event = forged}, {event = new_json}}
+	raw, _ = nev_fixture_fetch(t, newer.id, "", mixed[:])
+	testing.expect_value(t, raw, new_json)
+	nev_fixture_forget(newer.id)
+
+	for pair in ([][2]string{{old_json, new_json}, {new_json, old_json}}) {
+		versions := [?]Relay_Fixture{{event = pair[0]}, {event = pair[1]}}
+		raw, _ = nev_fixture_fetch(t, address, newer.pubkey, versions[:])
+		testing.expect_value(t, raw, new_json)
+		nev_fixture_forget(address)
+	}
+
+	home_relay := Relay_Fixture {
+		event = new_json,
+	}
+	if !testing.expect(t, relay_fixture_start(&home_relay)) {return}
+	outbox := nev_fixture_outbox(home_relay.url)
+	hinted := [?]Relay_Fixture{{outbox = outbox}, {stalled = true}}
+	raw, elapsed = nev_fixture_fetch(t, newer.id, newer.pubkey, hinted[:])
+	testing.expect_value(t, raw, new_json)
+	testing.expect(t, elapsed < 3 * time.Second, "Discovery must not wait for a stalled relay.")
+	nev_fixture_forget(newer.id)
+	tampered, _ := strings.replace_all(outbox, `"created_at":1`, `"created_at":2`)
+	misled := [?]Relay_Fixture{{outbox = tampered}}
+	raw, _ = nev_fixture_fetch(t, newer.id, newer.pubkey, misled[:])
+	testing.expect_value(t, raw, "")
+	nev_fixture_forget(newer.id)
+	relay_fixture_stop(&home_relay)
+
+	fresh := [?]Relay_Fixture{{event = new_json}}
+	raw, _ = nev_fixture_fetch(t, address, newer.pubkey, fresh[:])
+	testing.expect_value(t, raw, new_json)
+	stale := [?]Relay_Fixture{{event = old_json}}
+	raw, _ = nev_fixture_fetch(t, address, newer.pubkey, stale[:])
+	testing.expect_value(t, raw, new_json)
+	nev_fixture_forget(address)
+
+	_ = os.write_entire_file(nev_cache_path(newer.id), transmute([]u8)forged)
+	raw, _ = nev_fixture_fetch(t, newer.id, "", nil)
+	testing.expect_value(t, raw, "")
+	nev_fixture_forget(newer.id)
+}
+
+@(test)
+nostr_lookup_after_relay_change :: proc(t: ^testing.T) {
+	if !test_isolated() {return}
+	context.allocator = runtime.default_context().allocator
+	home, home_err := os.make_directory_temp("", "wn-nostr-retry-*", context.allocator)
+	if !testing.expect(t, home_err == nil) {return}
+	old_home, old_ui := data_home, g_ui
+	ui: Ui_State
+	data_home, g_ui = home, &ui
+	defer {os.remove_all(home); data_home, g_ui = old_home, old_ui; delete(home)}
+
+	settle :: proc() {
+		nev_join()
+		drain_nev()
+	}
+	event := emoji_test_event("retry", "Retry", 100)
+	encoded, _ := json.marshal(event)
+
+	nev_lookup(event.id, "")
+	settle()
+	card := nev_lookup(event.id, "")
+	testing.expect(t, card.done && card.raw == "")
+	testing.expect_value(t, len(nev_threads), 0)
+
+	relay := Relay_Fixture {
+		event = string(encoded),
+	}
+	if !testing.expect(t, relay_fixture_start(&relay)) {return}
+	defer relay_fixture_stop(&relay)
+	append(&ui.prefs.fetch_relays, relay.url)
+	defer delete(ui.prefs.fetch_relays)
+	card = nev_lookup(event.id, "")
+	testing.expect(t, !card.done, "A failed card must show it is loading again.")
+	settle()
+	testing.expect_value(t, nev_lookup(event.id, "").raw, string(encoded))
+	clear(&ui.prefs.fetch_relays)
+	testing.expect_value(t, nev_lookup(event.id, "").raw, string(encoded))
+	testing.expect_value(t, len(nev_threads), 0)
+	nev_fixture_forget(event.id)
+}
+
+Stalled_Relays :: struct {
+	listener: net.TCP_Socket,
+	mutex:    sync.Mutex,
+	arrived:  sync.Cond,
+	clients:  [dynamic]net.TCP_Socket,
+	worker:   ^thread.Thread,
+}
+
+stalled_relays_worker :: proc(relays: ^Stalled_Relays) {
+	for {
+		client, _, err := net.accept_tcp(relays.listener)
+		if err != nil {return}
+		first: [1]u8
+		if !relay_fixture_read(client, first[:]) {
+			net.close(client)
+			return
+		}
+		sync.lock(&relays.mutex)
+		append(&relays.clients, client)
+		sync.cond_signal(&relays.arrived)
+		sync.unlock(&relays.mutex)
+	}
+}
+
+stalled_relays_wait :: proc(relays: ^Stalled_Relays, count: int) -> bool {
+	started := time.tick_now()
+	sync.lock(&relays.mutex)
+	defer sync.unlock(&relays.mutex)
+	for len(relays.clients) < count {
+		left := 5 * time.Second - time.tick_since(started)
+		if left <= 0 {return false}
+		sync.cond_wait_with_timeout(&relays.arrived, &relays.mutex, left)
+	}
+	return true
+}
+
+process_entries :: proc(path: string) -> int {
+	entries, _ := os.read_all_directory_by_path(path, context.temp_allocator)
+	return len(entries)
+}
+
+@(test)
+nostr_lookup_flood :: proc(t: ^testing.T) {
+	if !test_isolated() {return}
+	context.allocator = runtime.default_context().allocator
+	if !testing.expect(t, sdl.Init({.EVENTS})) {return}
+	defer sdl.Quit()
+	home, home_err := os.make_directory_temp("", "wn-nostr-flood-*", context.allocator)
+	if !testing.expect(t, home_err == nil) {return}
+	old_home, old_ui := data_home, g_ui
+	ui: Ui_State
+	data_home, g_ui = home, &ui
+	defer {os.remove_all(home); data_home, g_ui = old_home, old_ui; delete(home)}
+
+	stalled: Stalled_Relays
+	err: net.Network_Error
+	stalled.listener, err = net.listen_tcp({net.IP4_Loopback, 0})
+	if !testing.expect(t, err == nil) {return}
+	endpoint, _ := net.bound_endpoint(stalled.listener)
+	stalled.worker = thread.create_and_start_with_poly_data(&stalled, stalled_relays_worker)
+	hints: [8]string
+	for &hint, i in hints {hint = fmt.aprintf("ws://127.0.0.1:%d/%d", endpoint.port, i)}
+
+	event := emoji_test_event("flood", "Flood", 100)
+	encoded, _ := json.marshal(event)
+	good := Relay_Fixture {
+		event = string(encoded),
+	}
+	if !testing.expect(t, relay_fixture_start(&good)) {return}
+
+	threads, files := process_entries("/proc/self/task"), process_entries("/proc/self/fd")
+	ids: [60]string
+	for &id, i in ids {
+		id = fmt.aprintf("%064x", i + 1)
+		nev_lookup(id, "", hints[:])
+	}
+	testing.expect(t, stalled_relays_wait(&stalled, NEV_UNTRUSTED_LANES))
+	append(&ui.prefs.fetch_relays, good.url)
+	started := time.tick_now()
+	nev_lookup(event.id, "", hints[:])
+	for !nev_cards[event.id].done && time.tick_since(started) < 5 * time.Second {
+		_ = sdl.WaitEventTimeout(nil, 1000)
+		sdl.FlushEvent(.USER)
+		drain_nev()
+	}
+	testing.expect_value(t, nev_cards[event.id].raw, string(encoded))
+	testing.expect(
+		t,
+		time.tick_since(started) < 3 * time.Second,
+		"Stalled hints must leave lanes for your own relays.",
+	)
+	testing.expect(t, !nev_cards[ids[len(ids) - 1]].done, "A queued card must keep loading.")
+	when ODIN_OS == .Linux {
+		testing.expect(t, process_entries("/proc/self/task") - threads <= NEV_LANES + 1)
+		testing.expect(t, process_entries("/proc/self/fd") - files <= 8 * NEV_LANES)
+	}
+	started = time.tick_now()
+	nev_stop()
+	testing.expect(t, time.tick_since(started) < time.Second, "Stopping must not wait for relays.")
+	testing.expect_value(t, len(nev_threads) + len(nev_jobs) + nev_lanes + nev_untrusted_lanes, 0)
+	drain_nev()
+
+	clear(&ui.prefs.fetch_relays)
+	append(&ui.prefs.fetch_relays, ..hints[:4])
+	for id in ids {
+		testing.expect(t, !nev_lookup(id, "", hints[:]).done, "Stopping must not fail a card.")
+	}
+	testing.expect(t, stalled_relays_wait(&stalled, NEV_UNTRUSTED_LANES + NEV_LANES))
+	started = time.tick_now()
+	nev_stop()
+	testing.expect(t, time.tick_since(started) < time.Second, "Stopping must not wait for relays.")
+
+	if wake, dial_err := net.dial_tcp(endpoint); dial_err == nil {net.close(wake)}
+	thread.join(stalled.worker)
+	thread.destroy(stalled.worker)
+	testing.expect_value(t, len(stalled.clients), NEV_UNTRUSTED_LANES + NEV_LANES)
+	for client in stalled.clients {net.close(client)}
+	net.close(stalled.listener)
+	relay_fixture_stop(&good)
+}
+
+foreign _ {
+	fcntl :: proc "c" (fd: posix.FD, command: c.int, #c_vararg args: ..any) -> c.int ---
+	gettid :: proc "c" () -> c.int ---
+}
+
+@(test)
+nostr_stop_during_cache_read :: proc(t: ^testing.T) {
+	if !test_isolated(available = ODIN_OS == .Linux) {return}
+	F_SETSIG, F_SETOWN_EX, F_SETLEASE :: 10, 15, 1024
+	F_OWNER_TID :: 0
+	context.allocator = runtime.default_context().allocator
+	testing.set_fail_timeout(t, 20 * time.Second)
+	home, home_err := os.make_directory_temp("", "wn-nostr-stop-*", context.allocator)
+	if !testing.expect(t, home_err == nil) {return}
+	old_home, old_ui := data_home, g_ui
+	ui: Ui_State
+	data_home, g_ui = home, &ui
+	defer {os.remove_all(home); data_home, g_ui = old_home, old_ui; delete(home)}
+	os.make_directory(fmt.tprintf("%s/events", home))
+	held, raced := strings.repeat("a", 64), strings.repeat("b", 64)
+	path := strings.clone_to_cstring(nev_cache_path(held))
+	testing.expect(t, os.write_entire_file(string(path), "{}") == nil)
+
+	stalled: Stalled_Relays
+	err: net.Network_Error
+	stalled.listener, err = net.listen_tcp({net.IP4_Loopback, 0})
+	if !testing.expect(t, err == nil) {return}
+	endpoint, _ := net.bound_endpoint(stalled.listener)
+	stalled.worker = thread.create_and_start_with_poly_data(&stalled, stalled_relays_worker)
+	nev_lookup(raced, "", {fmt.tprintf("ws://127.0.0.1:%d", endpoint.port)})
+	if !testing.expect(t, stalled_relays_wait(&stalled, 1)) {return}
+	sync.lock(&nev_mutex)
+	lane := pop(&nev_threads)
+	sync.unlock(&nev_mutex)
+
+	signals: posix.sigset_t
+	posix.sigemptyset(&signals)
+	posix.sigaddset(&signals, .SIGUSR1)
+	posix.pthread_sigmask(.BLOCK, &signals, nil)
+	lease := posix.open(path, {.RDWR})
+	owner := [2]c.int{F_OWNER_TID, gettid()}
+	fcntl(lease, F_SETSIG, c.int(posix.Signal.SIGUSR1))
+	fcntl(lease, F_SETOWN_EX, &owner)
+	if !testing.expect_value(t, fcntl(lease, F_SETLEASE, c.int(posix.Lock_Type.WRLCK)), 0) {return}
+	nev_lookup(held, "")
+	received: posix.Signal
+	posix.sigwait(&signals, &received)
+
+	stopper := thread.create_and_start(nev_stop)
+	thread.join(lane)
+	thread.destroy(lane)
+	sync.lock(&nev_mutex)
+	pinned := false
+	for job in nev_jobs {if job.id == held {pinned = true}}
+	sync.unlock(&nev_mutex)
+	testing.expect(t, pinned, "A job must outlive the cache read that is using it.")
+
+	started := time.tick_now()
+	posix.close(lease)
+	thread.join(stopper)
+	thread.destroy(stopper)
+	testing.expect(t, time.tick_since(started) < time.Second)
+	testing.expect_value(t, len(nev_threads) + len(nev_jobs) + nev_lanes + nev_untrusted_lanes, 0)
+	drain_nev()
+	for id in ([]string{held, raced}) {
+		testing.expect(t, nev_cards[id].done && nev_cards[id].asked == NEV_ASK_AGAIN)
+	}
+
+	if wake, dial_err := net.dial_tcp(endpoint); dial_err == nil {net.close(wake)}
+	thread.join(stalled.worker)
+	thread.destroy(stalled.worker)
+	for client in stalled.clients {net.close(client)}
+	net.close(stalled.listener)
+}
+
+@(test)
+nostr_cache_path_not_a_file :: proc(t: ^testing.T) {
+	if !test_isolated(available = ODIN_OS != .Windows) {return}
+	context.allocator = runtime.default_context().allocator
+	testing.set_fail_timeout(t, 10 * time.Second)
+	home, home_err := os.make_directory_temp("", "wn-nostr-fifo-*", context.allocator)
+	if !testing.expect(t, home_err == nil) {return}
+	old_home := data_home
+	data_home = home
+	defer {os.remove_all(home); data_home = old_home; delete(home)}
+	os.make_directory(fmt.tprintf("%s/events", home))
+	id := strings.repeat("c", 64)
+	path := strings.clone_to_cstring(nev_cache_path(id))
+	testing.expect(t, posix.mkfifo(path, {.IRUSR, .IWUSR}) == .OK)
+	nev_lookup(id, "")
+	nev_join()
+	drain_nev()
+	testing.expect(t, nev_cards[id].done)
 }

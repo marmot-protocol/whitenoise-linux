@@ -18,11 +18,7 @@
 //
 //   body token ──inline_segs──▶ Inline_Seg.evid ──render_segs──▶ nev_card
 //                                                    │ miss
-//                                              nev_worker ──▶ ws_shim.c
-//
-// ponytail: relays are tried one after another with a 6s ceiling
-// each, and the returned event's id is trusted, not re-hashed. Race
-// the relays and verify the id when the first lying relay shows up.
+//                                              nev_lane_worker ──▶ ws_shim.c
 package main
 
 import "core:c"
@@ -31,6 +27,7 @@ import "core:crypto/hash"
 import "core:encoding/hex"
 import "core:encoding/json"
 import "core:fmt"
+import checksum "core:hash"
 import "core:os"
 import "core:strconv"
 import "core:strings"
@@ -48,8 +45,21 @@ foreign import wslib {WN_BUILD_DIR + "/libwnws.a", "system:curl"}
 
 @(default_calling_convention = "c")
 foreign wslib {
-	wn_http_get :: proc(url: cstring, out: [^]u8, cap: c.size_t, timeout_ms, redirects: c.long, allow_http: c.int, agent, header: cstring) -> c.int ---
+	wn_http_get :: proc(url: cstring, out: [^]u8, cap: c.size_t, timeout_ms, redirects: c.long, allow_http: c.int, agent, header: cstring, reply: ^Http_Reply) -> c.int ---
 	wn_ws_fetch :: proc(url: cstring, req: cstring, out: [^]u8, cap: c.size_t, timeout_ms: c.long) -> c.int ---
+	@(private = "file")
+	wn_ws_open :: proc() -> rawptr ---
+	@(private = "file")
+	wn_ws_run :: proc(fetch: rawptr, url: cstring, req: cstring, out: [^]u8, cap: c.size_t, timeout_ms: c.long) -> c.int ---
+	@(private = "file")
+	wn_ws_cancel :: proc(fetch: rawptr) ---
+	@(private = "file")
+	wn_ws_close :: proc(fetch: rawptr) ---
+}
+
+@(private)
+Http_Reply :: struct {
+	status, limit_remaining, limit_reset, retry_after: i64,
 }
 
 // Worker only. Keep the response limit independent of Content-Length.
@@ -62,6 +72,7 @@ http_get :: proc(
 	allow_http := false,
 	agent: cstring = "WhiteNoiseLinux/1.0",
 	header: cstring = nil,
+	reply: ^Http_Reply = nil,
 ) -> []u8 {
 	if strings.contains(url, "\x00") {return nil}
 	proxy := os.get_env("WN_SOCKS5_PROXY", context.temp_allocator)
@@ -78,6 +89,7 @@ http_get :: proc(
 		c.int(allow_http),
 		agent,
 		header,
+		reply,
 	)
 	if n <= 0 {return nil}
 	result := make([]u8, int(n))
@@ -121,6 +133,18 @@ NEV_IMG_MAX_BYTES :: 16 * 1024 * 1024
 // One relay's answer must fit here; bigger events show as a miss.
 NEV_MAX :: 256 * 1024
 NEV_TIMEOUT_MS :: 6000
+@(private = "file")
+NEV_DEADLINE :: 12 * time.Second
+@(private = "file")
+NEV_UNTRUSTED_RELAYS :: 8
+@(private = "file")
+NEV_LANES :: 32
+@(private = "file")
+NEV_UNTRUSTED_LANES :: 24
+@(private = "file")
+NEV_UNTRUSTED_CARD_LANES :: 4
+@(private = "file")
+NEV_ASK_AGAIN :: u64(1)
 
 // Kinds drawn as author + text.
 NEV_TEXT_KINDS := []i64{1, 11, 1111, NEV_PULL_REQUEST_KIND, NEV_ISSUE_KIND, 30023}
@@ -141,6 +165,7 @@ Nev_Card :: struct {
 	highlight: Nev_Highlight,
 	patch:     Nev_Patch,
 	oota:      ^Oota_Song,
+	asked:     u64,
 	done:      bool, // fetch finished; raw == "" then means not found
 	kind:      i64,
 	pubkey:    string,
@@ -160,6 +185,8 @@ Nev_Card :: struct {
 // means "already requested".
 nev_cards: map[string]Nev_Card
 
+@(private = "file")
+nev_replaced: [dynamic]Nev_Card
 @(private = "file")
 nev_mutex: sync.Mutex
 @(private = "file")
@@ -184,11 +211,62 @@ nev_img_fresh: [dynamic]struct {
 nev_depth: int
 
 @(private = "file")
-Nev_Job :: struct {
-	id:     string, // owned
-	author: string, // owned, for NIP-65 discovery after a miss
-	relays: []string, // owned, hints first then the prefs list
+Nev_Relay_Source :: enum {
+	Configured,
+	Hinted,
+	Discovered,
 }
+
+@(private = "file")
+Nev_Phase :: enum {
+	Waiting,
+	Running,
+	Finished,
+}
+
+@(private = "file")
+Nev_Relay :: struct {
+	url:    string,
+	source: Nev_Relay_Source,
+	phase:  Nev_Phase,
+	fetch:  rawptr,
+}
+
+@(private = "file")
+Nev_Job :: struct {
+	id:                       string, // borrowed from the nev_cards key
+	author:                   string, // owned, for NIP-65 discovery after a miss
+	relays:                   [dynamic]Nev_Relay,
+	active, untrusted_active: int,
+	discovered:               int,
+	started:                  time.Tick,
+	load:                     Nev_Phase,
+	found, settled:           bool,
+	best_id, best_raw:        string,
+	best_created:             i64,
+}
+
+@(private = "file")
+Nev_Lane :: struct {
+	job:   ^Nev_Job,
+	index: int,
+	relay: Nev_Relay,
+}
+
+@(private = "file")
+Nev_Reply :: struct {
+	card:   Nev_Card,
+	relays: []string,
+}
+
+@(private = "file")
+nev_jobs: [dynamic]^Nev_Job
+@(private = "file")
+nev_threads: [dynamic]^thread.Thread
+@(private = "file")
+nev_lanes, nev_untrusted_lanes: int
+@(private = "file")
+nev_loading, nev_stopping: bool
 
 // ── token parsing ───────────────────────────────────────────────────
 
@@ -216,84 +294,323 @@ nev_cache_path :: proc(id: string) -> string {
 }
 
 @(private = "file")
-nev_worker :: proc(job: ^Nev_Job) {
-	context.allocator = reload_allocator()
-	defer frame_wake()
-	defer {
-		for r in job.relays {
-			delete(r)
-		}
-		delete(job.relays)
-		delete(job.author)
-		free(job)
+nev_verified :: proc(body: []u8, shape: Nev_Shape, key: string = "") -> Nev_Card {
+	card := nev_parse(body, shape, key)
+	if len(card.raw) == 0 {return card}
+	raw := strings.clone_to_cstring(card.raw)
+	defer delete(raw)
+	verified: u8
+	if marmot.verify_public_nostr_event_json(raw, &verified) != .OK || verified != 1 {
+		nev_card_free(&card)
+		card.done = true
 	}
+	return card
+}
 
-	card: Nev_Card
-	card.done = true
-	if data, err := os.read_entire_file(nev_cache_path(job.id), context.allocator); err == nil {
-		card = nev_parse(data, .Event, job.id)
-		delete(data)
+@(private = "file")
+nev_closed :: proc(job: ^Nev_Job) -> bool {
+	expired := job.started != {} && time.tick_since(job.started) >= NEV_DEADLINE
+	return nev_stopping || job.settled || expired
+}
+
+@(private = "file")
+nev_next_relay :: proc(job: ^Nev_Job) -> (index: int, ok: bool) {
+	if job.load != .Finished || nev_closed(job) {return}
+	untrusted :=
+		nev_untrusted_lanes < NEV_UNTRUSTED_LANES &&
+		job.untrusted_active < NEV_UNTRUSTED_CARD_LANES
+	for relay, i in job.relays {
+		if relay.phase != .Waiting {continue}
+		if relay.source == .Configured {return i, true}
+		if untrusted && !ok {index, ok = i, true}
 	}
-	// Addresses can be replaced. Refresh once per session; retain disk data offline.
-	if len(card.raw) == 0 || strings.has_prefix(job.id, "naddr1") {
-		req := nev_request(job.id)
-		req_c := strings.clone_to_cstring(req)
-		defer delete(req_c)
-		buf := make([]u8, NEV_MAX)
-		defer delete(buf)
-		relays := job.relays
-		found := false
-		seen := make(map[string]bool, context.temp_allocator)
-		for pass in 0 ..< 2 {
-			if pass == 1 {
-				if len(job.author) == 0 {break}
-				relays = nil
-				discover := fmt.ctprintf(
-					`["REQ","wn",{{"authors":["%s"],"kinds":[10002],"limit":1}}]`,
-					job.author,
-				)
-				for relay in job.relays {
-					n := wn_ws_fetch(
-						strings.clone_to_cstring(relay, context.temp_allocator),
-						discover,
-						raw_data(buf),
-						NEV_MAX,
-						NEV_TIMEOUT_MS,
-					)
-					if n <= 0 {continue}
-					relays = nev_relay_urls(buf[:n], job.author)
-					if len(relays) > 0 {break}
-				}
+	return
+}
+
+@(private = "file")
+nev_take_lane :: proc() -> (lane: Nev_Lane, ok: bool) {
+	if nev_lanes >= NEV_LANES {return}
+	for job in nev_jobs {
+		if ok && job.active >= lane.job.active {continue}
+		index := nev_next_relay(job) or_continue
+		lane, ok = {job, index, job.relays[index]}, true
+	}
+	if ok {nev_mark_lane(lane, .Running)}
+	return
+}
+
+@(private = "file")
+nev_mark_lane :: proc(lane: Nev_Lane, phase: Nev_Phase) {
+	change := phase == .Running ? 1 : -1
+	lane.job.relays[lane.index].phase = phase
+	lane.job.active += change
+	nev_lanes += change
+	if lane.relay.source != .Configured {
+		lane.job.untrusted_active += change
+		nev_untrusted_lanes += change
+	}
+}
+
+@(private = "file")
+nev_dispatch :: proc() {
+	if nev_stopping {return}
+	if !nev_loading {
+		for job in nev_jobs {
+			if job.load != .Waiting {continue}
+			if worker := thread.create_and_start(nev_load_worker); worker != nil {
+				nev_loading = true
+				append(&nev_threads, worker)
 			}
-			for relay in relays {
-				if seen[relay] {continue}
-				seen[relay] = true
-				relay_c := strings.clone_to_cstring(relay)
-				n := wn_ws_fetch(relay_c, req_c, raw_data(buf), NEV_MAX, NEV_TIMEOUT_MS)
-				delete(relay_c)
-				if n <= 0 {
-					continue
-				}
-				fresh := nev_parse(buf[:n], .Message, job.id)
-				if len(fresh.raw) == 0 {
-					continue
-				}
-				nev_card_free(&card)
-				card = fresh
-				found = true
-				os.make_directory(fmt.tprintf("%s/events", data_home))
-				_ = os.write_entire_file(nev_cache_path(job.id), transmute([]u8)card.raw)
-				break
-			}
-			if found {break}
+			break
 		}
 	}
+	for {
+		lane := nev_take_lane() or_break
+		worker := thread.create_and_start_with_poly_data(lane, nev_lane_worker)
+		if worker == nil {
+			nev_mark_lane(lane, .Waiting)
+			break
+		}
+		append(&nev_threads, worker)
+	}
+}
 
-	sync.lock(&nev_mutex)
+@(private = "file")
+nev_publish :: proc(id: string, card: Nev_Card) {
 	append(&nev_fresh, struct {
 		id:   string,
 		card: Nev_Card,
-	}{job.id, card})
+	}{id, card})
+	frame_wake()
+}
+
+@(private = "file")
+nev_finish_jobs :: proc() {
+	for {
+		finished: ^Nev_Job
+		sync.lock(&nev_mutex)
+		scan: for job, i in nev_jobs {
+			if job.active > 0 || job.load == .Running {continue}
+			if job.load == .Waiting && !nev_stopping {continue}
+			if !nev_closed(job) {
+				for relay in job.relays {if relay.phase == .Waiting {continue scan}}
+			}
+			finished = job
+			ordered_remove(&nev_jobs, i)
+			break
+		}
+		stopping := nev_stopping
+		sync.unlock(&nev_mutex)
+		if finished == nil {return}
+		if finished.best_raw != "" {
+			os.make_directory(fmt.tprintf("%s/events", data_home))
+			_ = os.write_entire_file(nev_cache_path(finished.id), transmute([]u8)finished.best_raw)
+		}
+		if !finished.settled {
+			sync.lock(&nev_mutex)
+			nev_publish(finished.id, {done = true, asked = stopping ? NEV_ASK_AGAIN : 0})
+			sync.unlock(&nev_mutex)
+		}
+		for relay in finished.relays {delete(relay.url)}
+		delete(finished.relays)
+		delete(finished.author)
+		delete(finished.best_id)
+		delete(finished.best_raw)
+		free(finished)
+	}
+}
+
+@(private = "file")
+nev_load_worker :: proc() {
+	context.allocator = reload_allocator()
+	for {
+		job: ^Nev_Job
+		sync.lock(&nev_mutex)
+		if !nev_stopping {for queued in nev_jobs {if queued.load == .Waiting {job = queued; break}}}
+		if job == nil {nev_loading = false} else {job.load = .Running}
+		sync.unlock(&nev_mutex)
+		if job == nil {break}
+
+		card: Nev_Card
+		if path := nev_cache_path(job.id); os.is_file(path) {
+			data, err := os.read_entire_file(path, context.allocator)
+			if err == nil {card = nev_verified(data, .Event, job.id)}
+			delete(data)
+		}
+		sync.lock(&nev_mutex)
+		if len(card.raw) > 0 {
+			job.best_id, job.best_created = strings.clone(card.id), card.created
+			job.settled = !strings.has_prefix(job.id, "naddr1")
+			card.done = job.settled
+			nev_publish(job.id, card)
+		}
+		job.load = .Finished
+		nev_dispatch()
+		sync.unlock(&nev_mutex)
+		nev_finish_jobs()
+		free_all(context.temp_allocator)
+	}
+}
+
+@(private = "file")
+nev_lane_query :: proc(
+	lane: Nev_Lane,
+	fetch: rawptr,
+	req: string,
+	buf: []u8,
+) -> (
+	body: []u8,
+	answered: bool,
+) {
+	remaining := NEV_DEADLINE - time.tick_since(lane.job.started)
+	if remaining <= 0 {return}
+	n := wn_ws_run(
+		fetch,
+		strings.clone_to_cstring(lane.relay.url, context.temp_allocator),
+		strings.clone_to_cstring(req, context.temp_allocator),
+		raw_data(buf),
+		uint(len(buf)),
+		min(NEV_TIMEOUT_MS, c.long(remaining / time.Millisecond)),
+	)
+	return buf[:max(n, 0)], n >= 0
+}
+
+@(private = "file")
+nev_lane_run :: proc(lane: Nev_Lane, buf: []u8) -> (reply: Nev_Reply) {
+	job := lane.job
+	fetch := wn_ws_open()
+	if fetch == nil {return}
+	defer wn_ws_close(fetch)
+	sync.lock(&nev_mutex)
+	if job.started == {} {job.started = time.tick_now()}
+	job.relays[lane.index].fetch = fetch
+	closed := nev_closed(job)
+	sync.unlock(&nev_mutex)
+	defer {
+		sync.lock(&nev_mutex)
+		job.relays[lane.index].fetch = nil
+		sync.unlock(&nev_mutex)
+	}
+	if closed {return}
+
+	body, answered := nev_lane_query(lane, fetch, nev_request(job.id), buf)
+	if len(body) > 0 {reply.card = nev_verified(body, .Message, job.id)}
+	if !answered ||
+	   len(reply.card.raw) > 0 ||
+	   lane.relay.source == .Discovered ||
+	   len(job.author) == 0 {return}
+	req := fmt.tprintf(`["REQ","wn",{{"authors":["%s"],"kinds":[10002],"limit":1}}]`, job.author)
+	body, _ = nev_lane_query(lane, fetch, req, buf)
+	if len(body) == 0 {return}
+	list := nev_verified(body, .Message)
+	if len(list.raw) > 0 {
+		found := nev_relay_urls(body, job.author)
+		reply.relays = make([]string, len(found))
+		for relay, i in found {reply.relays[i] = strings.clone(relay)}
+	}
+	nev_card_free(&list)
+	return
+}
+
+@(private = "file")
+nev_accept :: proc(job: ^Nev_Job, reply: ^Nev_Reply) {
+	card := reply.card
+	if len(card.raw) == 0 {
+		if job.found {return}
+		for relay in reply.relays {
+			if job.discovered >= NEV_UNTRUSTED_RELAYS {break}
+			if nev_job_relay(job, relay, .Discovered) {job.discovered += 1}
+		}
+		return
+	}
+	job.found = true
+	newer :=
+		job.best_id == "" ||
+		card.created > job.best_created ||
+		card.created == job.best_created && card.id < job.best_id
+	if job.settled || !newer {return}
+	delete(job.best_id)
+	delete(job.best_raw)
+	job.best_id, job.best_raw = strings.clone(card.id), strings.clone(card.raw)
+	job.best_created = card.created
+	job.settled = !strings.has_prefix(job.id, "naddr1")
+	card.done = job.settled
+	reply.card = {}
+	nev_publish(job.id, card)
+	if job.settled {nev_cancel(job)}
+}
+
+@(private = "file")
+nev_cancel :: proc(job: ^Nev_Job) {
+	for relay in job.relays {if relay.fetch != nil {wn_ws_cancel(relay.fetch)}}
+}
+
+@(private = "file")
+nev_lane_worker :: proc(first: Nev_Lane) {
+	context.allocator = reload_allocator()
+	buf := make([]u8, NEV_MAX)
+	defer delete(buf)
+	lane, ok := first, true
+	for ok {
+		reply := nev_lane_run(lane, buf)
+		sync.lock(&nev_mutex)
+		nev_mark_lane(lane, .Finished)
+		nev_accept(lane.job, &reply)
+		lane, ok = nev_take_lane()
+		nev_dispatch()
+		sync.unlock(&nev_mutex)
+		nev_card_free(&reply.card)
+		for relay in reply.relays {delete(relay)}
+		delete(reply.relays)
+		nev_finish_jobs()
+		free_all(context.temp_allocator)
+	}
+}
+
+@(private = "file")
+nev_job_relay :: proc(job: ^Nev_Job, url: string, source: Nev_Relay_Source) -> bool {
+	for relay in job.relays {if relay.url == url {return false}}
+	append(&job.relays, Nev_Relay{url = strings.clone(url), source = source})
+	return true
+}
+
+@(private = "file")
+nev_enqueue :: proc(id, author: string, configured, hints: []string) {
+	job := new(Nev_Job)
+	job.id, job.author = id, strings.clone(author)
+	for relay in configured {nev_job_relay(job, relay, .Configured)}
+	for relay in hints[:min(len(hints), NEV_UNTRUSTED_RELAYS)] {nev_job_relay(job, relay, .Hinted)}
+	sync.lock(&nev_mutex)
+	append(&nev_jobs, job)
+	nev_dispatch()
+	sync.unlock(&nev_mutex)
+}
+
+@(private = "file")
+nev_join :: proc() {
+	for {
+		sync.lock(&nev_mutex)
+		worker, running := pop_safe(&nev_threads)
+		sync.unlock(&nev_mutex)
+		if !running {return}
+		thread.join(worker)
+		thread.destroy(worker)
+	}
+}
+
+@(private)
+nev_stop :: proc() {
+	sync.lock(&nev_mutex)
+	nev_stopping = true
+	for job in nev_jobs {nev_cancel(job)}
+	sync.unlock(&nev_mutex)
+	nev_join()
+	nev_finish_jobs()
+	sync.lock(&nev_mutex)
+	delete(nev_jobs)
+	delete(nev_threads)
+	nev_jobs, nev_threads = {}, {}
+	nev_stopping = false
 	sync.unlock(&nev_mutex)
 }
 
@@ -521,8 +838,8 @@ nev_parse :: proc(body: []u8, shape: Nev_Shape, key: string = "") -> (card: Nev_
 	if created, ok := ev["created_at"].(json.Float); ok {
 		card.created = i64(created)
 	}
+	card.id = strings.clone(string(ev["id"].(json.String) or_else ""))
 	if !nev_has_renderer(card.kind) {
-		card.id = strings.clone(string(ev["id"].(json.String) or_else ""))
 		if tags, ok := ev["tags"].(json.Array); ok {
 			card.tags = tags
 			ev["tags"] = nil
@@ -536,7 +853,7 @@ nev_parse :: proc(body: []u8, shape: Nev_Shape, key: string = "") -> (card: Nev_
 @(private)
 nev_card_free :: proc(card: ^Nev_Card) {
 	for s in ([]string{card.raw, card.content, card.pubkey, card.stamp, card.subject, card.id, card.summary.title, card.summary.description, card.summary.details, card.patch.repository, card.patch.series, card.highlight.comment, card.highlight.surrounding, card.highlight.fonts}) {delete(s)}
-	delete(card.patch.lines)
+	delete(card.patch.lines); delete(card.patch.rows); delete(card.patch.offsets)
 	for source in card.highlight.sources {delete(source.text); delete(source.url)}
 	for author in card.highlight.authors {delete(author.pubkey); delete(author.role)}
 	delete(card.highlight.sources)
@@ -554,21 +871,12 @@ nev_card_free :: proc(card: ^Nev_Card) {
 
 // Hard-wrap literal text, including unbroken ids and URLs. ASCII uses the
 // mono cell width; Unicode fallback glyphs can be wider than one cell.
-mono_lines :: proc(
-	text: string,
-	width: f32,
-	color: nendo.Color,
-	limit: int = max(int),
-) -> (
-	used: int,
-	complete: bool,
-) {
+mono_lines :: proc(text: string, width: f32, color: nendo.Color) {
 	rest_text := text
 	col_w := rl.MeasureTextLine(FONT_MONO, 11, "0", 0).x
 	for line in strings.split_lines_iterator(&rest_text) {
 		rest := line
 		for len(rest) > 0 {
-			if used >= limit {return used, false}
 			cut := 0
 			line_width := f32(0)
 			for cut < len(rest) {
@@ -582,19 +890,37 @@ mono_lines :: proc(
 				cut += w
 			}
 			nendo.text(rest[:cut], {font = FONT_MONO, size = 11, color = color})
-			used += 1
 			rest = rest[cut:]
 		}
 	}
-	return used, true
 }
 
 // Frame-loop drain: publish finished fetches to the render side.
 drain_nev :: proc() {
 	sync.lock(&nev_mutex)
 	defer sync.unlock(&nev_mutex)
+	#reverse for worker, i in nev_threads {
+		if !thread.is_done(worker) {continue}
+		thread.join(worker)
+		thread.destroy(worker)
+		unordered_remove(&nev_threads, i)
+	}
+	nev_dispatch()
+	for &card in nev_replaced {nev_card_free(&card)}
+	clear(&nev_replaced)
 	for f in nev_fresh {
 		card := f.card
+		if old := nev_cards[f.id]; len(old.raw) > 0 {
+			if len(card.raw) == 0 {
+				old.done = true
+				nev_cards[f.id] = old
+				continue
+			}
+			card.excerpt = old.excerpt
+			append(&nev_replaced, old)
+		} else if card.asked == 0 {
+			card.asked = old.asked
+		}
 		if card.created > 0 {
 			card.stamp = format_full(u64(card.created))
 		}
@@ -647,28 +973,32 @@ drain_nev :: proc() {
 
 // ── card ────────────────────────────────────────────────────────────
 
+@(private = "file")
+nev_fetch_relays_key :: proc() -> u64 {
+	key := checksum.fnv64a(nil)
+	if g_ui == nil {return key}
+	for relay in g_ui.prefs.fetch_relays {
+		key = checksum.fnv64a(transmute([]u8)relay, key)
+		key = checksum.fnv64a({0}, key)
+	}
+	return key
+}
+
 // Shared cache and relay discovery for cards and profile presentation.
 @(private)
 nev_lookup :: proc(evid: string, token: string, hints: []string = nil) -> Nev_Card {
 	card, cached := nev_cards[evid]
-	if !cached {
-		owned := strings.clone(evid)
-		nev_cards[owned] = Nev_Card{}
-		relays := make([dynamic]string)
-		for h in hints {
-			append(&relays, strings.clone(h))
+	failed := cached && card.done && card.raw == "" && card.asked != 0
+	if !cached || failed && card.asked != nev_fetch_relays_key() {
+		owned, entry, inserted, _ := map_entry(&nev_cards, evid)
+		if inserted {owned^ = strings.clone(evid)}
+		card = {
+			asked = nev_fetch_relays_key(),
 		}
-		if g_ui != nil {
-			for r in g_ui.prefs.fetch_relays {
-				append(&relays, strings.clone(r))
-			}
-		}
-		job := new(Nev_Job)
-		job.id = owned
+		entry^ = card
 		_, ref := nostr_at(token, 0)
-		job.author = strings.clone(ref.author)
-		job.relays = relays[:]
-		append(&send_threads, thread.create_and_start_with_poly_data(job, nev_worker))
+		configured := g_ui != nil ? g_ui.prefs.fetch_relays[:] : nil
+		nev_enqueue(owned^, ref.author, configured, hints)
 	}
 	return card
 }
@@ -785,7 +1115,7 @@ nev_card :: proc(id: u32, evid: string, token: string, hints: []string) {
 		}
 
 		switch {
-		case !card.done:
+		case !card.done && len(card.raw) == 0:
 			nendo.text(tr("Loading…"), {font = FONT_BODY, size = 13, color = TEXT_DIM})
 		case len(card.raw) == 0:
 			nendo.text(
@@ -1571,8 +1901,9 @@ nev_geocache_card :: proc(id: u32, key: string, card: Nev_Card, width: f32) {
 	if len(c.geohash) == 0 {return}
 	// The geohash's precision picks the zoom: a coarse hash only says the area.
 	zoom := min(15, len(c.geohash) * 2 + 2)
-	geo_map(id, c.geohash, {c.lat, c.lon}, zoom, width, min(width, 256))
-	open_url, open_label := geo_open(c.geohash, {c.lat, c.lon}, zoom)
+	view_key := geo_card_key(c.geohash)
+	geo_map(id, view_key, {c.lat, c.lon}, zoom, width, min(width, 256))
+	open_url, open_label := geo_open(view_key, {c.lat, c.lon}, zoom)
 	if nendo.box(nendo.id("NevMapOpen", id))(
 	{width = nendo.fixed(width), padding = {top = 4, bottom = 4}},
 	) {

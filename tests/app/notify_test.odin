@@ -62,7 +62,7 @@ notify_gate :: proc(t: ^testing.T) {
 		testing.expect(t, !should_notify(agent), "agent records do not trigger chat notifications")
 	}
 
-	seen := base; seen.seen_id = "m1"
+	seen := base; seen.seen = true
 	testing.expect(t, !should_notify(seen), "already notified for this id")
 
 	open := base; open.focused = true; open.viewing = true
@@ -215,13 +215,23 @@ notify_mode_sync :: proc(t: ^testing.T) {
 
 @(test)
 notify_mark_dedupes :: proc(t: ^testing.T) {
-	notify_mark("g1", "m1")
-	testing.expect_value(t, notify_seen_id("g1"), "m1")
-	notify_mark("g1", "m2")
-	testing.expect_value(t, notify_seen_id("g1"), "m2")
-	notify_mark("g1", "")
-	testing.expect_value(t, notify_seen_id("g1"), "m2")
-	testing.expect_value(t, notify_seen_id("g2"), "")
+	defer notify_forget_account("alice")
+	defer notify_forget_account("bob")
+	notify_mark("alice", "g1", "m1")
+	testing.expect(t, notify_was_seen("g1", "m1"))
+	notify_mark("alice", "g1", "m2")
+	testing.expect(t, notify_was_seen("g1", "m2") && !notify_was_seen("g1", "m1"))
+	notify_mark("alice", "g1", "")
+	testing.expect(t, notify_was_seen("g1", "m2"))
+	testing.expect(t, !notify_was_seen("g2", "m2"))
+
+	notify_mark("bob", "g1", "m2")
+	notify_mark("alice", "g2", "m3")
+	notify_forget_account("alice")
+	testing.expect(t, notify_was_seen("g1", "m2"), "another account still in the group keeps it")
+	testing.expect(t, !notify_was_seen("g2", "m3"))
+	notify_forget_chat("bob", "g1")
+	testing.expect(t, !notify_was_seen("g1", "m2"))
 }
 
 when ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android {

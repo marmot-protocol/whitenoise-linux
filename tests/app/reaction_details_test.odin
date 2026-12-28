@@ -230,6 +230,7 @@ reaction_details_dispatch :: proc(t: ^testing.T) {
 	// An imported set's emoji names its set, and the name opens it.
 	custom_emoji_scanned = true
 	append(&custom_emoji_names, strings.clone("vector_pixel.png"))
+	custom_emoji_index()
 	append(
 		&emoji_sources,
 		Emoji_Source {
@@ -282,6 +283,7 @@ reaction_details_dispatch :: proc(t: ^testing.T) {
 	emoji_sources_clear()
 	for name in custom_emoji_names {delete(name)}
 	clear(&custom_emoji_names)
+	custom_emoji_index()
 	custom_emoji_scanned = false
 
 	// Without the emoji, the set the reaction named is offered for Add,

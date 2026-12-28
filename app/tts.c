@@ -16,11 +16,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "helper_ipc.h"
+#include "sentence.h"
 
 static WnIpc *speech_ipc;
 
 enum { DOWNLOAD_ERROR = 1, GENERATE_ERROR = 2, AUDIO_ERROR = 3 };
 enum { CHUNK_BYTES = 240, TEXT_LIMIT = 1024 * 1024, HEADER_BYTES = 3 };
+enum { DETECT_TEXT_BYTES = 4096 };
 
 static void status(char value) {
     if (wn_ipc_write(speech_ipc, &value, 1, 0) != 1) {
@@ -30,17 +32,81 @@ static void status(char value) {
 
 #include "speech_download.h"
 
+static const char *supported_language(const char *code) {
+    for (size_t i = 0; i < G_N_ELEMENTS(languages); ++i) {
+        if (!strcmp(code, languages[i])) {
+            return languages[i];
+        }
+    }
+    return NULL;
+}
+
+#ifdef __linux__
+static int stdin_from_text(const char *text, size_t length) {
+    int ends[2];
+    if (pipe(ends)) {
+        return 0;
+    }
+    int ready = write(ends[1], text, length) == (ssize_t)length &&
+                dup2(ends[0], STDIN_FILENO) == STDIN_FILENO;
+    close(ends[1]);
+    if (ends[0] != STDIN_FILENO) {
+        close(ends[0]);
+    }
+    return ready;
+}
+
+static const char *detect_language(const char *program, const char *models_dir, const char *text,
+                                   size_t length) {
+    if (length > DETECT_TEXT_BYTES) {
+        length = DETECT_TEXT_BYTES;
+        while (((unsigned char)text[length] & 0xc0) == 0x80) {
+            --length;
+        }
+    }
+    if (!stdin_from_text(text, length)) {
+        return NULL;
+    }
+    char parent[32];
+    snprintf(parent, sizeof(parent), "%ld", (long)getpid());
+    char *directory = g_path_get_dirname(program);
+    char *helper = g_build_filename(directory, "wn-translate", NULL);
+    char *args[] = {helper, (char *)models_dir, parent, "detect", NULL};
+    char *code = NULL;
+    int exit_status = 1;
+    const char *detected = NULL;
+    if (g_spawn_sync(NULL, args, NULL, G_SPAWN_CHILD_INHERITS_STDIN | G_SPAWN_STDERR_TO_DEV_NULL,
+                     NULL, NULL, &code, NULL, &exit_status, NULL) &&
+        exit_status == 0) {
+        detected = supported_language(code);
+    }
+    g_free(code);
+    g_free(helper);
+    g_free(directory);
+    return detected;
+}
+#else
+static const char *detect_language(const char *program, const char *models_dir, const char *text,
+                                   size_t length) {
+    (void)program;
+    (void)models_dir;
+    (void)text;
+    (void)length;
+    return NULL;
+}
+#endif
+
 // Bound inference context without truncating long messages or splitting UTF-8.
 static size_t chunk_length(const char *text, size_t n) {
     // Start playback at a sentence boundary instead of waiting for a paragraph.
-    // ponytail: punctuation heuristic; use a sentence tokenizer if abbreviations matter.
     for (size_t i = 0; i + 1 < n && i < CHUNK_BYTES; ++i) {
         if (i + 3 <= n && i + 3 <= CHUNK_BYTES &&
             (!memcmp(text + i, "。", 3) || !memcmp(text + i, "！", 3) ||
              !memcmp(text + i, "？", 3))) {
             return i + 3;
         }
-        if ((text[i] == '.' || text[i] == '!' || text[i] == '?') && g_ascii_isspace(text[i + 1])) {
+        if ((text[i] == '.' || text[i] == '!' || text[i] == '?') && g_ascii_isspace(text[i + 1]) &&
+            (text[i] != '.' || !wn_period_continues(text, n, i))) {
             return i + 1;
         }
     }
@@ -83,7 +149,7 @@ static const SherpaOnnxOfflineTts *load_model(const char *dir) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 7) {
+    if (argc != 8) {
         return GENERATE_ERROR;
     }
     // No orphaned speech if the desktop app crashes or is killed.
@@ -101,19 +167,15 @@ int main(int argc, char **argv) {
     size_t length = input_size - HEADER_BYTES;
     char *text = NULL;
     int voice = -1;
+    const char *language = NULL;
     if (!download_only) {
         for (size_t i = 0; i < G_N_ELEMENTS(voices); ++i) {
             if (!strcmp(argv[2], voices[i])) {
                 voice = (int)i;
             }
         }
-        int language_ok = 0;
-        for (size_t i = 0; i < G_N_ELEMENTS(languages); ++i) {
-            if (!strcmp(argv[4], languages[i])) {
-                language_ok = 1;
-            }
-        }
-        if (!language_ok || voice < 0) {
+        language = supported_language(argv[4]);
+        if (!language || voice < 0) {
             return GENERATE_ERROR;
         }
         text = g_malloc(length + 1);
@@ -149,6 +211,12 @@ int main(int argc, char **argv) {
         goto done;
     }
     status('G');
+    if (*argv[7]) {
+        const char *detected = detect_language(argv[0], argv[7], text, length);
+        if (detected) {
+            language = detected;
+        }
+    }
     result = GENERATE_ERROR;
     const SherpaOnnxOfflineTts *ctx = load_model(argv[1]);
     if (!ctx) {
@@ -179,10 +247,10 @@ int main(int argc, char **argv) {
         if (SDL_GetAudioStreamQueued(stream) == 0) {
             status('G');
         }
-        char language[32];
-        snprintf(language, sizeof(language), "{\"lang\":\"%s\"}", argv[4]);
+        char extra[32];
+        snprintf(extra, sizeof(extra), "{\"lang\":\"%s\"}", language);
         SherpaOnnxGenerationConfig params = {
-            .sid = voice, .num_steps = 8, .speed = 1, .extra = language};
+            .sid = voice, .num_steps = 8, .speed = 1, .extra = extra};
         const SherpaOnnxGeneratedAudio *audio =
             SherpaOnnxOfflineTtsGenerateWithConfig(ctx, cursor, &params, NULL, NULL);
         cursor[n] = saved;

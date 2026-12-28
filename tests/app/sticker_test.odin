@@ -162,3 +162,66 @@ sticker_artwork_preserved :: proc(t: ^testing.T) {
 	testing.expect_value(t, pixels, before)
 	testing.expect(t, image_fit({}, STICKER_PX).data == nil)
 }
+
+@(test)
+sticker_writes_stay_ordered :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_context().allocator
+	sync.lock(&test_home_lock)
+	defer sync.unlock(&test_home_lock)
+	defer vault_lock()
+	home, err := os.make_directory_temp("", "wn-sticker-order-*", context.temp_allocator)
+	if !testing.expect_value(t, err, nil) {return}
+	defer os.remove_all(home)
+	previous := data_home
+	data_home = home
+	defer data_home = previous
+	if !testing.expect_value(t, vault_create("test"), Vault_Err.None) {return}
+	ui: Ui_State
+	defer sticker_stop()
+	save :: proc(text: string) {
+		job := sticker_job_add(.Save)
+		job.data = transmute([]u8)strings.clone(text)
+	}
+	stored :: proc() -> string {
+		sealed, read_err := os.read_entire_file(sticker_library_path(), context.temp_allocator)
+		if read_err != nil {return ""}
+		plain, _ := vault_open_blob(sealed, context.temp_allocator)
+		return string(plain)
+	}
+	running :: proc() -> (assets, others: int) {
+		for job in sticker_jobs {
+			if job.worker == nil {continue}
+			if job.op == .Asset {assets += 1} else {others += 1}
+		}
+		return
+	}
+	settle :: proc() {
+		for job in sticker_jobs {if job.worker != nil {thread.join(job.worker)}}
+	}
+	for digit in ([]string{"a", "b", "c"}) {
+		sticker_texture({sha = strings.repeat(digit, 64, context.temp_allocator)})
+	}
+	drain_stickers(&ui, nil)
+	assets, others := running()
+	testing.expect_value(t, [2]int{assets, others}, [2]int{2, 0})
+
+	save("first")
+	save("second")
+	drain_stickers(&ui, nil)
+	settle()
+	testing.expect_value(t, stored(), "")
+	for expected in ([]string{"first", "second"}) {
+		drain_stickers(&ui, nil)
+		assets, others = running()
+		testing.expect_value(t, [2]int{assets, others}, [2]int{0, 1})
+		settle()
+		testing.expect_value(t, stored(), expected)
+	}
+	drain_stickers(&ui, nil)
+	assets, others = running()
+	testing.expect_value(t, [2]int{assets, others}, [2]int{1, 0})
+	save("third")
+	save("last")
+	sticker_stop()
+	testing.expect_value(t, stored(), "last")
+}

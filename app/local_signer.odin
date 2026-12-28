@@ -1,5 +1,6 @@
 package main
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:mem"
@@ -68,8 +69,11 @@ local_signer_key :: proc(account: string) -> string {
 }
 
 @(private = "file")
+LOCAL_SIGNER_SECRET_KEY :: "local-signer-secret:%s"
+
+@(private = "file")
 local_signer_secret_key :: proc(path: string) -> string {
-	return fmt.tprintf("local-signer-secret:%s", path)
+	return fmt.tprintf(LOCAL_SIGNER_SECRET_KEY, path)
 }
 
 // The secret the signer at path issued White Noise, "" when it issued none.
@@ -78,6 +82,22 @@ local_signer_secret_key :: proc(path: string) -> string {
 local_signer_secret :: proc(path: string) -> string {
 	secret, _ := vault_get(local_signer_secret_key(path))
 	return secret
+}
+
+@(private)
+local_signer_secret_save :: proc(path, secret: string) -> bool {
+	key := fmt.aprintf(LOCAL_SIGNER_SECRET_KEY, path)
+	defer delete(key)
+	return vault_set(key, secret) == .None
+}
+
+@(private)
+local_signer_secret_issued :: proc "c" (path, secret: cstring) {
+	context = runtime.default_context()
+	context.allocator = reload_allocator()
+	if !local_signer_secret_save(string(path), string(secret)) {
+		fmt.eprintln("local signer: couldn't save the issued secret")
+	}
 }
 
 // Where a local signer listens.
@@ -210,16 +230,14 @@ local_signer_restore :: proc(client: ^marmot.Client, account: string) -> bool {
 	return true
 }
 
-// Sign-in worker, after login: what boot needs to attach the signer again,
-// and the secret the signer just issued, if it did.
+// Sign-in worker, after login: what boot needs to attach the signer again.
 @(private)
-local_signer_save :: proc(account, path, name, issued: string) -> bool {
+local_signer_save :: proc(account, path, name: string) -> bool {
 	text, err := json.marshal(
 		Local_Signer_Record{path = path, name = name},
 		allocator = context.temp_allocator,
 	)
 	if err != nil {return false}
-	if issued != "" && vault_set(local_signer_secret_key(path), issued) != .None {return false}
 	return vault_set(local_signer_key(account), string(text)) == .None
 }
 

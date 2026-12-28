@@ -9,8 +9,7 @@
 //     and a preedit string (Preedit) from SDL_EVENT_TEXT_EDITING
 //   - text engine: stb_truetype fonts with a per-font fallback stack
 //     (Noto Sans CJK covers Japanese), glyphs rasterized on demand at
-//     pixel_scale and cached as one SDL texture each
-//     (ponytail: per-glyph textures; pack an atlas if draw calls hurt)
+//     pixel_scale and packed into shared atlas textures
 //   - geometry: rounded rects and border arcs
 package sdlrl
 
@@ -171,6 +170,8 @@ State :: struct {
 	stack_glyphs:    map[u64]Glyph, // (stack_id, px, chalk, r) -> resolved glyph (skips stack search)
 	ascii_cache:     map[u64]^Ascii_Table, // (stack_id, px, chalk) -> direct-indexed ASCII table
 	atlases:         [dynamic]Glyph_Atlas,
+	open_atlas:      int,
+	draw_frame:      u64,
 	ascents:         map[u64]f32, // (file, px) -> ascent in atlas px
 	text_image:      proc(text: string) -> ^Texture2D,
 }
@@ -235,6 +236,8 @@ Font_File :: struct {
 ATLAS_SIZE :: i32(1024)
 @(private)
 ATLAS_PAD :: i32(1)
+@(private)
+ATLAS_LIMIT :: 16
 
 @(private)
 Glyph_Atlas :: struct {
@@ -243,6 +246,7 @@ Glyph_Atlas :: struct {
 	pen_x:   i32,
 	pen_y:   i32,
 	shelf_h: i32,
+	used:    u64,
 }
 
 @(private)
@@ -1175,6 +1179,7 @@ ImeKeyOwned :: proc(key: KeyboardKey) -> bool {
 }
 
 BeginDrawing :: proc(clear_bg := true) {
+	state.draw_frame += 1
 	begin_saturation()
 	sdl.SetRenderScale(state.renderer, 1, 1)
 	if clear_bg {
@@ -1209,12 +1214,7 @@ EndDrawing :: proc() {
 	state.last_frame_ns = now
 }
 
-// ponytail: the Wayland half of this is unverified. TODO on a Linux
-// phone (phosh + squeekboard): that enabling raises the keyboard and
-// disabling dismisses it, and whether the compositor shrinks the window
-// or lays the keyboard over it. If it overlays, the composer needs to
-// lift by the keyboard's height, which nothing here does yet.
-//
+// SDL3 reports no on-screen keyboard size on Wayland.
 // Enable or disable platform text input. On Wayland this is
 // text-input-v3: it drives the IME and it is what raises and dismisses
 // a phone's on-screen keyboard, so it belongs to whichever field is
@@ -2280,8 +2280,14 @@ LoadFontStack :: proc(
 		}
 		if found < 0 {
 			if !os.exists(pstr) {continue}
-			append(&state.fonts, Font_File{path = strings.clone(pstr, alloc)})
-			found = len(state.fonts) - 1
+			for file, i in state.fonts {
+				if file.path == "" {found = i; break}
+			}
+			if found < 0 {
+				append(&state.fonts, Font_File{})
+				found = len(state.fonts) - 1
+			}
+			state.fonts[found].path = strings.clone(pstr, alloc)
 		}
 		append(&indices, found)
 	}
@@ -2302,6 +2308,32 @@ LoadFontStack :: proc(
 	state.font_selection[font_id] = font_id
 	clear(&state.stack_glyphs)
 	clear_ascii_cache()
+}
+
+UnloadFontStack :: proc(font_id: u16) {
+	sync.lock(&text_mutex)
+	defer sync.unlock(&text_mutex)
+	context.allocator = font_allocator()
+	_, files := delete_key(&state.stacks, font_id)
+	delete_key(&state.font_selection, font_id)
+	defer delete(files)
+	unload: for index in files {
+		for _, stack in state.stacks {
+			for used in stack {if used == index {continue unload}}
+		}
+		file := &state.fonts[index]
+		if len(file.data) > 0 {
+			if file.mapped {virtual.unmap_file(file.data)} else {delete(file.data)}
+		}
+		delete(file.path)
+		file^ = {}
+		glyphs := make([dynamic]u64, context.temp_allocator)
+		for key in state.glyphs {if key >> 56 == u64(index) {append(&glyphs, key)}}
+		for key in glyphs {delete_key(&state.glyphs, key)}
+		clear(&glyphs)
+		for key in state.ascents {if key >> 16 == u64(index) {append(&glyphs, key)}}
+		for key in glyphs {delete_key(&state.ascents, key)}
+	}
 }
 
 // Select a logical role without loading files or touching glyph
@@ -2367,6 +2399,30 @@ font_ascent :: proc(file: int, px: u16) -> f32 {
 }
 
 @(private)
+atlas_recycle :: proc(w, h: i32) -> i32 {
+	if len(state.atlases) < ATLAS_LIMIT {return -1}
+	oldest := i32(-1)
+	for atlas, i in state.atlases {
+		if atlas.used == state.draw_frame || w > atlas.w || h > atlas.h {continue}
+		if oldest < 0 || atlas.used < state.atlases[oldest].used {oldest = i32(i)}
+	}
+	if oldest < 0 {return -1}
+	forget :: proc(glyph: ^Glyph, atlas: i32) {
+		if glyph.atlas != atlas {return}
+		glyph.atlas = -1
+		glyph.rasterized = false
+	}
+	for _, &glyph in state.glyphs {forget(&glyph, oldest)}
+	for _, &glyph in state.stack_glyphs {forget(&glyph, oldest)}
+	for _, table in state.ascii_cache {
+		for &glyph in table.glyphs {forget(&glyph, oldest)}
+	}
+	atlas := &state.atlases[oldest]
+	atlas.pen_x, atlas.pen_y, atlas.shelf_h = 0, 0, 0
+	return oldest
+}
+
+@(private)
 atlas_alloc :: proc(
 	w, h: i32,
 	bitmap: [^]u8,
@@ -2379,19 +2435,17 @@ atlas_alloc :: proc(
 	if state.renderer == nil || w <= 0 || h <= 0 || bitmap == nil {return -1, {}, false}
 	pw, ph := w + 2 * ATLAS_PAD, h + 2 * ATLAS_PAD
 	target_idx := i32(-1)
-	if pw <= ATLAS_SIZE && ph <= ATLAS_SIZE && len(state.atlases) > 0 {
-		last := &state.atlases[len(state.atlases) - 1]
-		if last.w == ATLAS_SIZE && last.h == ATLAS_SIZE {
-			if last.pen_x + pw > last.w {
-				last.pen_x = 0
-				last.pen_y += last.shelf_h
-				last.shelf_h = 0
-			}
-			if last.pen_y + ph <= last.h {
-				target_idx = i32(len(state.atlases) - 1)
-			}
+	shared := pw <= ATLAS_SIZE && ph <= ATLAS_SIZE
+	if shared && state.open_atlas < len(state.atlases) {
+		open := &state.atlases[state.open_atlas]
+		if open.pen_x + pw > open.w {
+			open.pen_x = 0
+			open.pen_y += open.shelf_h
+			open.shelf_h = 0
 		}
+		if open.pen_y + ph <= open.h {target_idx = i32(state.open_atlas)}
 	}
+	if target_idx < 0 {target_idx = atlas_recycle(pw, ph)}
 	if target_idx < 0 {
 		aw := max(ATLAS_SIZE, pw)
 		ah := max(ATLAS_SIZE, ph)
@@ -2404,7 +2458,9 @@ atlas_alloc :: proc(
 		append(&state.atlases, Glyph_Atlas{tex = tex, w = aw, h = ah})
 		target_idx = i32(len(state.atlases) - 1)
 	}
+	if shared {state.open_atlas = int(target_idx)}
 	atlas := &state.atlases[target_idx]
+	atlas.used = state.draw_frame
 	px, py := atlas.pen_x, atlas.pen_y
 	atlas.pen_x += pw
 	if ph > atlas.shelf_h {atlas.shelf_h = ph}
@@ -2686,6 +2742,7 @@ draw_glyph :: #force_inline proc(
 	if glyph.atlas < 0 {return}
 	tex := state.atlases[glyph.atlas].tex
 	if last_atlas^ != glyph.atlas {
+		state.atlases[glyph.atlas].used = state.draw_frame
 		sdl.SetTextureColorMod(tex, color.r, color.g, color.b)
 		sdl.SetTextureAlphaMod(tex, color.a)
 		last_atlas^ = glyph.atlas

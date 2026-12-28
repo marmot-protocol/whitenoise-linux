@@ -225,27 +225,32 @@ fi
 for stage in ipc decoder_ipc timestamp mesh_limits; do
   case "$stage" in
   ipc)
-    source=helper_ipc
+    sources=(helper_ipc sentence)
     archive=wnipc
     ;;
   decoder_ipc)
-    source=decoder_ipc
+    sources=(decoder_ipc)
     archive=wndecoder
     ;;
   timestamp)
-    source=timestamp
+    sources=(timestamp)
     archive=wntimestamp
     ;;
   mesh_limits)
-    source=mesh_limits
+    sources=(mesh_limits)
     archive=wnmesh
     ;;
   esac
-  KEY="$(cross_key "$stage" "$HERE/app/$source.c" "${APP_HEADERS[@]}")"
-  if ! cross_fresh "$stage" "$KEY" "$OUT/$stage.o" "$OUT/lib$archive.a"; then
-    "$CC" "${CFLAGS[@]}" -c "$HERE/app/$source.c" -o "$OUT/$stage.o"
-    "$AR" rcs "$OUT/lib$archive.a" "$OUT/$stage.o"
-    cross_store "$stage" "$KEY" "$OUT/$stage.o" "$OUT/lib$archive.a"
+  inputs=("${sources[@]/#/$HERE/app/}")
+  objects=("${sources[@]/#/$OUT/}")
+  KEY="$(cross_key "$stage" "${inputs[@]/%/.c}" "${APP_HEADERS[@]}")"
+  if ! cross_fresh "$stage" "$KEY" "${objects[@]/%/.o}" "$OUT/lib$archive.a"; then
+    for source in "${sources[@]}"; do
+      "$CC" "${CFLAGS[@]}" -c "$HERE/app/$source.c" -o "$OUT/$source.o"
+    done
+    rm -f "$OUT/lib$archive.a"
+    "$AR" rcs "$OUT/lib$archive.a" "${objects[@]/%/.o}"
+    cross_store "$stage" "$KEY" "${objects[@]/%/.o}" "$OUT/lib$archive.a"
   fi
 done
 KEY="$(cross_key "math-shim $CAIRO_KEY -std=c++17 Bragi" "$HERE/app/math_shim.cpp" "${APP_HEADERS[@]}" "$HERE/vendor/bragi/capi/include")"
@@ -265,7 +270,7 @@ case "$SYSTEM" in
 Linux) SYSTEM_LIBS=(-pthread -ldl -lm) ;;
 Windows) SYSTEM_LIBS=(-municode -lws2_32 -luserenv -lbcrypt -lntdll -ladvapi32 -lcrypt32 -liphlpapi -lsecur32 -lshell32 -lole32 -luuid -luser32 -lgdi32 -lsynchronization) ;;
 Darwin)
-  SYSTEM_LIBS=(-framework Security -framework CoreFoundation -framework SystemConfiguration -framework Cocoa -lobjc -liconv -lresolv)
+  SYSTEM_LIBS=(-framework Security -framework CoreFoundation -framework CoreServices -framework SystemConfiguration -framework Cocoa -lobjc -liconv -lresolv)
   RPATH=(-Wl,-rpath,@executable_path/../Frameworks)
   ;;
 esac

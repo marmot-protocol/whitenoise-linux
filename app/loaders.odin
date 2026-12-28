@@ -428,7 +428,13 @@ timeline_apply :: proc(
 		for chip in msg.reactions {
 			if code, custom := emoji_shortcode(chip.emoji);
 			   custom && custom_tex_by_code(code) == nil {
-				reaction_emoji_enqueue(client, account, group, code)
+				reaction_emoji_enqueue(
+					client,
+					account,
+					group,
+					chip.emoji,
+					record.reactions.user_reactions[:record.reactions.user_reactions_len],
+				)
 			}
 		}
 		if msg.unsupported {

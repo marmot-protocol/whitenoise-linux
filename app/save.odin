@@ -200,11 +200,11 @@ group_file_ref :: proc(
 	if job == nil || job.worker != nil || string(job.account) != ui.account_ref {return nil}
 	for file in job.files {
 		if string(file.group) == group &&
-		   string(file.record.message_id_hex) == msg_id &&
-		   file.index == index &&
+		   string(file.entry.message_id_hex) == msg_id &&
+		   group_file_index(file) == index &&
 		   group_file_matches(ui, file) {
-			if source != nil {source^ = file.record.source_message_id_hex}
-			return media_reference(file.record, index)
+			if source != nil {source^ = file.entry.source_message_id_hex}
+			return group_file_reference(file)
 		}
 	}
 	return nil

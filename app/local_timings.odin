@@ -91,7 +91,6 @@ local_timing_add :: proc(op: ^Local_Distribution, ns: u64) {
 local_timing_end :: proc(operation: Local_Timing, start: time.Tick) {
 	if start == {} {return}
 	ns := u64(max(time.tick_since(start), 0))
-	// ponytail: one lock serializes counter updates; split per operation if contended.
 	sync.lock(&local_timing_mutex)
 	local_timing_add(&local_timings[operation], ns)
 	if local_timing_client != nil {

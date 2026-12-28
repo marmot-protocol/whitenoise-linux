@@ -648,10 +648,7 @@ render_range :: proc(
 	allocator := context.temp_allocator,
 ) {
 	overlay_colors := make([dynamic]nendo.Color, allocator)
-	// ponytail: a frame shows a handful of selected rows; past 16 the
-	// extra rows keep their ink. Grow this if a multi-select list lands.
-	selected_fills: [16]Selected_Fill
-	selected_count := 0
+	selected_fills := make([dynamic]Selected_Fill, allocator)
 	for &command in render_commands {
 		render_command := &command
 		bounds := render_command.rect
@@ -676,8 +673,7 @@ render_range :: proc(
 				)
 			}
 			ink := config.color
-			if SELECTED_INVERTS_TEXT &&
-			   on_selection(selected_fills[:selected_count], render_command) {
+			if SELECTED_INVERTS_TEXT && on_selection(selected_fills[:], render_command) {
 				ink = ON_ACCENT
 			}
 			rl.DrawTextLine(
@@ -756,11 +752,8 @@ render_range :: proc(
 			} else {
 				rl.DrawRectangleRec(bounds.x, bounds.y, bounds.width, bounds.height, fill)
 			}
-			if SELECTED_INVERTS_TEXT &&
-			   config.color == SELECTED &&
-			   selected_count < len(selected_fills) {
-				selected_fills[selected_count] = {bounds, render_command.z}
-				selected_count += 1
+			if SELECTED_INVERTS_TEXT && config.color == SELECTED {
+				append(&selected_fills, Selected_Fill{bounds, render_command.z})
 			}
 		case .Border:
 			config := render_command.border

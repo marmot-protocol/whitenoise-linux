@@ -21,6 +21,9 @@ enum {
     MAX_SAMPLES = SAMPLE_RATE * 30,
     CHUNK_SAMPLES = SAMPLE_RATE * 29,
     MAX_AUDIO_SAMPLES = SAMPLE_RATE * 600,
+    CUT_SEARCH_SAMPLES = SAMPLE_RATE * 5,
+    CUT_STEP_SAMPLES = SAMPLE_RATE / 100,
+    QUIET_HALF_SAMPLES = SAMPLE_RATE / 10,
     HEADER_BYTES = 4,
     TEXT_LIMIT = 16384
 };
@@ -78,6 +81,28 @@ static const SherpaOnnxOfflineRecognizer *load_model(const char *dir) {
     return model;
 }
 
+static int window_length(const float *samples, int count) {
+    if (count <= CHUNK_SAMPLES) {
+        return count;
+    }
+    int chunks = (count + CHUNK_SAMPLES - 1) / CHUNK_SAMPLES;
+    int target = (count + chunks - 1) / chunks;
+    int last = MIN(target + CUT_SEARCH_SAMPLES, CHUNK_SAMPLES);
+    int cut = target;
+    double quietest = G_MAXDOUBLE;
+    for (int at = target - CUT_SEARCH_SAMPLES; at <= last; at += CUT_STEP_SAMPLES) {
+        double energy = 0;
+        for (int i = at - QUIET_HALF_SAMPLES; i < at + QUIET_HALF_SAMPLES; ++i) {
+            energy += (double)samples[i] * samples[i];
+        }
+        if (energy < quietest || (energy == quietest && ABS(at - target) < ABS(cut - target))) {
+            quietest = energy;
+            cut = at;
+        }
+    }
+    return cut;
+}
+
 static int transcribe(const SherpaOnnxOfflineRecognizer *model, const float *samples, int count) {
     if (count <= 0 || count > MAX_AUDIO_SAMPLES) {
         return RECOGNIZE_ERROR;
@@ -85,15 +110,12 @@ static int transcribe(const SherpaOnnxOfflineRecognizer *model, const float *sam
     GString *text = g_string_new(NULL);
     int code = RECOGNIZE_ERROR;
     // The runtime reserves 0.5 seconds for padding. Stay below 29.5 seconds.
-    // ponytail: even windows can split words; use VAD boundaries if needed.
-    int chunks = (count + CHUNK_SAMPLES - 1) / CHUNK_SAMPLES;
-    int window = (count + chunks - 1) / chunks;
-    for (int offset = 0; offset < count; offset += window) {
+    for (int offset = 0, n; offset < count; offset += n) {
         const SherpaOnnxOfflineStream *stream = SherpaOnnxCreateOfflineStream(model);
         if (!stream) {
             goto done;
         }
-        int n = MIN(window, count - offset);
+        n = window_length(samples + offset, count - offset);
         SherpaOnnxAcceptWaveformOffline(stream, SAMPLE_RATE, samples + offset, n);
         SherpaOnnxDecodeOfflineStream(model, stream);
         const SherpaOnnxOfflineRecognizerResult *result = SherpaOnnxGetOfflineStreamResult(stream);

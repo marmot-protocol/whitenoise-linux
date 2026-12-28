@@ -21,9 +21,10 @@ Sticker_Library :: struct {
 	packs:  [dynamic]Sticker_Pack,
 	recent: [dynamic]string,
 }
-// MDK calls and disk work block, so each runs as one queued job on a worker:
+// MDK calls and disk work block, so each runs as one queued job on a worker.
+// Artwork runs two at a time; every other job runs alone, in queue order:
 //
-//   UI ── sticker_job_add ──► sticker_jobs ── one worker ──► marmot_* / disk
+//   UI ── sticker_job_add ──► sticker_jobs ─── workers ────► marmot_* / disk
 //    ▲                                                            │
 //    └──────────── drain_stickers (account still active?) ◄───────┘
 @(private)
@@ -58,6 +59,8 @@ Sticker_Job :: struct {
 	group, reply, root, dim: string, // .Send
 	effect:                  int,
 }
+@(private)
+STICKER_ASSET_WORKERS :: 2
 @(private)
 sticker_jobs: [dynamic]^Sticker_Job
 @(private)
@@ -508,11 +511,27 @@ drain_stickers :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			if job.moved {sticker_save_library(ui)}
 		}
 	}
-	// ponytail: one bounded IO job at a time; use two asset workers if packs need it.
-	for job in sticker_jobs {if job.worker != nil {return}}
-	if len(sticker_jobs) == 0 {return}
-	job := sticker_jobs[0]
-	for candidate in sticker_jobs {if candidate.op != .Asset {job = candidate; break}}
+	running := 0
+	for job in sticker_jobs {
+		if job.worker == nil {continue}
+		if job.op != .Asset {return}
+		running += 1
+	}
+	for job in sticker_jobs {
+		if job.op == .Asset {continue}
+		if running == 0 {sticker_job_start(ui, client, job)}
+		return
+	}
+	for job in sticker_jobs {
+		if running == STICKER_ASSET_WORKERS {return}
+		if job.worker != nil {continue}
+		sticker_job_start(ui, client, job)
+		running += 1
+	}
+}
+
+@(private = "file")
+sticker_job_start :: proc(ui: ^Ui_State, client: ^marmot.Client, job: ^Sticker_Job) {
 	job.client = client
 	if job.account == "" {job.account = strings.clone(ui.account_ref)}
 	job.worker = thread.create(sticker_worker)

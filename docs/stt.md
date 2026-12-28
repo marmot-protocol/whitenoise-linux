@@ -37,7 +37,7 @@ Audio messages have a **Transcribe** button that becomes **Transcribing...** whi
 | --- | --- |
 | Audio file size | 100 MB |
 | Audio file length | Ten minutes |
-| Recognition window | At most 29 seconds; words spanning a window boundary may be misrecognized |
+| Recognition window | At most 29 seconds, cut at the quietest point within five seconds of an even split; a word may still be cut when speech has no pause |
 
 ## Which transcription model to pick
 

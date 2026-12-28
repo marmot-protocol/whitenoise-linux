@@ -48,9 +48,19 @@ _Static_assert(sizeof(MarmotMediaAttachmentReference) == 104, "media reference s
 _Static_assert(offsetof(MarmotMediaAttachmentReference, display_name) == 96, "media display name");
 _Static_assert(sizeof(MarmotMediaAttachmentOutcome) == 120, "media outcome stride");
 _Static_assert(sizeof(MarmotMediaUploadAttachmentResult) == 112, "media upload result stride");
-_Static_assert(sizeof(MarmotMediaRecord) == 168, "media record stride");
-_Static_assert(offsetof(MarmotMediaRecord, reference) == 40, "media record reference");
-_Static_assert(offsetof(MarmotMediaRecord, caption) == 144, "media record caption");
+_Static_assert(sizeof(MarmotAttachmentEntry) == 200, "attachment entry stride");
+_Static_assert(offsetof(MarmotAttachmentEntry, category) == 56, "attachment entry category");
+_Static_assert(offsetof(MarmotAttachmentEntry, role) == 60, "attachment entry role");
+_Static_assert(MARMOT_ATTACHMENT_ROLE_INLINE_EMOJI == 1, "inline emoji role");
+_Static_assert(offsetof(MarmotAttachmentEntry, attachment) == 64, "attachment entry outcome");
+_Static_assert(offsetof(MarmotAttachmentEntry, retention_expires_at) == 192,
+               "attachment entry expiry");
+_Static_assert(sizeof(MarmotAttachmentPageRead) == 48, "attachment page read size");
+_Static_assert(offsetof(MarmotAttachmentPageRead, PAGE.page) == 8, "attachment page body");
+_Static_assert(offsetof(MarmotAttachmentPage, next_cursor) == 24, "attachment page cursor");
+_Static_assert(offsetof(MarmotAttachmentPage, has_more) == 32, "attachment page continuation");
+_Static_assert(MARMOT_ATTACHMENT_PAGE_READ_PAGE == 0, "attachment page tag");
+_Static_assert(MARMOT_ATTACHMENT_PAGE_READ_RESTART_REQUIRED == 1, "attachment restart tag");
 _Static_assert(sizeof(MarmotAttachmentVerification) == 32, "attachment verification size");
 _Static_assert(offsetof(MarmotAttachmentVerification, declared_media_type) == 8,
                "attachment declared type");
@@ -102,11 +112,13 @@ _Static_assert(offsetof(MarmotPollProjection, participants) == 32, "poll partici
 _Static_assert(offsetof(MarmotPollProjection, local_selection) == 40, "poll selection");
 _Static_assert(offsetof(MarmotPollProjection, ends_at) == 72, "poll deadline");
 _Static_assert(offsetof(MarmotPollProjection, open) == 80, "poll voting state");
-_Static_assert(sizeof(MarmotTimelineReplyPreview) == 168, "reply preview stride");
+_Static_assert(sizeof(MarmotTimelineReplyPreview) == 184, "reply preview stride");
 _Static_assert(offsetof(MarmotTimelineReplyPreview, media) == 88, "reply preview media");
 _Static_assert(offsetof(MarmotTimelineReplyPreview, thread) == 120, "reply preview thread");
 _Static_assert(offsetof(MarmotTimelineReplyPreview, retention_expires_at) == 160,
                "reply preview expiry");
+_Static_assert(offsetof(MarmotTimelineReplyPreview, tags) == 168, "reply preview tags");
+_Static_assert(offsetof(MarmotTimelineReplyPreview, tags_len) == 176, "reply preview tag count");
 
 _Static_assert(sizeof(MarmotChatListMessagePreview) == 160, "chat preview stride");
 _Static_assert(offsetof(MarmotPresentedChatRow, draft_version) == 0, "borrowed draft version");

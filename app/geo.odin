@@ -20,9 +20,6 @@
 //
 // Tiles are textures in memory (LRU, GEO_TILE_CAP) and sealed files in
 // media-cache (GEO_DISK_CAP, oldest fetch evicted first).
-//
-// ponytail: standard 256 px tiles draw soft on HiDPI. Fetch zoom+1
-// tiles and draw them at half size when that shows up.
 package main
 
 import "core:encoding/json"
@@ -48,6 +45,8 @@ GEO_ZOOM_MIN :: 2
 GEO_ZOOM_MAX :: 19 // the deepest tile.openstreetmap.org serves
 @(private = "file")
 GEO_ZOOM_SHARE :: 15 // streets with names, about 1.2 km across a card
+@(private = "file")
+GEO_DETAIL_SCALE :: 1.5
 @(private = "file")
 GEO_PICK_KEY :: "location-picker"
 @(private = "file")
@@ -633,23 +632,39 @@ drain_geo :: proc() {
 @(private)
 geo_owner: string
 
-// A view per message and link. ponytail: one link repeated inside one
-// message shares a view; add the card's position if that shows up.
 @(private = "file")
-geo_view_key :: proc(key: string) -> string {
-	if key == GEO_PICK_KEY {return key}
-	return fmt.tprintf("%s\x00%s", geo_owner, key)
+geo_repeats: map[string]int
+
+@(private)
+geo_pass_begin :: proc() {
+	geo_repeats = {}
+	geo_repeats.allocator = context.temp_allocator
 }
 
-// An interactive map of `w`x`h` centered on the pin. `key` (the link)
-// names its view, which keeps pan and zoom across frames.
+// A view per message, link and occurrence of that link in the message.
+// Call it once for each card in a layout pass.
 @(private)
-geo_map :: proc(id: u32, key: string, pin: Geo_Point, zoom: int, w, h: f32) {
+geo_card_key :: proc(link: string) -> string {
+	key := fmt.tprintf("%s\x00%s", geo_owner, link)
+	seen := geo_repeats[key]
+	geo_repeats[key] = seen + 1
+	return seen == 0 ? key : fmt.tprintf("%s\x00%d", key, seen)
+}
+
+@(private = "file")
+geo_tile_grid :: proc(zoom: int, scale: f32) -> (tile_zoom, size: int) {
+	if scale < GEO_DETAIL_SCALE || zoom >= GEO_ZOOM_MAX {return zoom, GEO_TILE}
+	return zoom + 1, GEO_TILE / 2
+}
+
+// An interactive map of `w`x`h` centered on the pin. `view_key` names
+// its view, which keeps pan and zoom across frames.
+@(private)
+geo_map :: proc(id: u32, view_key: string, pin: Geo_Point, zoom: int, w, h: f32) {
 	if g_ui == nil || !g_ui.prefs.map_consent {
 		if !geo_declined {geo_consent(id, w)}
 		return
 	}
-	view_key := geo_view_key(key)
 	view, seen := geo_views[view_key]
 	if !seen {
 		home := geo_project(pin)
@@ -674,11 +689,12 @@ geo_map :: proc(id: u32, key: string, pin: Geo_Point, zoom: int, w, h: f32) {
 	world := geo_world(view.zoom)
 	left := view.center.x * world - f64(w) / 2
 	top := view.center.y * world - f64(h) / 2
-	tx0 := int(math.floor(left / GEO_TILE))
-	ty0 := int(math.floor(top / GEO_TILE))
-	cols := int(math.floor((left + f64(w)) / GEO_TILE)) - tx0 + 1
-	rows := int(math.floor((top + f64(h)) / GEO_TILE)) - ty0 + 1
-	n := 1 << uint(view.zoom)
+	tile_zoom, size := geo_tile_grid(view.zoom, UI_SCALE)
+	tx0 := int(math.floor(left / f64(size)))
+	ty0 := int(math.floor(top / f64(size)))
+	cols := int(math.floor((left + f64(w)) / f64(size))) - tx0 + 1
+	rows := int(math.floor((top + f64(h)) / f64(size))) - ty0 + 1
+	n := 1 << uint(tile_zoom)
 
 	// Only a map on screen requests tiles.
 	box := nendo.element(nendo.id("GeoMap", id))
@@ -700,7 +716,7 @@ geo_map :: proc(id: u32, key: string, pin: Geo_Point, zoom: int, w, h: f32) {
 			clip = {
 				x = true,
 				y = true,
-				offset = {f32(f64(tx0 * GEO_TILE) - left), f32(f64(ty0 * GEO_TILE) - top)},
+				offset = {f32(f64(tx0 * size) - left), f32(f64(ty0 * size) - top)},
 			},
 			color = fade(TEXT_DIM, 0.12),
 		},
@@ -717,15 +733,15 @@ geo_map :: proc(id: u32, key: string, pin: Geo_Point, zoom: int, w, h: f32) {
 						if visible && ty >= 0 && ty < n {
 							wanted += 1
 							tile = geo_tile(
-								{i32(view.zoom), i32(((tx0 + c) % n + n) % n), i32(ty)},
+								{i32(tile_zoom), i32(((tx0 + c) % n + n) % n), i32(ty)},
 							)
 							if tile.state == .Ready {loaded += 1}
 							if tile.state == .Failed {failed += 1}
 						}
 						if nendo.box(nendo.id("GeoTile", id * 32 + u32(r * cols + c)))(
 						{
-							width = nendo.fixed(GEO_TILE),
-							height = nendo.fixed(GEO_TILE),
+							width = nendo.fixed(f32(size)),
+							height = nendo.fixed(f32(size)),
 							image = tile.tex,
 						},
 						) {}
@@ -733,7 +749,7 @@ geo_map :: proc(id: u32, key: string, pin: Geo_Point, zoom: int, w, h: f32) {
 				}
 			}
 		}
-		geo_pin(id, view, key == GEO_PICK_KEY ? geo_unproject(view.center) : pin, w, h)
+		geo_pin(id, view, view_key == GEO_PICK_KEY ? geo_unproject(view.center) : pin, w, h)
 		geo_controls(id, view)
 		geo_map_status(id, wanted, loaded, failed)
 		if nendo.box(nendo.id("GeoCredit", id))(
@@ -977,12 +993,12 @@ geo_format :: proc(pin: Geo_Point) -> string {
 // the view the map shows (the pin before there is a map); the others
 // open on the pin.
 @(private)
-geo_open :: proc(key: string, pin: Geo_Point, zoom: int) -> (url, label: string) {
+geo_open :: proc(view_key: string, pin: Geo_Point, zoom: int) -> (url, label: string) {
 	browser := g_ui != nil ? g_ui.prefs.map_browser : .OpenStreetMap
 	label = tr(MAP_BROWSER_OPEN[browser])
 	switch browser {
 	case .OpenStreetMap:
-		view, seen := geo_views[geo_view_key(key)]
+		view, seen := geo_views[view_key]
 		if !seen {view = {
 				center = geo_project(pin),
 				zoom   = zoom,
@@ -1016,6 +1032,7 @@ geo_card :: proc(id: u32, url: string, link: Geo_Link) {
 	pin := link.pin
 	zoom := link.zoom > 0 ? link.zoom : GEO_ZOOM_SHARE
 	w := att_w(400)
+	view_key := geo_card_key(url)
 	if nendo.box(nendo.id("GeoCard", id))(
 	{
 		width = nendo.fixed(w),
@@ -1027,7 +1044,7 @@ geo_card :: proc(id: u32, url: string, link: Geo_Link) {
 		border = {color = CARD_BORDER, width = bw()},
 	},
 	) {
-		geo_map(id, url, pin, zoom, w - 12, GEO_MAP_H)
+		geo_map(id, view_key, pin, zoom, w - 12, GEO_MAP_H)
 		if nendo.box(nendo.id("GeoInfo", id))(
 		{direction = .Column, gap = 4, padding = {left = 8, right = 8, bottom = 6}},
 		) {
@@ -1038,7 +1055,7 @@ geo_card :: proc(id: u32, url: string, link: Geo_Link) {
 				{font = FONT_TITLE, size = 15, color = TEXT},
 			)
 			nendo.text(geo_format(pin), {font = FONT_BODY, size = 11, color = TEXT_DIM})
-			open_url, open_label := geo_open(url, pin, zoom)
+			open_url, open_label := geo_open(view_key, pin, zoom)
 			if nendo.box(nendo.id("GeoActions", id))({gap = 14, padding = {top = 4}}) {
 				if nendo.box(nendo.id("GeoCopy", id))({}) {
 					if hovered() {geo_action, geo_action_pin = .Copy, pin}

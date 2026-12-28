@@ -23,10 +23,6 @@
 // Zapstore's own relay (relay.zapstore.dev) is not in RELAYS: it refuses app,
 // asset and release events without an android-arm64-v8a platform tag, and
 // these packages are Linux only.
-//
-// ponytail: the icon, screenshots and packages are GitHub URLs, not Blossom
-// blobs; each asset event's sha256 still pins its package. Upgrade: upload
-// them with `nak blossom upload` to Zapstore's server.
 import { $ } from "bun";
 import { lstat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";

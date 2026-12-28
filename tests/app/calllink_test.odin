@@ -2,8 +2,10 @@ package main
 
 import "base:runtime"
 import "core:fmt"
+import "core:os"
 import "core:sync"
 import "core:testing"
+import "core:time"
 import "nendo"
 import rl "sdlrl"
 
@@ -55,11 +57,15 @@ jitsi_call_links :: proc(t: ^testing.T) {
 	_, ok := call_link(SELF_HOSTED)
 	testing.expect(t, !ok, "unprobed host")
 	for answer in ([]Jitsi_Host{.Probing, .No}) {
-		jitsi_hosts["meet.example.org"] = answer
+		jitsi_hosts["meet.example.org"] = {
+			answer = answer,
+		}
 		_, ok = call_link(SELF_HOSTED)
 		testing.expect(t, !ok, "host that is not Jitsi")
 	}
-	jitsi_hosts["meet.example.org"] = .Yes
+	jitsi_hosts["meet.example.org"] = {
+		answer = .Yes,
+	}
 	link: Call_Link
 	link, ok = call_link(SELF_HOSTED)
 	testing.expect(t, ok && link.app == .Jitsi && link.room == "WeeklyStandup", SELF_HOSTED)
@@ -124,11 +130,14 @@ call_layout :: proc(t: ^testing.T) {
 	defer delete(memory)
 	defer wrap_clear()
 	ui: Ui_State
+	ui.prefs.link_previews = true
 	g_ui, g_prefs = &ui, &ui.prefs
 	defer {g_ui, g_prefs = nil, nil}
 	gh_cards_on = true
 	defer {gh_cards_on = false}
-	jitsi_hosts["meet.example.org"] = .Yes
+	jitsi_hosts["meet.example.org"] = {
+		answer = .Yes,
+	}
 	defer {delete_key(&jitsi_hosts, "meet.example.org")}
 	old := call_clients
 	defer {call_clients = old}
@@ -176,5 +185,52 @@ call_layout :: proc(t: ^testing.T) {
 				rl.EndDrawing()
 			}
 		}
+	}
+}
+
+@(test)
+call_misses_retried :: proc(t: ^testing.T) {
+	if !test_isolated() {return}
+	context.allocator = runtime.default_context().allocator
+	testing.expect_value(t, os.set_env("WN_SOCKS5_PROXY", "invalid"), nil)
+	jitsi_probe(SELF_HOSTED)
+	jitsi_probe(SELF_HOSTED)
+	testing.expect_value(t, len(send_threads), 1)
+	link_workers_join()
+	drain_jitsi()
+	host := &jitsi_hosts["meet.example.org"]
+	testing.expect_value(t, host.answer, Jitsi_Host.No)
+	jitsi_probe(SELF_HOSTED)
+	testing.expect_value(t, len(send_threads), 0)
+	host.retry_at = 1
+	jitsi_probe(SELF_HOSTED)
+	testing.expect_value(t, len(send_threads), 1)
+	testing.expect_value(t, host.answer, Jitsi_Host.Probing)
+	link_workers_join()
+	drain_jitsi()
+	host^ = {
+		answer = .Yes,
+	}
+	jitsi_probe(SELF_HOSTED)
+	testing.expect_value(t, len(send_threads), 0)
+
+	when ODIN_OS == .Linux {
+		bin, err := os.make_directory_temp("", "wn-call-client", context.temp_allocator)
+		if !testing.expect_value(t, err, nil) {return}
+		defer os.remove_all(bin)
+		testing.expect_value(t, os.set_env("PATH", bin), nil)
+		call_client_probe(.Signal)
+		link_workers_join()
+		testing.expect_value(t, call_clients[.Signal], Call_Client.Missing)
+		script := "#!/bin/sh\necho signal.desktop\n"
+		tool := fmt.tprintf("%s/xdg-mime", bin)
+		testing.expect(t, os.write_entire_file(tool, transmute([]u8)script, os.perm(0o755)) == nil)
+		call_client_probe(.Signal)
+		testing.expect_value(t, len(send_threads), 0)
+		testing.expect(t, call_client_retry_at[.Signal] > time.time_to_unix(time.now()))
+		call_client_retry_at[.Signal] = 1
+		call_client_probe(.Signal)
+		link_workers_join()
+		testing.expect_value(t, call_clients[.Signal], Call_Client.Installed)
 	}
 }

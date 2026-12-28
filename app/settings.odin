@@ -299,6 +299,7 @@ load_settings :: proc(ui: ^Ui_State, mode: Settings_Load = .Session) {
 			ignore_folders: struct{} `json:"folder_rules"`,
 			chat_filter:    json.Value,
 			remote_gifs:    json.Value `json:"auto_load_gifs"`,
+			stored_relays:  Maybe([dynamic]string) `json:"fetch_relays"`,
 		} `json:"prefs"`,
 	}
 	wire.prefs_wire.message_lines = DEFAULT_MESSAGE_LINES
@@ -366,6 +367,13 @@ load_settings :: proc(ui: ^Ui_State, mode: Settings_Load = .Session) {
 		delete(ui.prefs.quick_reactions)
 		delete(ui.prefs.fetch_relays)
 		ui.prefs = settings.prefs
+		if relays, saved := wire.prefs_wire.stored_relays.?; saved {
+			ui.prefs.fetch_relays = relays
+		} else {
+			for relay in DEFAULT_FETCH_RELAYS {
+				append(&ui.prefs.fetch_relays, strings.clone(relay))
+			}
+		}
 		// Inherit the old behavior only if the separate choice was never saved.
 		ui.prefs.auto_load_gifs =
 			wire.prefs_wire.remote_gifs.(json.Boolean) or_else ui.prefs.link_previews
@@ -413,14 +421,6 @@ load_settings :: proc(ui: ^Ui_State, mode: Settings_Load = .Session) {
 	ui.prefs.renderer = rl.Render_Driver(
 		clamp(int(ui.prefs.renderer), 0, int(max(rl.Render_Driver))),
 	)
-	// ponytail: an empty list reads as "older settings.json", so the
-	// defaults come back; a user who wants no fetch relays at all
-	// cannot have that yet.
-	if len(ui.prefs.fetch_relays) == 0 {
-		for relay in DEFAULT_FETCH_RELAYS {
-			append(&ui.prefs.fetch_relays, strings.clone(relay))
-		}
-	}
 	if len(ui.prefs.event_client) == 0 {
 		ui.prefs.event_client = strings.clone(DEFAULT_EVENT_CLIENT)
 	}

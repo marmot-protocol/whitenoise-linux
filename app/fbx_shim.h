@@ -6,6 +6,7 @@
 #define FBX_MAT_FLOATS 12
 #define FBX_MAX_ITEMS 65536
 #define FBX_MAX_STRING 4096
+#define FBX_MAX_LAYERS 8
 enum fbx_channel {
     FBX_BASE_COLOR,
     FBX_METALNESS,
@@ -29,12 +30,14 @@ typedef struct fbx_model {
 typedef struct fbx_texture_info {
     const char *path;
     float uv[6], tint[4];
-    int32_t clamp_u, clamp_v;
+    int32_t clamp_u, clamp_v, blend;
+    float alpha;
 } fbx_texture_info;
 fbx_scene *fbx_open(const void *data, size_t len);
 const fbx_model *fbx_model_of(fbx_scene *s);
 const char *fbx_material_name(fbx_scene *s, int32_t material);
-int32_t fbx_texture_of(fbx_scene *s, int32_t material, int32_t channel, fbx_texture_info *out);
+int32_t fbx_texture_of(fbx_scene *s, int32_t material, int32_t channel,
+                       fbx_texture_info out[FBX_MAX_LAYERS]);
 const char *fbx_anim_name(fbx_scene *s, int32_t index);
 double fbx_anim_begin(fbx_scene *s, int32_t index);
 double fbx_anim_end(fbx_scene *s, int32_t index);

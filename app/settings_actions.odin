@@ -250,7 +250,7 @@ settings_flip :: proc(ui: ^Ui_State, client: ^marmot.Client, id: string) {
 		// Reaction emoji skipped while previews were off may link a
 		// public image; let the next timeline load fetch them.
 		if ui.prefs.link_previews {
-			for code in remote_emoji_missed {delete(code)}
+			for missed in remote_emoji_missed {delete(missed)}
 			clear(&remote_emoji_missed)
 		}
 	case "TgAutoLoadGifs":
@@ -574,7 +574,8 @@ handle_settings :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				if clicked(fmt.tprintf("TtsPreview%d", i)) {
 					ui.prefs.tts_voice = i
 					save_settings(ui)
-					tts_read(ui, TTS_LANGUAGES[tts_language(ui, "")].preview)
+					language := tts_language(ui, "")
+					tts_read(ui, TTS_LANGUAGES[language].preview, language)
 					return
 				}
 				if nendo.pointer_over(nendo.id("TtsVoice", u32(i))) {

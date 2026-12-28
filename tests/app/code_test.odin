@@ -38,7 +38,7 @@ jsonl_preview_scroll :: proc(t: ^testing.T) {
 	rl.SetPixelScale(1)
 	previous := nendo.current_context()
 	memory: []u8
-	init_layout(&memory, 32768, {800, 600})
+	init_layout(&memory, 1024, {800, 600})
 	measured: int
 	nendo.set_measure_text(
 		proc(text: string, config: ^nendo.Text_Style, user: rawptr) -> nendo.Dimensions {
@@ -51,11 +51,12 @@ jsonl_preview_scroll :: proc(t: ^testing.T) {
 	source := strings.builder_make()
 	defer strings.builder_destroy(&source)
 	payload := strings.repeat("abcdefghij", 100, context.temp_allocator)
-	for i in 0 ..< CODE_MODAL_LINES {
+	for i in 0 ..< CODE_MAX_LINES + 3 {
 		fmt.sbprintf(&source, "{\"id\":%d,\"payload\":\"%s\"}\n", i, payload)
 	}
 	view := code_view_make("large.jsonl", strings.to_string(source))
 	defer code_view_free(view)
+	heights: [2]f32
 	for frame in 0 ..< 6 {
 		if wrap_flush {wrap_clear()}
 		measured = 0
@@ -72,7 +73,7 @@ jsonl_preview_scroll :: proc(t: ^testing.T) {
 			clip = {y = true, scroll = true},
 		},
 		) {
-			code_lines(view, 0, CODE_MODAL_LINES, width - 20, nendo.id("CodeTestScroll"), 10, 1)
+			code_lines(view, nendo.id("CodeTestRows"), CODE_MAX_LINES, width - 20, 1)
 		}
 		commands := nendo.end(0)
 		fmt.printf(
@@ -85,27 +86,25 @@ jsonl_preview_scroll :: proc(t: ^testing.T) {
 		testing.expect(t, !layout_overflow)
 		testing.expect(t, !wrap_flush)
 		data := nendo.scroll(nendo.id("CodeTestScroll"))
-		testing.expect(t, data.content.height > data.viewport.height)
-		if frame == 2 || frame == 3 {
-			found := false
-			for command in commands {
-				if command.kind != .Text {continue}
-				text := command.text.text
-				if text == "1000 " {found = true}
-			}
-			testing.expect(t, found)
+		row_height := 11 * rl.TextScale
+		testing.expect_value(
+			t,
+			data.content.height,
+			20 + f32(len(view.rows) + 1) * (row_height + 1) - 1,
+		)
+		height := &heights[frame / 4]
+		if height^ == 0 {height^ = data.content.height}
+		testing.expect_value(t, data.content.height, height^)
+		last, footer := false, false
+		texts := 0
+		for command in commands {
+			if command.kind != .Text {continue}
+			texts += 1
+			if command.text.text == "and 3 more lines" {footer = true}
+			if strings.contains(command.text.text, "abcdefghij\"}") {last = true}
 		}
-		for line, i in view.lines {
-			testing.expect_value(t, line.width, width - 20)
-			testing.expect_value(t, line.wrapped[0].start, 0)
-			testing.expect_value(
-				t,
-				line.wrapped[len(line.wrapped) - 1].end,
-				len(line.runs[0].text),
-			)
-			box := nendo.element(nendo.id("CodeLine", u32(i))).rect
-			testing.expect_value(t, box.height, f32(len(line.wrapped)) * 11)
-		}
+		testing.expect(t, texts > 20 && texts < 100)
+		if frame == 2 || frame == 3 {testing.expect(t, last && footer)}
 		if frame == 1 {data.position.y = -data.content.height + data.viewport.height}
 		if frame == 3 {data.position.y = 0}
 	}
@@ -175,6 +174,89 @@ code_unterminated_string :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(view.lines), 2)
 	testing.expect_value(t, joined(view, 1), "next = 1")
 	testing.expect_value(t, kind_of(view, 1, "1"), Code_Kind.Number)
+}
+
+@(test)
+code_keywords_follow_language :: proc(t: ^testing.T) {
+	for sample in ([]struct {
+			name, word: string,
+			kind:       Code_Kind,
+		}{{"a.py", "elif", .Keyword}, {"a.rs", "elif", .Plain}, {"a.rs", "impl", .Keyword}, {"a.c", "impl", .Plain}, {"a.go", "chan", .Keyword}, {"a.java", "chan", .Plain}, {"a.cpp", "class", .Keyword}, {"a.c", "class", .Plain}, {"a.ts", "interface", .Keyword}, {"a.js", "interface", .Plain}, {"a.sql", "SELECT", .Keyword}, {"a.odin", "distinct", .Keyword}, {"a.go", "Func", .Plain}, {"a.json", "true", .Plain}}) {
+		view := code_view_make(sample.name, sample.word)
+		if !testing.expect(t, view != nil, sample.name) {continue}
+		defer code_view_free(view)
+		testing.expectf(
+			t,
+			kind_of(view, 0, sample.word) == sample.kind,
+			"%s in %s",
+			sample.word,
+			sample.name,
+		)
+	}
+}
+
+@(test)
+code_block_comments_keep_their_delimiters :: proc(t: ^testing.T) {
+	for sample in ([][2]string{{"a.c", "a /* one */ b\n/*\ntwo */ c"}, {"a.lua", "a --[[ one\ntwo ]] b"}, {"a.py", "a = \"\"\"one\ntwo\"\"\" + b"}}) {
+		view := code_view_make(sample[0], sample[1])
+		if !testing.expect(t, view != nil) {continue}
+		defer code_view_free(view)
+		for line, i in view.lines {testing.expect_value(t, joined(view, i), line.text)}
+		last := view.lines[len(view.lines) - 1].runs
+		testing.expect_value(t, last[0].kind, Code_Kind.Comment)
+		testing.expect_value(t, last[1].kind, Code_Kind.Plain)
+	}
+}
+
+@(test)
+code_mixed_runs_wrap_in_full :: proc(t: ^testing.T) {
+	if !test_isolated() {return}
+	context.allocator = runtime.default_context().allocator
+	rl.InitWindow(800, 600, "Code wrapping")
+	defer rl.CloseWindow()
+	UI_ZOOM, UI_SCALE = 1, 1
+	load_themes()
+	apply_theme(0, 0)
+	init_fonts()
+	memory: []u8
+	init_layout(&memory, 4096, {800, 600})
+	defer delete(memory)
+	source := "    if (count == 42) { return \"a string\"; } else { call(count, 1000, \"another string\"); } // done"
+	view := code_view_make(
+		"a.c",
+		strings.concatenate({source, "\n\nreturn 0;"}, context.temp_allocator),
+	)
+	defer code_view_free(view)
+	for width in ([]f32{120, 200, 330}) {
+		nendo.begin()
+		if nendo.box(nendo.id("CodeWrap"))(
+		{direction = .Column, width = nendo.fixed(width), height = nendo.fixed(600)},
+		) {code_lines(view, nendo.id("CodeWrapRows"), CODE_MAX_LINES, width, 0)}
+		commands := nendo.end(0)
+		gutter := rl.MeasureTextLine(FONT_MONO, 11, "0000 ", 0).x
+		shown := strings.builder_make(context.temp_allocator)
+		keywords, numbered := 0, 0
+		for command in commands {
+			if command.kind != .Text {continue}
+			text := command.text.text
+			if command.rect.x == 0 {
+				if len(strings.trim_space(text)) > 0 {numbered += 1}
+				continue
+			}
+			testing.expect(t, command.rect.x >= gutter - 0.1)
+			testing.expect(t, command.rect.x + command.rect.width <= width + 0.1, text)
+			if command.text.color == ACCENT {keywords += 1}
+			strings.write_string(&shown, text)
+		}
+		compact :: proc(text: string) -> string {
+			out, _ := strings.remove_all(text, " ", context.temp_allocator)
+			return out
+		}
+		want := strings.concatenate({source, "return 0;"}, context.temp_allocator)
+		testing.expect_value(t, compact(strings.to_string(shown)), compact(want))
+		testing.expect_value(t, numbered, 3)
+		testing.expect_value(t, keywords, 4)
+	}
 }
 
 // Only known extensions highlight; everything else keeps the plain
@@ -274,7 +356,7 @@ text_attachment_layout :: proc(t: ^testing.T) {
 		testing.expect(t, nendo.scroll(id).found)
 	}
 	plate := nendo.element(nendo.id("MsgCode", 0)).rect
-	testing.expect(t, nendo.element(nendo.id("CodeLine", 3072)).rect.height > 11)
+	testing.expect(t, nendo.element(nendo.id("MsgCodeRows", 0)).rect.height > 11)
 	for command in commands {
 		if command.kind == .Text && command.rect.y >= plate.y {
 			testing.expect(t, command.rect.x + command.rect.width <= plate.x + plate.width)

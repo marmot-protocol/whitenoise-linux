@@ -121,15 +121,10 @@ fit_box :: proc(w, h, edge: int) -> (int, int) {
 	return max(1, edge * w / h), edge
 }
 
-// Blend a tile into its slot. Bilinear sampling skips source pixels
-// when shrinking and aliases, so a tile larger than its slot (a
-// 512px custom emoji) is first filtered down to size by stb.
+// Blend a tile into its slot. Bilinear sampling aliases when shrinking
+// and blurs when enlarging, so stb resamples the tile to size first.
 @(private = "file")
 place_tile :: proc(canvas: []u8, side: int, tile: rl.Image, at: [2]int, edge: int) {
-	if int(tile.width) <= edge && int(tile.height) <= edge {
-		blend_tile(canvas, side, tile, at, edge)
-		return
-	}
 	w, h := fit_box(int(tile.width), int(tile.height), edge)
 	small := make([]u8, w * h * 4, context.temp_allocator)
 	resized := stbi.resize_uint8_srgb(
@@ -223,11 +218,6 @@ mix_sources_free :: proc(sources: []Mix_Source) {
 // Compose one or two emoji into the group image, left to right. Reads
 // only `sources`, so it runs on a worker. ok is false when one has no
 // image or the encode fails.
-//
-// ponytail: every staged emoji set is 72px tiles, so a 300px glyph is a
-// 4x bilinear upscale and reads softer than Android's font-rendered
-// emoji. Staging each set's large PNGs (or SVGs) for this path is the
-// upgrade.
 @(private)
 emoji_mix_render :: proc(sources: []Mix_Source, set: Emoji_Set) -> (draft: Pic_Draft, ok: bool) {
 	if len(sources) == 0 || len(sources) > EMOJI_MIX_MAX {

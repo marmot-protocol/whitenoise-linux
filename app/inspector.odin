@@ -246,9 +246,6 @@ model_vert_colors :: proc(view: ^Stl_View, tri: int, normals: [3][3]f32) -> [3]r
 }
 
 // Tex coords for the UV-checker pass, zeroed for every other mode.
-// ponytail: UVs outside [0,1] clamp instead of tiling, so a tiled
-// unwrap shows a stretched band at the seam; wrap them in stl.odin's
-// checker lookup to fix it.
 model_vert_uvs :: proc(view: ^Stl_View, tri: int) -> [3][2]f32 {
 	insp := &view.insp
 	if insp.mode != .Uv_Checker || insp.uv == nil {

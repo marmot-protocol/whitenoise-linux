@@ -16,7 +16,15 @@ Profile_Font :: struct {
 	url, path:    string,
 	done, loaded: bool,
 	id:           u16,
+	used:         u32,
 }
+
+@(private)
+PROFILE_FONTS_MAX :: 64
+@(private = "file")
+PROFILE_FONT_FIRST :: u16(32)
+@(private = "file")
+profile_font_next := PROFILE_FONT_FIRST
 
 @(private = "file")
 profile_fonts: map[string]^Profile_Font
@@ -29,13 +37,13 @@ profile_font :: proc(url: string) -> u16 {
 	if url == "" {return 0}
 	font, found := profile_fonts[url]
 	if !found {
-		// ponytail: retain up to 64 custom fonts per session; evict stacks if this ceiling becomes visible.
-		if len(profile_fonts) >= 64 || !profile_asset_url(url) {return 0}
+		if !profile_asset_url(url) || !profile_font_reserve() {return 0}
 		font = new(Profile_Font)
-		font.url, font.id = strings.clone(url), u16(32 + len(profile_fonts))
+		font.url, font.id = strings.clone(url), profile_font_id()
 		profile_fonts[font.url] = font
 		append(&send_threads, thread.create_and_start_with_poly_data(font, profile_font_worker))
 	}
+	font.used = anim_frame
 	sync.lock(&profile_font_mutex)
 	ready := font.done
 	sync.unlock(&profile_font_mutex)
@@ -52,6 +60,36 @@ profile_font :: proc(url: string) -> u16 {
 		font.loaded = true
 	}
 	return font.id
+}
+
+@(private = "file")
+profile_font_reserve :: proc() -> bool {
+	if len(profile_fonts) < PROFILE_FONTS_MAX {return true}
+	oldest: ^Profile_Font
+	sync.lock(&profile_font_mutex)
+	for _, font in profile_fonts {
+		if !font.done || font.used == anim_frame {continue}
+		if oldest == nil || font.used < oldest.used {oldest = font}
+	}
+	sync.unlock(&profile_font_mutex)
+	if oldest == nil {return false}
+	if oldest.loaded {rl.UnloadFontStack(oldest.id)}
+	delete_key(&profile_fonts, oldest.url)
+	delete(oldest.url)
+	delete(oldest.path, reload_allocator())
+	free(oldest)
+	return true
+}
+
+@(private = "file")
+profile_font_id :: proc() -> u16 {
+	for {
+		id := profile_font_next
+		profile_font_next = id == max(u16) ? PROFILE_FONT_FIRST : id + 1
+		taken := false
+		for _, font in profile_fonts {taken ||= font.id == id}
+		if !taken {return id}
+	}
 }
 
 @(private = "file")

@@ -233,3 +233,69 @@ profile_theme_layout :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+@(test)
+profile_fonts_evict_least_recent :: proc(t: ^testing.T) {
+	if !test_isolated() {return}
+	context.allocator = runtime.default_context().allocator
+	rl.InitWindow(400, 300, "Profile fonts")
+	defer rl.CloseWindow()
+	UI_ZOOM, UI_SCALE = 1, 1
+	init_fonts()
+	home, err := os.make_directory_temp("", "wn-profile-fonts-*", context.temp_allocator)
+	if !testing.expect_value(t, err, nil) {return}
+	defer os.remove_all(home)
+	previous := data_home
+	data_home = home
+	defer data_home = previous
+	if !testing.expect_value(
+		t,
+		os.make_directory_all(fmt.tprintf("%s/events/fonts", home)),
+		nil,
+	) {return}
+	mono, mono_err := os.read_entire_file(
+		"vendor/fonts/LiberationMono-Regular.ttf",
+		context.temp_allocator,
+	)
+	sans, sans_err := os.read_entire_file(
+		"vendor/fonts/LiberationSans-Regular.ttf",
+		context.temp_allocator,
+	)
+	if !testing.expect(t, mono_err == nil && sans_err == nil) {return}
+	load :: proc(t: ^testing.T, index: int, bytes: []u8) -> u16 {
+		url := fmt.tprintf("https://example.invalid/%d.woff2", index)
+		sum := hash.hash_string(.SHA256, url, context.temp_allocator)
+		name := string(hex.encode(sum, context.temp_allocator))
+		path := fmt.tprintf("%s/events/fonts/%s.ttf", data_home, name)
+		testing.expect(t, os.write_entire_file(path, bytes) == nil)
+		anim_frame += 1
+		profile_font(url)
+		for worker in send_threads {thread.join(worker); thread.destroy(worker)}
+		clear(&send_threads)
+		return profile_font(url)
+	}
+	width :: proc(id: u16) -> f32 {return rl.MeasureTextLine(id, 20, "iiii", 0).x}
+	ids: [PROFILE_FONTS_MAX]u16
+	for &id, i in ids {id = load(t, i, mono)}
+	wide := width(ids[0])
+	testing.expect(t, wide > 0 && ids[0] >= 32)
+	anim_frame += 1
+	testing.expect_value(t, profile_font("https://example.invalid/0.woff2"), ids[0])
+
+	fresh := load(t, PROFILE_FONTS_MAX, sans)
+	testing.expect(t, fresh >= 32, "a font past the ceiling still loads")
+	for id in ids {testing.expect(t, fresh != id, "a cached font id must not change faces")}
+	testing.expect(t, width(fresh) < wide, "a reused file slot must not serve old glyphs")
+	anim_frame += 1
+	testing.expect_value(t, profile_font("https://example.invalid/0.woff2"), ids[0])
+	testing.expect_value(t, width(ids[0]), wide)
+	again := load(t, 1, mono)
+	testing.expect(t, again != ids[1], "the least recently used font was evicted")
+	testing.expect_value(t, width(again), wide)
+
+	anim_frame += 1
+	for i in 0 ..= PROFILE_FONTS_MAX {profile_font(fmt.tprintf("https://example.invalid/%d.woff2", i))}
+	testing.expect_value(t, profile_font("https://example.invalid/0.woff2"), ids[0])
+	for worker in send_threads {thread.join(worker); thread.destroy(worker)}
+	clear(&send_threads)
+}

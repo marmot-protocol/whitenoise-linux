@@ -109,7 +109,7 @@ Individual callers can impose smaller limits than the table.
 <details>
 <summary><b>Per-helper details, from pixels to cartridges</b></summary>
 
-**`wn-image`.** The app sends compressed bytes and accepts only bounded RGBA pixels. The parent checks the response dimensions, byte count, end of stream and exit status, and kills the helper after ten seconds. Only attachment tiles, the lightbox, and its **Copy image** action request SVG rendering. Profile pictures, group images, emoji, and link cards refuse SVG. resvg is linked only into this helper. It runs no scripts and makes no network requests. `<image>` draws only `data:` URLs, and text uses the embedded Liberation faces rather than host fonts.
+**`wn-image`.** The app sends compressed bytes and accepts only bounded RGBA pixels. The parent checks the response dimensions, byte count, end of stream and exit status, and kills the helper after ten seconds. Only attachment tiles, the lightbox, and its **Copy image** action request SVG rendering. Profile pictures, group images, emoji, and link cards refuse SVG. resvg is linked only into this helper. It runs no scripts and makes no network requests. `<image>` draws only `data:` URLs, and text uses embedded faces rather than host fonts.
 
 **`wn-archive`.** The parent validates every metadata record before publishing it. Neither side writes extracted files to disk. Links and libarchive filters requiring external programs are rejected.
 
@@ -117,7 +117,7 @@ Individual callers can impose smaller limits than the table.
 
 **`wn-mesh` and `wn-fbx`.** The app validates channel sizes, indices, finite values, strings and texture references before publishing a model. Embedded GLB images go through `wn-image`. Neither cgltf nor ufbx is linked into the main application. FBX triangles are not subdivided after import; animation poses the imported geometry without changing its topology.
 
-G-code previews draw shaded, rounded toolpaths with depth testing and 2x supersampling. The slider selects the printed portion; orbit and zoom change the camera. Large previews show raster progress as toolpaths appear. Stroke width is a visual approximation, not a measured nozzle or extrusion width.
+G-code previews draw shaded, rounded toolpaths with depth testing and 2x supersampling. The slider selects the printed portion; orbit and zoom change the camera. Large previews show raster progress as toolpaths appear. Stroke width follows the slicer's line-width comments, or the extruded volume when there are none (1.75 mm filament unless the file states another diameter). Where neither gives a plausible width, the stroke is a thin line.
 
 **`wn-math`.** It compiles Bragi's Odin C API alongside the helper and replays its drawing commands through a C++ Cairo shim. The main application does not link Bragi. The helper embeds Bragi's TeX Gyre DejaVu Math font. Invalid input, a failed helper or an exceeded budget leaves the source text visible instead of rendering it in-process.
 

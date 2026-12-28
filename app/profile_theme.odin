@@ -12,6 +12,7 @@ import "nendo"
 Profile_Style :: struct {
 	refs:       [2]string,
 	done:       [2]bool,
+	events:     [2]string,
 	colors:     [3]nendo.Color, // background, text, primary; alpha zero means no theme
 	shape:      string,
 	background: string,
@@ -52,14 +53,22 @@ profile_style :: proc(author: string, part := Profile_Style_Part.All) -> Profile
 		if part == .Avatar && i == 0 {continue}
 		if style.done[i] || ref == "" {continue}
 		card := nev_lookup(ref, ref)
-		if !card.done {continue}
-		style.done[i] = true
+		if card.raw == "" && card.content == "" {continue}
+		style.done[i] = card.done
+		if card.id != "" && card.id == style.events[i] {continue}
+		delete(style.events[i])
+		style.events[i] = strings.clone(card.id)
 		if i == 0 {
+			delete(style.background)
+			for font in style.fonts {delete(font)}
 			theme := profile_theme_parse(card.raw)
 			style.colors, style.background, style.tile, style.fonts =
 				theme.colors, theme.background, theme.tile, theme.fonts
 		}
-		if i == 1 {style.shape = profile_shape_parse(card.content)}
+		if i == 1 {
+			delete(style.shape)
+			style.shape = profile_shape_parse(card.content)
+		}
 	}
 	return style^
 }

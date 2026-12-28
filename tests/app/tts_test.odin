@@ -110,3 +110,17 @@ tts_reading_language :: proc(t: ^testing.T) {
 	ui.prefs.locale = "unknown"
 	testing.expect_value(t, TTS_LANGUAGES[tts_language(&ui, "Hello")].code, "en")
 }
+
+@(test)
+tts_language_without_detector :: proc(t: ^testing.T) {
+	ui: Ui_State
+	for tc in ([]struct {
+			locale, text, want: string,
+			certain:            bool,
+		}{{"it", "東京", "ja", true}, {"it", "안녕하세요 Anna", "ko", true}, {"en", "Καλημέρα, τι κάνεις;", "el", true}, {"en", "مرحباً", "ar", true}, {"en", "नमस्ते", "hi", true}, {"de", "The value of π is 3.14", "de", false}, {"fr", "Bonjour", "fr", false}, {"ja", "Good morning", "en", false}, {"en", "Привет", "ru", false}, {"bg", "Привет", "bg", false}, {"ru", "Привіт", "uk", false}, {"bg", "Мы дома", "ru", false}, {"en", "Да https://example.com/a/long/path", "ru", false}, {"fi", "123 👍", "fi", true}}) {
+		ui.prefs.locale = tc.locale
+		language, certain := tts_language(&ui, tc.text)
+		testing.expect_value(t, TTS_LANGUAGES[language].code, tc.want)
+		testing.expect_value(t, certain, tc.certain)
+	}
+}

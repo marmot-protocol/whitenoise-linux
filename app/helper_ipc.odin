@@ -20,6 +20,7 @@ foreign ipc_lib {
 	wn_ipc_size :: proc(ipc: ^Helper_Ipc) -> uint ---
 	wn_ipc_read :: proc(ipc: ^Helper_Ipc, data: rawptr, size, offset: uint) -> int ---
 	wn_ipc_write :: proc(ipc: ^Helper_Ipc, data: rawptr, size, offset: uint) -> int ---
+	wn_period_continues :: proc(text: rawptr, length, period: uint) -> i32 ---
 }
 
 @(private)

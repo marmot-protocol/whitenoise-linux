@@ -57,8 +57,13 @@ mesh_validate :: proc(payload: []u8, format: u32) -> (out: Mesh_Reply, ok: bool)
 		at^ += size
 		return part, true
 	}
-	out.tris, ok = take(payload, &at, ntri * (format == 4 ? 6 : 9) * 4)
+	out.tris, ok = take(payload, &at, ntri * (format == 4 ? 7 : 9) * 4)
 	if !ok {return {}, false}
+	if format == 4 {
+		for offset := ntri * 24; offset < len(out.tris); offset += 4 {
+			if mesh_float(out.tris, offset) < 0 {return {}, false}
+		}
+	}
 	if flags & 1 != 0 {out.vnrm, ok = take(payload, &at, ntri * 9 * 4); if !ok {return {}, false}}
 	if flags & 2 != 0 {out.uv, ok = take(payload, &at, ntri * 6 * 4); if !ok {return {}, false}}
 	if flags & 4 != 0 {out.mat, ok = take(payload, &at, ntri * 4); if !ok {return {}, false}}

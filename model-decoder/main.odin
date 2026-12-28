@@ -24,7 +24,7 @@ mesh_payload :: proc(mesh: ^Mesh) -> []u8 {
 	if len(mesh.uv) > 0 {flags |= 2}
 	if len(mesh.mat) > 0 {flags |= 4}
 	if len(mesh.segments) > 0 {
-		ntri = len(mesh.segments) / 6
+		ntri = len(mesh.segments) / 7
 		flags = 8
 	}
 	size :=
