@@ -454,20 +454,30 @@ array_set_keep_length :: #force_inline proc(
 // ── Open element stack ──────────────────────────────────────────────
 
 @(private)
-get_open_layout_element :: #force_inline proc() -> ^Layout_Element {
+get_open_layout_element :: #force_inline proc(loc := #caller_location) -> ^Layout_Element {
 	ctx := active_context
 	return array_get(
 		&ctx.layout_elements,
-		array_get_value(&ctx.open_layout_element_stack, ctx.open_layout_element_stack.length - 1),
+		array_get_value(
+			&ctx.open_layout_element_stack,
+			ctx.open_layout_element_stack.length - 1,
+			loc,
+		),
+		loc,
 	)
 }
 
 @(private)
-get_parent_element :: #force_inline proc() -> ^Layout_Element {
+get_parent_element :: #force_inline proc(loc := #caller_location) -> ^Layout_Element {
 	ctx := active_context
 	return array_get(
 		&ctx.layout_elements,
-		array_get_value(&ctx.open_layout_element_stack, ctx.open_layout_element_stack.length - 2),
+		array_get_value(
+			&ctx.open_layout_element_stack,
+			ctx.open_layout_element_stack.length - 2,
+			loc,
+		),
+		loc,
 	)
 }
 
