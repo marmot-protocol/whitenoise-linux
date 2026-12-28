@@ -85,6 +85,7 @@ session_stop_worker :: proc(t: ^thread.Thread) {
 	account_deletes_finish(ui)
 	if client != nil {marmot.client_shutdown(client)}
 	account_wipes_finish(ui)
+	sticker_saves_finish(ui)
 	if ui.lock_requested {vault_relock()}
 	mem.zero_slice(transmute([]u8)ui.stt.draft)
 	stt_stop(ui)
@@ -315,7 +316,7 @@ lock_scrub_ui :: proc(ui: ^Ui_State) {
 	delete(ui.sticker_unmoved); ui.sticker_unmoved = {}
 	sticker_ref_free(ui.sticker_selected); ui.sticker_selected = {}
 	session_string_forget(&ui.sticker_account)
-	ui.sticker_loaded = false
+	ui.sticker_loaded, ui.sticker_library_read = false, false
 	event_data_close(&ui.event_data)
 	quick_react_clear(ui)
 	session_string_forget(&ui.quick_react_visible)

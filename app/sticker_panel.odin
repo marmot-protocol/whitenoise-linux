@@ -420,7 +420,7 @@ sticker_send :: proc(ui: ^Ui_State, client: ^marmot.Client, item: Sticker_Item) 
 	close_picker(ui)
 	for sha, i in ui.sticker_recent {if sha == item.ref.sha {delete(sha); ordered_remove(&ui.sticker_recent, i); break}}
 	inject_at(&ui.sticker_recent, 0, strings.clone(item.ref.sha))
-	if len(ui.sticker_recent) > 24 {delete(pop(&ui.sticker_recent))}
+	if len(ui.sticker_recent) > STICKER_RECENT_MAX {delete(pop(&ui.sticker_recent))}
 	sticker_save_library(ui)
 }
 
@@ -817,7 +817,7 @@ handle_sticker_panel :: proc(ui: ^Ui_State) {
 	   mouse_released() && !nendo.pointer_over(nendo.id("StickerPanel")) {
 		ui.sticker_open = false; ui.picking_sticker = false; ui.focus = .Compose; return
 	}
-	if !ui.sticker_loaded {
+	if !ui.sticker_loaded && !ui.sticker_library_read {
 		if clicked_indexed("StickerRetry", 0) {ui.sticker_error = ""; sticker_library_open(ui)}
 		return
 	}
@@ -910,6 +910,7 @@ handle_sticker_panel :: proc(ui: ^Ui_State) {
 			key, _ := delete_key(&sticker_requested, sha); delete(key)
 			key, _ = delete_key(&sticker_textures, sha); delete(key)
 		}
+		sticker_library_open(ui)
 		if ui.sticker_page == .Library &&
 		   !sticker_busy(ui, .Sync) {sticker_job_add(.Sync, ui.account_ref)}
 	}

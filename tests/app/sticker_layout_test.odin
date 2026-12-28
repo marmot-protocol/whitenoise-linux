@@ -22,12 +22,13 @@ sticker_layout :: proc(t: ^testing.T) {
 	init_layout(&memory, 32768, {900, 760})
 	defer delete(memory)
 	ui := Ui_State {
-		row_menu         = -1,
-		member_menu      = -1,
-		selected_contact = -1,
-		sticker_loaded   = true,
-		sticker_page     = .Pack,
-		focus            = .Compose,
+		row_menu             = -1,
+		member_menu          = -1,
+		selected_contact     = -1,
+		sticker_loaded       = true,
+		sticker_library_read = true,
+		sticker_page         = .Pack,
+		focus                = .Compose,
 	}
 	ui.prefs.rail_w = RAIL_W_MIN
 	ui.prefs.reduce_motion = true

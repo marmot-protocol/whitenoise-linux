@@ -20,13 +20,14 @@ sticker_input_validation :: proc(t: ^testing.T) {
 	init_layout(&memory, 32768, {900, 760})
 	defer delete(memory)
 	ui := Ui_State {
-		row_menu         = -1,
-		member_menu      = -1,
-		selected_contact = -1,
-		sticker_loaded   = true,
-		sticker_open     = true,
-		sticker_page     = .AddPack,
-		focus            = .Compose,
+		row_menu             = -1,
+		member_menu          = -1,
+		selected_contact     = -1,
+		sticker_loaded       = true,
+		sticker_library_read = true,
+		sticker_open         = true,
+		sticker_page         = .AddPack,
+		focus                = .Compose,
 	}
 	ui.prefs.rail_w = RAIL_W_MIN
 	ui.prefs.reduce_motion = true
@@ -114,4 +115,22 @@ sticker_input_validation :: proc(t: ^testing.T) {
 		"Retry must enqueue another lookup, not just dismiss the error",
 	)
 	sticker_test_drain(&ui)
+
+	sticker_show(&ui, {})
+	ui.sticker_library_read = false
+	ui.sticker_error = "Couldn't load your stickers. Please try again."
+	draw(&ui)
+	press(t, &ui, "StickerRetry")
+	testing.expect(t, sticker_busy(&ui, .Load), "Retry reads an unread library again")
+
+	ui.sticker_loaded, ui.sticker_library_read = false, true
+	sha := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	sticker_add_item(&ui, {ref = {sha = sha, code = "own"}, label = "Own"})
+	sticker_ref_free(ui.sticker_selected)
+	ui.sticker_selected = sticker_ref_clone({sha = sha, code = "own"})
+	sticker_set_page(&ui, .Detail)
+	draw(&ui)
+	press(t, &ui, "StickerRemove")
+	testing.expect_value(t, len(ui.stickers), 0)
+	delete(ui.stickers)
 }

@@ -8,6 +8,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 import "core:thread"
 import rl "sdlrl"
@@ -367,7 +368,14 @@ sticker_texture :: proc(ref: Sticker_Ref) -> ^rl.Texture2D {
 }
 
 @(private)
+STICKER_RECENT_MAX :: 24
+
+@(private)
 sticker_save_library :: proc(ui: ^Ui_State) {
+	if !ui.sticker_library_read {
+		ui.sticker_error = N_("Couldn't save your stickers. Please try again.")
+		return
+	}
 	personal := make([dynamic]Sticker_Item, context.temp_allocator)
 	for item in ui.stickers {if item.ref.pack == "" {append(&personal, item)}}
 	bytes, err := json.marshal(Sticker_Library{personal, ui.sticker_unmoved, ui.sticker_recent})
@@ -386,19 +394,28 @@ sticker_add_item :: proc(ui: ^Ui_State, item: Sticker_Item) {
 	append(&ui.stickers, sticker_item_clone(item))
 }
 
-// Load the library once per account, then sync its packs from relays.
+@(private = "file")
+sticker_pack_items_clear :: proc(ui: ^Ui_State) {
+	for i := len(ui.stickers) - 1; i >= 0; i -= 1 {
+		if ui.stickers[i].ref.pack == "" {continue}
+		sticker_item_free(ui.stickers[i]); ordered_remove(&ui.stickers, i)
+	}
+}
+
 @(private)
 sticker_library_open :: proc(ui: ^Ui_State) {
 	if ui.sticker_account != ui.account_ref {
-		for item in ui.stickers {sticker_item_free(item)}
+		sticker_pack_items_clear(ui)
 		for pack in ui.sticker_packs {sticker_pack_free(pack)}
-		clear(&ui.stickers); clear(&ui.sticker_packs)
+		clear(&ui.sticker_packs)
 		ui.sticker_loaded = false
 	}
-	if ui.sticker_loaded {return}
-	if sticker_busy(ui, .Load) {return}
-	sticker_job_add(.Load, ui.account_ref)
-	sticker_job_add(.Sync, ui.account_ref)
+	if (!ui.sticker_loaded || !ui.sticker_library_read) && !sticker_busy(ui, .Load) {
+		sticker_job_add(.Load, ui.account_ref)
+	}
+	if !ui.sticker_loaded && !sticker_busy(ui, .Sync) {
+		sticker_job_add(.Sync, ui.account_ref)
+	}
 }
 
 // True while the active account has `op` queued or running. A pack lookup
@@ -433,16 +450,28 @@ sticker_job_free :: proc(job: ^Sticker_Job) {
 // Swap in MDK's installed list, keeping personal stickers first.
 @(private)
 sticker_take_installed :: proc(ui: ^Ui_State, job: ^Sticker_Job) {
-	for i := len(ui.stickers) - 1; i >= 0; i -= 1 {
-		if ui.stickers[i].ref.pack == "" {continue}
-		sticker_item_free(ui.stickers[i]); ordered_remove(&ui.stickers, i)
-	}
+	sticker_pack_items_clear(ui)
 	append(&ui.stickers, ..job.items[:]); clear(&job.items)
 	ui.sticker_packs, job.packs = job.packs, ui.sticker_packs
 	if ui.sticker_account != job.account {
 		delete(ui.sticker_account); ui.sticker_account = strings.clone(job.account)
 	}
 	ui.sticker_loaded = true
+}
+
+@(private = "file")
+sticker_library_adopt :: proc(ui: ^Ui_State, library: ^Sticker_Library) -> (changed: bool) {
+	ui.sticker_library_read = true
+	inject_at(&ui.stickers, 0, ..library.items[:])
+	clear(&library.items)
+	changed = len(ui.sticker_recent) > 0
+	for sha in library.recent {
+		if len(ui.sticker_recent) == STICKER_RECENT_MAX {break}
+		if slice.contains(ui.sticker_recent[:], sha) {continue}
+		append(&ui.sticker_recent, strings.clone(sha))
+	}
+	ui.sticker_unmoved, library.packs = library.packs, ui.sticker_unmoved
+	return
 }
 
 @(private)
@@ -476,6 +505,10 @@ drain_stickers :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		case .Asset, .Save:
 		case .Import, .Receive:
 			if job.error != "" {break}
+			if !ui.sticker_library_read {
+				ui.sticker_error = N_("Couldn't save your stickers. Please try again.")
+				break
+			}
 			sticker_add_item(ui, job.item)
 			sticker_save_library(ui)
 			ui.sticker_tab = true
@@ -491,12 +524,11 @@ drain_stickers :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		case .Load, .Sync, .Pack, .Install, .Uninstall:
 			// Account results land only while that account is active.
 			if job.account != ui.account_ref {break}
+			changed := job.moved
 			if job.op == .Load && job.read {
-				for item in ui.stickers {sticker_item_free(item)}
-				delete(ui.stickers)
-				ui.stickers, job.library.items = job.library.items, {}
-				ui.sticker_recent, job.library.recent = job.library.recent, ui.sticker_recent
-				ui.sticker_unmoved, job.library.packs = job.library.packs, ui.sticker_unmoved
+				if ui.sticker_library_read {
+					ui.sticker_unmoved, job.library.packs = job.library.packs, ui.sticker_unmoved
+				} else if sticker_library_adopt(ui, &job.library) {changed = true}
 			}
 			if job.op == .Pack && job.input == ui.sticker_pack.coordinate && job.error == "" {
 				sticker_set_page(ui, .Pack)
@@ -505,7 +537,7 @@ drain_stickers :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				ui.sticker_preview, job.items = job.items, ui.sticker_preview
 			}
 			if job.listed {sticker_take_installed(ui, job)}
-			if job.moved {sticker_save_library(ui)}
+			if changed {sticker_save_library(ui)}
 		}
 	}
 	// ponytail: one bounded IO job at a time; use two asset workers if packs need it.
@@ -520,17 +552,47 @@ drain_stickers :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	thread.start(job.worker)
 }
 
+@(private = "file")
+sticker_jobs_join :: proc() {
+	for job in sticker_jobs {if job.worker != nil {thread.join(job.worker)}}
+}
+
+@(private = "file")
+sticker_saves_write :: proc() {
+	for i := 0; i < len(sticker_jobs); {
+		job := sticker_jobs[i]
+		if job.op != .Save || job.worker != nil {i += 1; continue}
+		if !media_write_sealed(
+			sticker_library_path(),
+			job.data,
+		) {fmt.eprintln("Couldn't save sticker library during shutdown.")}
+		sticker_job_free(job)
+		ordered_remove(&sticker_jobs, i)
+	}
+}
+
+@(private)
+sticker_saves_finish :: proc(ui: ^Ui_State) {
+	added := false
+	for job in sticker_jobs {
+		if job.worker == nil {continue}
+		if job.op != .Save && job.op != .Import && job.op != .Receive {continue}
+		thread.join(job.worker)
+		if job.op == .Save || job.error != "" || !ui.sticker_library_read {continue}
+		sticker_add_item(ui, job.item)
+		added = true
+	}
+	if added {sticker_save_library(ui)}
+	sticker_saves_write()
+}
+
 @(private)
 sticker_stop :: proc() {
 	// Join owned workers before unloading; finish queued library writes in order.
+	sticker_jobs_join()
+	sticker_saves_write()
 	for job in sticker_jobs {
-		if job.worker != nil {thread.join(job.worker); thread.destroy(job.worker)}
-		if job.op == .Save && job.worker == nil {
-			if !media_write_sealed(
-				sticker_library_path(),
-				job.data,
-			) {fmt.eprintln("Couldn't save sticker library during shutdown.")}
-		}
+		if job.worker != nil {thread.destroy(job.worker)}
 		sticker_job_free(job)
 	}
 	delete(sticker_jobs)

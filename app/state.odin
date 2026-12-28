@@ -686,6 +686,7 @@ Ui_State :: struct {
 	sticker_open:                          bool,
 	sticker_tab:                           bool,
 	sticker_loaded:                        bool,
+	sticker_library_read:                  bool,
 	picking_sticker:                       bool,
 	sticker_focus:                         int,
 	sticker_reveal:                        bool,
