@@ -55,6 +55,14 @@ ndk_stamp="$(sha256sum < "$NDK/source.properties")"
 stamp_key() { printf '%s\n' "$recipe" "$ndk_stamp" "$TARGET" "$@" | sha256sum | cut -d' ' -f1; }
 fresh() { [ -f "$OUT/$1.stamp" ] && [ "$(cat "$OUT/$1.stamp")" = "$2" ]; }
 stamp() { printf '%s\n' "$2" > "$OUT/$1.stamp"; }
+# Components install into one prefix and the APK ships every library there.
+# When any input changes, rebuild it empty so nothing old stays behind.
+deps_key="$(stamp_key "$(pin sdl-android)" "$(pin vcpkg)" "$(pin libplacebo)" "$(pin mpv)" "$(sha256sum < "$MANIFEST")")"
+if ! fresh deps "$deps_key"; then
+  rm -rf "$PREFIX" "$OUT"/{sdl,vcpkg,mpv}.stamp "$OUT/vcpkg/vcpkg"
+  mkdir -p "$PREFIX/lib"
+  stamp deps "$deps_key"
+fi
 fetch_archive() {
   local archive="$1" sha="$2" url="$3"
   if printf '%s  %s\n' "$sha" "$archive" | sha256sum -c --status 2>/dev/null; then return; fi
