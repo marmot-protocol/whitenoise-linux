@@ -9,6 +9,7 @@
 #      .ngit/act/workflows/pr-precommit.yml) and re-stage it on drift.
 #   3. Format staged Odin files with odinfmt when installed.
 #   4. Format staged C sources and headers with clang-format when installed.
+#   5. Reject new sleeps and code comments (scripts/check-source.sh).
 #
 # Emergency bypass:  git commit --no-verify
 set -euo pipefail
@@ -111,7 +112,10 @@ if [ "${#c_files[@]}" -gt 0 ]; then
     fi
 fi
 
-# --- 5. Warn about unused imports in staged Odin files ------------------
+# --- 5. Reject new sleeps and code comments -----------------------------
+scripts/check-source.sh
+
+# --- 6. Warn about unused imports in staged Odin files ------------------
 # Odin does not warn on an unused import by default, so copy-pasted import
 # headers accumulate. Warn here and let the commit through; CI runs the same
 # check through scripts/build.sh and fails on it.

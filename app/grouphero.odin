@@ -24,7 +24,6 @@ import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:thread"
-import "core:time"
 
 import "nendo"
 import rl "sdlrl"
@@ -299,6 +298,8 @@ Gimg_Result :: struct {
 @(private = "file")
 gimg_mutex: sync.Mutex
 @(private = "file")
+gimg_ready: sync.Cond
+@(private = "file")
 gimg_queue: [dynamic]Gimg_Job
 @(private = "file")
 gimg_uploads: int
@@ -320,6 +321,7 @@ gimg_push :: proc(job: Gimg_Job) {
 	sync.lock(&gimg_mutex)
 	append(&gimg_queue, job)
 	if job.kind == .Upload {gimg_uploads += 1}
+	sync.cond_signal(&gimg_ready)
 	sync.unlock(&gimg_mutex)
 }
 
@@ -328,7 +330,10 @@ gimg_push :: proc(job: Gimg_Job) {
 // from the chat-list load, where the client and account are in hand.
 queue_group_pics :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	for chat in ui.chats {
-		if chat_holds_media(chat) || len(chat.image_hash) == 0 || len(chat.avatar_url) > 0 || gimg_asked[chat.group_id] {
+		if chat_holds_media(chat) ||
+		   len(chat.image_hash) == 0 ||
+		   len(chat.avatar_url) > 0 ||
+		   gimg_asked[chat.group_id] {
 			continue
 		}
 		gimg_asked[strings.clone(chat.group_id)] = true
@@ -344,25 +349,16 @@ queue_group_pics :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 }
 
-// ponytail: one worker, 100ms poll, same shape as the picture fetcher.
-// Group avatars change rarely, so a queue of one is the normal case.
 @(private = "file")
 gimg_worker :: proc(_: ^thread.Thread) {
 	context.allocator = reload_allocator()
 	for {
 		sync.lock(&gimg_mutex)
+		for !gimg_stopping && len(gimg_queue) == 0 {sync.cond_wait(&gimg_ready, &gimg_mutex)}
 		if gimg_stopping {sync.unlock(&gimg_mutex); return}
-		job: Gimg_Job
-		have := len(gimg_queue) > 0
-		if have {
-			job = gimg_queue[0]
-			ordered_remove(&gimg_queue, 0)
-		}
+		job := gimg_queue[0]
+		ordered_remove(&gimg_queue, 0)
 		sync.unlock(&gimg_mutex)
-		if !have {
-			time.sleep(WORKER_POLL_INTERVAL)
-			continue
-		}
 
 		account := strings.clone_to_cstring(job.account, context.temp_allocator)
 		group := strings.clone_to_cstring(job.group_id, context.temp_allocator)
@@ -437,6 +433,7 @@ stop_gimg_worker :: proc() {
 	if gimg_thread == nil {return}
 	sync.lock(&gimg_mutex)
 	gimg_stopping = true
+	sync.cond_signal(&gimg_ready)
 	sync.unlock(&gimg_mutex)
 	thread.join(gimg_thread)
 	thread.destroy(gimg_thread)
