@@ -236,11 +236,13 @@ devices_pane :: proc(ui: ^Ui_State) {
 			ui,
 		) {settings_button("DevicesUnlinkedProfiles", tr("Review unlinked profiles"))}
 	}
-	if profile != nil && nendo.box(nendo.id("DevicesSignIns"))(device_section()) {
-		device_heading(tr("Sign-ins"))
-		if nendo.box(nendo.id("DevicesSignInList"))(
-			device_list(),
-		) {device_sign_ins(ui, profile, .Draw)}
+	if profile != nil {
+		if nendo.box(nendo.id("DevicesSignIns"))(device_section()) {
+			device_heading(tr("Sign-ins"))
+			if nendo.box(nendo.id("DevicesSignInList"))(
+				device_list(),
+			) {device_sign_ins(ui, profile, .Draw)}
+		}
 	}
 }
 
@@ -1246,22 +1248,25 @@ device_sign_ins :: proc(ui: ^Ui_State, profile: ^Device_Profile, pass: Device_Pa
 			   ) {return device_queue(ui, {kind = .Answer_Sign_In, slot = slot, response = .DISMISS})}
 		}
 	}
-	if pass == .Draw &&
-	   nendo.box(nendo.id("DevicesSignInFooter"))(
-	   {width = nendo.grow(), direction = .Column, gap = 8, padding = nendo.pad(12)},
-	   ) {
-		if profile.view.started_fresh {device_copy(tr("Only future invitations will appear here until you link this device."))}
-		if nendo.box(nendo.id("DevicesSignInChecks"))(settings_row(stacked = true)) {
-			if len(items) == 0 && .Sign_Ins in profile.known && .Sign_Ins not_in profile.stale {
-				if nendo.box(nendo.id_local("SignInSummary"))({width = nendo.grow()}) {
-					device_copy(tr("No sign-ins to review."))
+	if pass == .Draw {
+		if nendo.box(nendo.id("DevicesSignInFooter"))(
+		{width = nendo.grow(), direction = .Column, gap = 8, padding = nendo.pad(12)},
+		) {
+			if profile.view.started_fresh {device_copy(tr("Only future invitations will appear here until you link this device."))}
+			if nendo.box(nendo.id("DevicesSignInChecks"))(settings_row(stacked = true)) {
+				if len(items) == 0 &&
+				   .Sign_Ins in profile.known &&
+				   .Sign_Ins not_in profile.stale {
+					if nendo.box(nendo.id_local("SignInSummary"))({width = nendo.grow()}) {
+						device_copy(tr("No sign-ins to review."))
+					}
 				}
+				settings_button("DeviceCheckSignIns", tr("Check now"))
+				if device_can_start_fresh(
+					profile,
+					reviewed,
+				) {settings_button("DeviceStartFresh", tr("No, start fresh"))}
 			}
-			settings_button("DeviceCheckSignIns", tr("Check now"))
-			if device_can_start_fresh(
-				profile,
-				reviewed,
-			) {settings_button("DeviceStartFresh", tr("No, start fresh"))}
 		}
 	}
 	return false
