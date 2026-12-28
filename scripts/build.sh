@@ -912,4 +912,6 @@ if [ "${1:-}" = test ]; then
   WN_TEST_MANIFEST="$HERE/build/odin-xchacha-debug.tsv" \
     env "${ODIN_ROOT_ARG[@]}" "$HERE/tests/odin.sh" app -debug -o:none -- -tests:xchacha_known_answer
   SDL_VIDEODRIVER=dummy env "${ODIN_ROOT_ARG[@]}" "$HERE/tests/odin.sh" app/sdlrl
+  WN_ODIN_TEST_BUILD_KEY="$(build_cache_key "$NES_OBJECT_KEY" "$HERE/tests/odin.sh" "$HERE/tests/nes-decoder" "$HERE/scripts/build-cache.sh")" \
+    env "${ODIN_ROOT_ARG[@]}" "$HERE/tests/odin.sh" nes-decoder
 fi

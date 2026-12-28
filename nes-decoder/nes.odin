@@ -30,6 +30,8 @@ Nes :: struct {
 	pad:         u8, // buttons for the current frame
 	pad_shift:   u8,
 	pad_strobe:  bool,
+	pad_bit:     u8,
+	pad_cycle:   u64,
 	dma_page:    u8,
 	dma_pending: bool,
 }
@@ -72,9 +74,8 @@ nes_frame :: proc(nes: ^Nes, buttons: u8, pixels: []u8, samples: []i16) -> int {
 }
 
 cpu_read :: proc(nes: ^Nes, addr: u16) -> u8 {
-	// The DMC steals the bus on a read cycle when its buffer runs dry.
-	if nes.apu.dmc.remaining > 0 && !nes.apu.dmc.full {
-		dmc_dma(nes)
+	if nes.dma_pending || nes.apu.dmc.dma != .Idle {
+		run_dma(nes, addr)
 	}
 	cycle_begin(nes)
 	v := bus_read(nes, addr)
@@ -94,19 +95,70 @@ tick :: proc(nes: ^Nes) {
 	cycle_end(nes)
 }
 
-// $4014: copy a 256-byte page to OAM. One halt cycle, one more to align to
-// a read cycle on odd cycles, then 256 read/write pairs.
-oam_dma :: proc(nes: ^Nes) {
+cycle_is_get :: #force_inline proc(cycle: u64) -> bool {
+	return cycle & 1 != 0
+}
+
+// Halts the CPU on its read of addr until the OAM and DMC units are done.
+// Both fetch on get cycles only, DMC first; a cycle neither unit uses
+// repeats the CPU's read, side effects included.
+@(private = "file")
+run_dma :: proc(nes: ^Nes, addr: u16) {
+	dmc := &nes.apu.dmc
+	oam_left := 256 if nes.dma_pending else 0
 	nes.dma_pending = false
-	tick(nes)
-	if nes.cpu.cycles & 1 != 0 {
-		tick(nes)
+	oam_addr := u16(nes.dma_page) << 8
+	oam_byte: u8
+	oam_loaded := false
+	halting := true
+	for halting || oam_left > 0 || dmc.dma != .Idle {
+		fetch_dmc := dmc.dma == .Get && cycle_is_get(nes.cpu.cycles + 1)
+		#partial switch dmc.dma {
+		case .Halt:
+			dmc.dma = .Dummy
+		case .Dummy:
+			dmc.dma = .Get
+		}
+		cycle_begin(nes)
+		switch {
+		case fetch_dmc:
+			v := dma_read(nes, dmc.addr, addr)
+			cycle_end(nes)
+			dmc.dma = .Idle
+			apu_dmc_fill(&nes.apu, v)
+			continue
+		case oam_loaded:
+			bus_write(nes, 0x2004, oam_byte)
+			oam_loaded = false
+			oam_left -= 1
+		case !halting && oam_left > 0 && cycle_is_get(nes.cpu.cycles):
+			oam_byte = dma_read(nes, oam_addr, addr)
+			oam_addr += 1
+			oam_loaded = true
+		case:
+			_ = bus_read(nes, addr)
+		}
+		cycle_end(nes)
+		halting = false
 	}
-	base := u16(nes.dma_page) << 8
-	for i in u16(0) ..< 256 {
-		v := cpu_read(nes, base + i)
-		cpu_write(nes, 0x2004, v)
+}
+
+@(private = "file")
+dma_read :: proc(nes: ^Nes, addr, cpu_addr: u16) -> u8 {
+	v := nes.bus if addr & 0xFFE0 == 0x4000 else bus_read(nes, addr)
+	if cpu_addr & 0xFFE0 != 0x4000 {
+		return v
 	}
+	switch addr & 0x1F {
+	case 0x15:
+		return bus_read(nes, 0x4015)
+	case 0x16:
+		v &= pad_read(nes) | 0xE0
+	case 0x17:
+		v &= 0xE0
+	}
+	nes.bus = v
+	return v
 }
 
 @(private = "file")
@@ -121,20 +173,6 @@ cycle_begin :: #force_inline proc(nes: ^Nes) {
 cycle_end :: #force_inline proc(nes: ^Nes) {
 	ppu_step(nes)
 	cpu_poll(nes)
-}
-
-// ponytail: fixed 4-cycle stall; real DMC DMA steals 2-4 cycles depending
-// on the cycle it lands on and can re-read I/O registers. Upgrade: model the
-// halt/dummy/alignment cycles like the OAM DMA path.
-@(private = "file")
-dmc_dma :: proc(nes: ^Nes) {
-	tick(nes)
-	tick(nes)
-	tick(nes)
-	cycle_begin(nes)
-	v := bus_read(nes, nes.apu.dmc.addr)
-	cycle_end(nes)
-	apu_dmc_fill(&nes.apu, v)
 }
 
 @(private = "file")
@@ -193,10 +231,14 @@ bus_write :: proc(nes: ^Nes, addr: u16, v: u8) {
 // Standard controller: A, B, Select, Start, Up, Down, Left, Right, then 1s.
 @(private = "file")
 pad_read :: proc(nes: ^Nes) -> u8 {
+	held := nes.cpu.cycles == nes.pad_cycle + 1
+	nes.pad_cycle = nes.cpu.cycles
 	if nes.pad_strobe {
 		return nes.pad & 1
 	}
-	bit := nes.pad_shift & 1
-	nes.pad_shift = (nes.pad_shift >> 1) | 0x80
-	return bit
+	if !held {
+		nes.pad_bit = nes.pad_shift & 1
+		nes.pad_shift = (nes.pad_shift >> 1) | 0x80
+	}
+	return nes.pad_bit
 }

@@ -5,11 +5,12 @@ HERE="$(cd "$(dirname "$0")/.." && pwd)"
 usage() {
   echo "Usage: tests/odin.sh app [compiler flags [-- runner args] | --isolated]" >&2
   echo "       tests/odin.sh app/sdlrl [compiler flags [-- runner args]]" >&2
+  echo "       tests/odin.sh nes-decoder [compiler flags [-- runner args]]" >&2
   exit 1
 }
 package="${1:-}"
 case "$package" in
-app | app/sdlrl) ;;
+app | app/sdlrl | nes-decoder) ;;
 *) usage ;;
 esac
 shift
@@ -28,7 +29,7 @@ for arg in "$@"; do
   [[ $names =~ ^[[:alnum:]_.]+(,[[:alnum:]_.]+)*$ ]] || usage
   IFS=, read -ra selectors <<<"$names"
   for name in "${selectors[@]}"; do
-    if [[ $package == app ]]; then name=${name#main.}; else name=${name#sdlrl.}; fi
+    if [[ $package == app/sdlrl ]]; then name=${name#sdlrl.}; else name=${name#main.}; fi
     [[ $name =~ ^[[:alnum:]_]+$ ]] || usage
     [[ " ${focused[*]} " != *" $name "* ]] || usage
     focused+=("$name")
@@ -216,24 +217,30 @@ else
   fixture="$(mktemp -d "$HERE/build/odin-test.XXXXXX")"
   scratch+=("$fixture")
 fi
-cp -a "$HERE/app" "$fixture/app"
-cp -a "$HERE/tests/app/." "$fixture/app/"
-# Internal tests share the source file's private symbols.
-for module in nevent profiles vault_gate vault_pw tick grouphero video geo; do
-  sed '/^package main$/d' "$fixture/app/${module}_internal_test.odin" >>"$fixture/app/$module.odin"
-  rm "$fixture/app/${module}_internal_test.odin"
-done
-# Mobile onboarding exercises the gate's file-private layout too. Reuse its
-# production imports while retaining the test's sync/testing imports.
-sed '/^package main$/d; /import "base:runtime"/d; /import "core:os"/d; /import "nendo"/d; /import rl /d' "$fixture/app/mobile_onboard_test.odin" >>"$fixture/app/vault_gate.odin"
-rm "$fixture/app/mobile_onboard_test.odin"
-for entry in vendor marmot themes lang build; do
-  ln -s "$HERE/$entry" "$fixture/$entry"
-done
-for helper in wn-archive wn-pdf wn-mesh wn-fbx wn-math wn-font wn-image; do
-  ln -s "$HERE/build/$helper" "$fixture/$helper"
-done
-if [ "$(uname -s)" = Linux ]; then ln -s "$HERE/build/wn-ocarina" "$fixture/wn-ocarina"; fi
+if [[ $package == nes-decoder ]]; then
+  cp -a "$HERE/nes-decoder" "$fixture/nes-decoder"
+  cp -a "$HERE/tests/nes-decoder/." "$fixture/nes-decoder/"
+  ln -s "$HERE/build" "$fixture/build"
+else
+  cp -a "$HERE/app" "$fixture/app"
+  cp -a "$HERE/tests/app/." "$fixture/app/"
+  # Internal tests share the source file's private symbols.
+  for module in nevent profiles vault_gate vault_pw tick grouphero video geo; do
+    sed '/^package main$/d' "$fixture/app/${module}_internal_test.odin" >>"$fixture/app/$module.odin"
+    rm "$fixture/app/${module}_internal_test.odin"
+  done
+  # Mobile onboarding exercises the gate's file-private layout too. Reuse its
+  # production imports while retaining the test's sync/testing imports.
+  sed '/^package main$/d; /import "base:runtime"/d; /import "core:os"/d; /import "nendo"/d; /import rl /d' "$fixture/app/mobile_onboard_test.odin" >>"$fixture/app/vault_gate.odin"
+  rm "$fixture/app/mobile_onboard_test.odin"
+  for entry in vendor marmot themes lang build; do
+    ln -s "$HERE/$entry" "$fixture/$entry"
+  done
+  for helper in wn-archive wn-pdf wn-mesh wn-fbx wn-math wn-font wn-image; do
+    ln -s "$HERE/build/$helper" "$fixture/$helper"
+  done
+  if [ "$(uname -s)" = Linux ]; then ln -s "$HERE/build/wn-ocarina" "$fixture/wn-ocarina"; fi
+fi
 odin build "$fixture/$package" -build-mode:test -out:"$fixture/test" "${LINK_ARGS[@]}" "$@"
 run_tests
 if [ -n "${WN_ODIN_TEST_BUILD_KEY:-}" ]; then

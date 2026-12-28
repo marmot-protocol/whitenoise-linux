@@ -20,6 +20,9 @@ Mirror :: enum u8 {
 	Four,
 }
 
+@(private = "file")
+MMC3_M2_FALLS :: 3
+
 Cart :: struct {
 	prg:          []u8,
 	chr:          []u8,
@@ -45,6 +48,8 @@ Cart :: struct {
 	irq_counter:  u8,
 	irq_reload:   bool,
 	irq_enabled:  bool,
+	a12:          bool,
+	a12_low_at:   u64,
 }
 
 // Parses an iNES (or NES 2.0, read as iNES) image and copies its banks.
@@ -147,14 +152,15 @@ cart_write :: proc(nes: ^Nes, addr: u16, v: u8) {
 	cart_update(cart)
 }
 
-// MMC3 scanline counter, clocked once per rendered line just after dot 260.
-// ponytail: approximates A12 edge counting; games that fetch background
-// from $1000 and sprites from $0000 really clock near dot 324, and
-// $2006/$2007-driven A12 toggles are ignored. Upgrade: track A12 rises in
-// ppu_read (with sprite fetches at their real dots) plus an M2 low-time
-// filter.
-cart_scanline :: proc(cart: ^Cart) {
-	if cart.mapper != 4 {
+// MMC3 counter: clocked by an A12 rise after three M2 falls spent low.
+cart_a12 :: proc(nes: ^Nes, high: bool) {
+	cart := &nes.cart
+	cart.a12 = high
+	if !high {
+		cart.a12_low_at = nes.cpu.cycles
+		return
+	}
+	if cart.mapper != 4 || nes.cpu.cycles - cart.a12_low_at < MMC3_M2_FALLS {
 		return
 	}
 	if cart.irq_counter == 0 || cart.irq_reload {
