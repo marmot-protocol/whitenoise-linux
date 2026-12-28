@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// Publish one GitHub release to Zapstore and Orchard as NIP-82 events, all marked
+// Publish one GitHub release to Orchard's relays as NIP-82 events, all marked
 // linux-x86_64:
 //
 //   app      kind 32267  name, description, icon, screenshots (zapstore.yaml)
@@ -20,9 +20,9 @@
 //     WhiteNoise-v2026.10.21-build.1-x86_64.flatpak \
 //     dev.ipf.whitenoise-linux-x86_64.asset.json release-notes.md
 //
-// Zapstore's Android app and zapstore.dev list only android-arm64-v8a
-// today, so these events are reachable by NIP-82 queries but have no store
-// page yet.
+// Zapstore's own relay (relay.zapstore.dev) is not in RELAYS: it refuses app,
+// asset and release events without an android-arm64-v8a platform tag, and
+// these packages are Linux only.
 //
 // ponytail: the icon, screenshots and packages are GitHub URLs, not Blossom
 // blobs; each asset event's sha256 still pins its package. Upgrade: upload
@@ -37,7 +37,6 @@ const RELAYS = [
   "wss://relay.cyberguy.fyi",
   "wss://relay.orchard.rocks",
   "wss://relay.ditto.pub",
-  "wss://relay.zapstore.dev",
 ];
 const ORCHARD_NAME = `${APP_ID}-${PLATFORM}`;
 const MANIFEST_MIME = "application/vnd.oci.image.manifest.v1+json";
@@ -90,8 +89,8 @@ if (publicTag !== tag) {
 const packageVersion = `v${version.replace("+", "-build.")}`;
 const notes = await Bun.file(notesPath).text();
 const config = Bun.YAML.parse(await Bun.file(`${root}/zapstore.yaml`).text());
-// Zapstore whitelists only zapstore.yaml's pubkey. Another key's events would
-// be refused there but still land on the other relays, so refuse them first.
+// Orchard trusts only this publisher (orchard.txt). The relays would accept
+// another key's events, so check the signer before publishing any.
 const publisher = (await $`nak decode ${config.pubkey}`.text()).trim();
 
 // zapstore.yaml names repository files; serve them from the tag.

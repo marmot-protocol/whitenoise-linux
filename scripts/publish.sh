@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Announce the current stable GitHub release to Zapstore and Orchard.
+# Announce the current stable GitHub release to Orchard.
 # Set ZAPSTORE_SIGNER to skip the bunker URL or nsec prompt.
 # With a bunker, approve seven events: app, two packages, three OCI components,
 # and one combined release.
@@ -105,4 +105,4 @@ for file in "$APPIMAGE" "$FLATPAK" "$METADATA" "$MANIFEST" "${COMPONENTS[@]}"; d
   printf '%s\n' "$checksum" | (cd "$WORK" && sha256sum -c --strict -)
 done
 bun scripts/zapstore.ts "$TAG" "$WORK/$APPIMAGE" "$WORK/$FLATPAK" "$WORK/$METADATA" "$NOTES"
-echo "Announced $TAG on Zapstore and Orchard."
+echo "Announced $TAG on Orchard."

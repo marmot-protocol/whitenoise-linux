@@ -207,7 +207,7 @@ pin. Production builds use a reviewed release PR merged to `master`.
 4. Download the packages from that run and verify them against `SHA256SUMS.txt` from the `production-manifest` artifact. Check that `release-source.json` names the reviewed commit. Use those exact packages for 2–4 days. If a fix is needed, bump the revision in a new release PR and restart the soak with the new artifacts.
 5. Run `just tag-release <tag> <run-id>` from a checkout with the ngit `origin` and access to the GitHub mirror. Use the date in `APP_VERSION` as `vYYYY.MM.DD`, without the revision. The command checks the selected run's manifest, signs one tag on the exact `master` commit, pushes the same tag to both forges, and queues `promote.yml`.
 6. Approve publication in GitHub Actions. The workflow verifies and publishes the selected run's packages without rebuilding them. Check that [GitHub Latest](https://github.com/marmot-protocol/whitenoise-linux/releases/latest) points at the new tag.
-7. Run `just publish <tag>` to announce the release to Orchard and Zapstore. It checks GitHub Latest and the version before asking for a signer. It verifies the downloaded assets before signing any announcement.
+7. Run `just publish <tag>` to announce the release to Orchard. It checks GitHub Latest and the version before asking for a signer. It verifies the downloaded assets before signing any announcement.
 8. Sync `master` back into `develop`. Keep the MDK RC pin from `develop` when merging `DEPS_PIN`, so the next nightly does not switch to MDK Stable.
 
 ### Configure production approvals
@@ -245,7 +245,7 @@ and that publication moves Latest only after approval. Compare the published
 files with the build run's checksums and verify the AppImage, Sparkle, and
 Windows update feeds on Latest.
 
-One NIP-82 release lists all five assets and is sent to `wss://relay.cyberguy.fyi`, `wss://relay.orchard.rocks`, `wss://relay.ditto.pub`, and `wss://relay.zapstore.dev`. Both stores use the publisher in `zapstore.yaml`; `orchard.txt` records that public key for Orchard's repository check.
+One NIP-82 release lists all five assets and is sent to `wss://relay.cyberguy.fyi`, `wss://relay.orchard.rocks`, and `wss://relay.ditto.pub`. Orchard uses the publisher in `zapstore.yaml`; `orchard.txt` records that public key for its repository check. Zapstore's relay is left out because it accepts only apps with an `android-arm64-v8a` build.
 
 ### Signing the announcement with the White Noise identity
 

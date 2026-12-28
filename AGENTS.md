@@ -356,7 +356,7 @@ build for that commit. Test that run's artifacts for 2–4 days before running
 Approve the queued publication workflow to publish the tested artifacts
 without rebuilding. Once the release is GitHub Latest, run
 `just publish <tag>` to verify its assets and sign the NIP-82 announcements
-for Orchard and Zapstore. Sync `master` back into `develop`, preserving the
+for Orchard. Sync `master` back into `develop`, preserving the
 MDK RC pin on `develop`. See the [release guide](docs/building.md#publish-a-production-release).
 
 The Flatpak manifest is
