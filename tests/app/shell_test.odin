@@ -888,6 +888,36 @@ test_phone_detail :: proc(t: ^testing.T) {
 	)
 }
 
+@(test)
+contact_qr_captures_escape_before_search :: proc(t: ^testing.T) {
+	sync.lock(&nendo_test_mutex)
+	defer sync.unlock(&nendo_test_mutex)
+	previous := nendo.current_context()
+	memory: []u8
+	init_layout(&memory, 32768, {800, 600})
+	defer {
+		nendo.set_context(previous)
+		delete(memory)
+	}
+
+	ui := Ui_State {
+		account_ref = "offline-fixture",
+		page        = .Contacts,
+		focus       = .Filter,
+		qr_open     = true,
+	}
+	append(&ui.sidebar_filter, "Alice")
+	defer delete(ui.sidebar_filter)
+	client: marmot.Client
+	rl.PushKey(.ESCAPE, true)
+	defer rl.PushKey(.ESCAPE, false)
+	handle_pages(&ui, &client)
+
+	testing.expect(t, !ui.qr_open)
+	testing.expect_value(t, ui.focus, Focus.Filter)
+	testing.expect_value(t, string(ui.sidebar_filter[:]), "Alice")
+}
+
 // Escape on a settings page lets go of a focused box first, then steps
 // back one level per press, out to the chat list.
 @(test)
