@@ -255,8 +255,12 @@ palette_modal :: proc(ui: ^Ui_State) {
 					radius = rr(8),
 				},
 				) {
+					label := tr(COMMANDS[cmd].label)
+					if cmd == .Sign_Out || cmd == .Wipe_Account {
+						label = fmt.tprintf("%s\n%s", label, account_exit_summary(ui, cmd == .Wipe_Account))
+					}
 					nendo.text(
-						tr(COMMANDS[cmd].label),
+						label,
 						{
 							font = FONT_BODY,
 							size = 13,

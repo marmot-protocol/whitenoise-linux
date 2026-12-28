@@ -561,6 +561,13 @@ status_bar_viewports :: proc(t: ^testing.T) {
 
 @(private)
 profile_account_routes :: proc(t: ^testing.T, ui: ^Ui_State) {
+	visible_copy :: proc(ui: ^Ui_State) -> string {
+		text := strings.builder_make(context.temp_allocator)
+		for cmd in build_layout(ui, 0) {
+			if cmd.kind == .Text {fmt.sbprint(&text, cmd.text.text, " ")}
+		}
+		return strings.to_string(text)
+	}
 	frame :: proc(ui: ^Ui_State) {
 		for _ in 0 ..< 3 {anim_tick(1.0 / 60); build_layout(ui, 0)}
 	}
@@ -606,6 +613,18 @@ profile_account_routes :: proc(t: ^testing.T, ui: ^Ui_State) {
 				handle_profile(ui, nil)
 				forced_release = false
 			}
+			frame(ui)
+			signer := visible_copy(ui)
+			testing.expect(t, strings.contains(signer, "Reconnect your signer"))
+			testing.expect(t, strings.contains(signer, "private key stays with your signer"))
+			ui.accounts[0].local = true
+			frame(ui)
+			local := visible_copy(ui)
+			testing.expect(t, strings.contains(local, "key in the vault"))
+			testing.expect(t, !strings.contains(local, "signer"))
+			testing.expect(t, strings.contains(local, "permanently deletes local keys and chats"))
+			testing.expect(t, strings.contains(local, "private contact notes and photos"))
+			testing.expect_value(t, ui.confirm.kind, Confirm_Kind.None)
 			for action in ([]struct {
 					id:   string,
 					kind: Confirm_Kind,
@@ -620,8 +639,17 @@ profile_account_routes :: proc(t: ^testing.T, ui: ^Ui_State) {
 				}
 				testing.expect_value(t, ui.confirm.kind, action.kind)
 				testing.expect_value(t, ui.confirm.arg, ui.account_ref)
-				confirm_close(ui)
+				testing.expect_value(t, ui.confirm.name, "Viewport")
+				frame(ui)
+				settings_test_point(nendo.id("ConfirmCancel"))
+				testing.expect(t, nendo.pointer_over(nendo.id("ConfirmCancel")))
+				forced_release = true
+				handle_confirm(ui, nil)
+				forced_release = false
+				testing.expect_value(t, ui.confirm.kind, Confirm_Kind.None)
+				testing.expect_value(t, ui.account_ref, "viewport")
 			}
+			ui.accounts[0].local = false
 			ui.accounts_open = false
 		}
 		for query in ([]string{"delete account", "remove account"}) {
@@ -632,6 +660,7 @@ profile_account_routes :: proc(t: ^testing.T, ui: ^Ui_State) {
 			first := nendo.id("PalRow", 0)
 			settings_test_point(first)
 			testing.expectf(t, nendo.pointer_over(first), "Palette shows a result for %q", query)
+			testing.expect(t, strings.contains(visible_copy(ui), "permanently deletes"))
 			forced_release = true
 			handle_palette(ui, nil)
 			forced_release = false
@@ -639,6 +668,9 @@ profile_account_routes :: proc(t: ^testing.T, ui: ^Ui_State) {
 			testing.expect(t, nendo.element(nendo.id("ConfirmModal")).found)
 			testing.expect_value(t, ui.confirm.kind, Confirm_Kind.Wipe_Account)
 			testing.expect_value(t, ui.confirm.arg, ui.account_ref)
+			review := visible_copy(ui)
+			testing.expect(t, strings.contains(review, "private key stays with your signer"))
+			testing.expect(t, strings.contains(review, "won't restore deleted chats"))
 			confirm_close(ui)
 			pal_close(ui)
 		}

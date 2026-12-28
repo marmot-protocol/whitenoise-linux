@@ -748,7 +748,7 @@ accounts_modal :: proc(ui: ^Ui_State) {
 			tr("All accounts stay connected. Switching only changes which one you're looking at."),
 			{font = FONT_BODY, size = 12, color = TEXT_DIM},
 		)
-		if single_pane() && ui.account_ref != "" {profile_account_actions()}
+		if single_pane() && ui.account_ref != "" {profile_account_actions(ui)}
 
 		// Stable alphabetical display order, independent of runtime store order.
 		order := make([]int, len(ui.accounts), context.temp_allocator)

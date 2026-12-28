@@ -154,7 +154,7 @@ confirm_copy :: proc(c: Confirm) -> (title, body, action: string) {
 		if c.idx == 1 {
 			return N_(
 				"Remove account from this device?",
-			), N_("Your keys and chats are deleted from this device. Other linked devices keep their chats. Asking them to help with cleanup can take about 30 seconds. This can't be undone."), N_("Remove from this device")
+			), N_("Your keys and chats are deleted from this device. This device may leave chats or hand them off to linked devices. Other linked devices keep their chats. Cleanup can take about 30 seconds. This can't be undone."), N_("Remove from this device")
 		}
 		return N_(
 			"Remove account from this device?",
@@ -352,6 +352,13 @@ confirm_modal :: proc(ui: ^Ui_State) {
 			}
 		}
 		nendo.text(tr(body), {font = FONT_BODY, size = 12, color = TEXT_DIM})
+		if shown.kind == .Wipe_Account {
+			note := nendo.Text_Style{font = FONT_BODY, size = 12, color = TEXT_DIM}
+			if !account_local(ui, shown.arg) {
+				nendo.text(tr("Your private key stays with your signer."), note)
+			}
+			nendo.text(tr("Signing back in or restoring settings won't restore deleted chats."), note)
+		}
 		if shown.kind in UNDO_KINDS {
 			nendo.text(
 				tr("You'll have a few seconds to undo this."),
