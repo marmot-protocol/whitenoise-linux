@@ -11,6 +11,24 @@ import "nendo"
 import rl "sdlrl"
 
 @(test)
+composer_message_limit :: proc(t: ^testing.T) {
+	at_limit := strings.repeat("日", 8000, context.temp_allocator)
+	testing.expect_value(t, message_overage(at_limit), 0)
+	over := fmt.tprintf("%se\u0301", at_limit)
+	testing.expect_value(t, message_overage(over), 1)
+	draft := fmt.tprintf("%s👩‍💻!", over)
+	testing.expect_value(t, message_overage(draft), 3)
+
+	ui := Ui_State{selected = -1}
+	defer delete(ui.compose)
+	append(&ui.compose, draft)
+	send_composer(&ui, nil)
+	testing.expect_value(t, string(ui.compose[:]), draft)
+	testing.expect_value(t, len(ui.pending), 0)
+	testing.expect(t, !send_retryable(.EVENT_TOO_LARGE))
+}
+
+@(test)
 pending_invite_renders_without_remote_previews :: proc(t: ^testing.T) {
 	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator

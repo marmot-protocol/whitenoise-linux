@@ -2,6 +2,7 @@ package main
 
 import "core:fmt"
 import "core:strings"
+import "core:unicode/utf8"
 
 import "nendo"
 import rl "sdlrl"
@@ -2610,6 +2611,17 @@ chat_composer :: proc(ui: ^Ui_State) {
 	}
 }
 
+// Match White Noise iOS ContentSanitizer. Relay event limits apply separately
+// to the serialized payload, not to the number of characters in the draft.
+@(private)
+message_overage :: proc(text: string) -> int {
+	limit :: 8000
+	if len(text) <= limit {return 0}
+	count := 0
+	it := utf8.decode_grapheme_iterator_make(text)
+	for _ in rl.grapheme_iterate(&it) {count += 1}
+	return max(0, count - limit)
+}
 
 @(private = "file")
 composer_edit :: proc(ui: ^Ui_State, width: f32, can_send: bool) {
@@ -2656,6 +2668,14 @@ composer_edit :: proc(ui: ^Ui_State, width: f32, can_send: bool) {
 				composer_fit_tools(ui, &plan, width - jumps.width - f32(plan.gap))
 			}
 			composer_draft(ui, buf, focus, placeholder, width, height)
+		}
+		if !ui.poll_open {
+			if extra := message_overage(text); extra > 0 {
+				label := tr(
+					extra == 1 ? N_("%d character over the limit") : N_("%d characters over the limit"),
+				)
+				nendo.text(fmt.tprintf(label, extra), {font = FONT_BODY, size = 13, color = DANGER})
+			}
 		}
 		if nendo.box(nendo.id("ComposeTools"))(
 		{
