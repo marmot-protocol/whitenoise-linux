@@ -1,8 +1,8 @@
 diff --git a/crates/storage-sqlite/src/app/timeline/tests.rs b/crates/storage-sqlite/src/app/timeline/tests.rs
-index 57b6ca55a..6f590ffe9 100644
+index 74efd0dcf..8cf46c592 100644
 --- a/crates/storage-sqlite/src/app/timeline/tests.rs
 +++ b/crates/storage-sqlite/src/app/timeline/tests.rs
-@@ -273,6 +273,44 @@ fn poll(id: &str, sender: &str, at: u64) -> StoredAppEvent {
+@@ -336,6 +336,44 @@ fn poll(id: &str, sender: &str, at: u64) -> StoredAppEvent {
      }
  }
  
@@ -48,7 +48,7 @@ index 57b6ca55a..6f590ffe9 100644
      id: &str,
      sender: &str,
 diff --git a/crates/storage-sqlite/src/app/timeline/threads.rs b/crates/storage-sqlite/src/app/timeline/threads.rs
-index 756354776..be16229f5 100644
+index f61fdd1ad..464871b8b 100644
 --- a/crates/storage-sqlite/src/app/timeline/threads.rs
 +++ b/crates/storage-sqlite/src/app/timeline/threads.rs
 @@ -5,10 +5,10 @@
@@ -77,18 +77,15 @@ index 756354776..be16229f5 100644
  /// joins with `E` too, and answers the parent its `e` names or else the root
  /// (marmot-agents D-121); its reply target is a turn's starting message.
  fn own_thread<'a>(
-@@ -98,7 +98,13 @@ fn own_thread<'a>(
-             named_root,
-             parent: thread_message_parent(kind, tags)?,
-         }),
+@@ -95,7 +95,10 @@ fn own_thread<'a>(
+     let named_root = thread_root_tag(tags);
+     let parent = match kind {
+         NIP22_COMMENT_KIND => thread_message_parent(kind, tags)?,
 -        MARMOT_APP_EVENT_KIND_CHAT | MARMOT_APP_EVENT_KIND_POLL => {
-+        MARMOT_APP_EVENT_KIND_POLL => Some(OwnThread {
-+            named_root,
-+            parent: tag_value(tags, EVENT_REF_TAG)
-+                .filter(|parent| !parent.is_empty())
-+                .or(named_root)?,
-+        }),
++        MARMOT_APP_EVENT_KIND_POLL => tag_value(tags, EVENT_REF_TAG)
++            .filter(|parent| !parent.is_empty())
++            .or(named_root)?,
 +        MARMOT_APP_EVENT_KIND_CHAT => {
              let root = named_root?;
-             Some(OwnThread {
-                 named_root,
+             reply_to_message_id_hex.unwrap_or(root)
+         }

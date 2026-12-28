@@ -4,7 +4,7 @@
 # boots one under QEMU with cross-platform-actions (.github/workflows/cross.yml).
 #
 # Build dependencies (the workflow installs them):
-#   pkg_add bash git cmake ninja gmake coreutils llvm%21 rust unzip-- \
+#   pkg_add bash git cmake ninja gmake coreutils llvm%21 rust rust-rustfmt python%3 unzip-- \
 #     sdl3 libarchive libwebp mpv poppler cairo curl glib2 ffmpeg zenity zstd
 # Media libraries and desktop tools remain system packages; SDL is linked
 # statically below. Speech (reading aloud, dictation) is not built:

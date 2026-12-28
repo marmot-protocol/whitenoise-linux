@@ -121,7 +121,7 @@ if [[ $ready != yes ]]; then
 fi
 ssh "${ssh_args[@]}" runner@127.0.0.1 /usr/local/bin/bash -s <<'GUEST'
 set -euo pipefail
-sudo pkg_add -I bash git cmake ninja gmake coreutils llvm%21 rust unzip-- \
+sudo pkg_add -I bash git cmake ninja gmake coreutils llvm%21 rust rust-rustfmt python%3 unzip-- \
     sdl3 libarchive libwebp mpv poppler cairo curl glib2 ffmpeg zenity zstd gtar-- rsync
 gtar --version
 sudo fdisk -iy sd2

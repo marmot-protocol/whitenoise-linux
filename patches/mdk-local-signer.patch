@@ -1,34 +1,25 @@
-diff --git a/crates/marmot-c/Cargo.toml b/crates/marmot-c/Cargo.toml
-index 1962ad50..ff1424e2 100644
---- a/crates/marmot-c/Cargo.toml
-+++ b/crates/marmot-c/Cargo.toml
-@@ -23,6 +23,8 @@ default = []
- alloc-audit = []
- 
- [dependencies]
-+# The local signer asks for the grants MDK's NIP-46 sessions ask for.
-+marmot-app.workspace = true
- marmot-uniffi.workspace = true
- tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread", "time"] }
- transport-nostr-adapter = { workspace = true, features = ["sdk"] }
-diff --git a/crates/marmot-c/src/lib.rs b/crates/marmot-c/src/lib.rs
-index 08583c97..4bd25039 100644
---- a/crates/marmot-c/src/lib.rs
-+++ b/crates/marmot-c/src/lib.rs
-@@ -30,6 +30,7 @@ pub mod commands;
- pub mod deployment;
- pub mod emoji_set_install;
- pub mod file_media;
-+pub mod local_signer;
- pub(crate) mod macros;
- pub mod memory;
- pub mod nip46;
-diff --git a/crates/marmot-c/src/local_signer.rs b/crates/marmot-c/src/local_signer.rs
+diff --git a/crates/marmot-c-bindgen/src/bindings.rs b/crates/marmot-c-bindgen/src/bindings.rs
+index 36e765cda..9e89a87a1 100644
+--- a/crates/marmot-c-bindgen/src/bindings.rs
++++ b/crates/marmot-c-bindgen/src/bindings.rs
+@@ -45,6 +45,11 @@ for an active callback. Do not rely on a terminal NULL after cancellation."),
+             include!(concat!(env!("OUT_DIR"), "/src/{module}/generated.rs"));
+         }}"#)?;
+     }
++    // Written by hand: its signer is a host trait that UniFFI metadata
++    // cannot lower to C. Emitting it here keeps it in the generated header.
++    out.push_str("pub mod local_signer {\n");
++    out.push_str(include_str!("local_signer.rs"));
++    out.push_str("}\n");
+     for method in ["start", "shutdown", "is_stopping"] {
+         writeln!(
+             out,
+diff --git a/crates/marmot-c-bindgen/src/local_signer.rs b/crates/marmot-c-bindgen/src/local_signer.rs
 new file mode 100644
-index 00000000..b930b4eb
+index 000000000..21bdd4e96
 --- /dev/null
-+++ b/crates/marmot-c/src/local_signer.rs
-@@ -0,0 +1,1015 @@
++++ b/crates/marmot-c-bindgen/src/local_signer.rs
+@@ -0,0 +1,1016 @@
 +//! Accounts whose key stays in a signer daemon on the same machine, reached
 +//! over its NIP-5F Unix socket (nostrd, Amber Desktop).
 +//!
@@ -67,10 +58,10 @@ index 00000000..b930b4eb
 +use serde_json::{Map, Value, json};
 +use zeroize::Zeroizing;
 +
-+use crate::memory::{self, CFree, owned_c_string, required_str, str_array};
++use crate::memory::{self, CFree, owned_c_string};
 +use crate::status::{MarmotStatus, set_last_error, status_from_error};
 +use crate::types::account::MarmotAccountSummary;
-+use crate::{client_ref, ffi_guard, preflight_out_ptr};
++use crate::{Abi, client_ref, ffi_guard};
 +
 +/// How long a call that never prompts waits: a probe's handshake, a
 +/// disconnect. A live signer answers at once.
@@ -130,9 +121,9 @@ index 00000000..b930b4eb
 +            set_last_error("local signer config was NULL");
 +            return Err(MarmotStatus::NullPointer);
 +        };
-+        let path = unsafe { required_str(config.socket_path) }?;
-+        let client = unsafe { required_str(config.client_name) }?;
-+        let secret = unsafe { memory::optional_str(config.secret) }?;
++        let path = unsafe { Abi::required_str(config.socket_path) }?;
++        let client = unsafe { Abi::required_str(config.client_name) }?;
++        let secret = unsafe { Abi::optional_str(config.secret) }?;
 +        Ok(Self {
 +            path: PathBuf::from(path),
 +            client,
@@ -548,7 +539,7 @@ index 00000000..b930b4eb
 +/// # Safety
 +/// `public_key` must be NULL or a NUL-terminated string.
 +unsafe fn read_public_key(public_key: *const c_char) -> Result<PublicKey, MarmotStatus> {
-+    let text = unsafe { required_str(public_key) }?;
++    let text = unsafe { Abi::required_str(public_key) }?;
 +    PublicKey::parse(&text).map_err(|_| {
 +        set_last_error("public key was not hex or npub");
 +        MarmotStatus::InvalidIdentity
@@ -568,10 +559,10 @@ index 00000000..b930b4eb
 +    out_name: *mut *mut c_char,
 +) -> MarmotStatus {
 +    ffi_guard(|| {
-+        if let Err(status) = unsafe { preflight_out_ptr(out_name) } {
++        if let Err(status) = unsafe { Abi::preflight(out_name) } {
 +            return status;
 +        }
-+        let path = match unsafe { required_str(socket_path) } {
++        let path = match unsafe { Abi::required_str(socket_path) } {
 +            Ok(path) => path,
 +            Err(status) => return status,
 +        };
@@ -599,7 +590,7 @@ index 00000000..b930b4eb
 +    out: *mut *mut MarmotLocalSignerIdentity,
 +) -> MarmotStatus {
 +    ffi_guard(|| {
-+        if let Err(status) = unsafe { preflight_out_ptr(out) } {
++        if let Err(status) = unsafe { Abi::preflight(out) } {
 +            return status;
 +        }
 +        let endpoint = match unsafe { Endpoint::from_c(config) } {
@@ -690,7 +681,7 @@ index 00000000..b930b4eb
 +    out: *mut *mut MarmotAccountSummary,
 +) -> MarmotStatus {
 +    ffi_guard(|| {
-+        if let Err(status) = unsafe { preflight_out_ptr(out) } {
++        if let Err(status) = unsafe { Abi::preflight(out) } {
 +            return status;
 +        }
 +        let client = match unsafe { client_ref(client) } {
@@ -706,11 +697,11 @@ index 00000000..b930b4eb
 +            Err(status) => return status,
 +        };
 +        let relays = unsafe {
-+            str_array(default_relays, default_len).and_then(|defaults| {
++            Abi::str_array(default_relays, default_len).and_then(|defaults| {
 +                Ok((
 +                    defaults,
-+                    str_array(bootstrap_relays, bootstrap_len)?,
-+                    str_array(inbox_relays, inbox_len)?,
++                    Abi::str_array(bootstrap_relays, bootstrap_len)?,
++                    Abi::str_array(inbox_relays, inbox_len)?,
 +                ))
 +            })
 +        };
@@ -725,6 +716,7 @@ index 00000000..b930b4eb
 +            defaults,
 +            bootstrap,
 +            inbox,
++            false,
 +        )) {
 +            Ok(summary) => {
 +                unsafe { out.write(memory::boxed(MarmotAccountSummary::from(summary))) };
@@ -1044,3 +1036,20 @@ index 00000000..b930b4eb
 +        assert_eq!(seen[0].hello["secret"], "s1");
 +    }
 +}
+diff --git a/crates/marmot-c/Cargo.toml b/crates/marmot-c/Cargo.toml
+index ce29d1e7b..6a0fd4393 100644
+--- a/crates/marmot-c/Cargo.toml
++++ b/crates/marmot-c/Cargo.toml
+@@ -23,9 +23,12 @@ default = []
+ alloc-audit = ["marmot-ffi-runtime/alloc-audit"]
+ 
+ [dependencies]
++# The local signer asks for the grants MDK's NIP-46 sessions ask for.
++marmot-app.workspace = true
+ marmot-ffi-runtime.workspace = true
+ marmot-uniffi.workspace = true
+ # Used by build.rs-generated C wrappers from marmot-c-bindgen (records.rs, nip46.rs).
++nostr.workspace = true
+ serde_json.workspace = true
+ tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread", "time"] }
+ # Holds a host-supplied secret-key hex only as long as the boundary needs it.

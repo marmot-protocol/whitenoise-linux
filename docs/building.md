@@ -44,13 +44,13 @@ The GUI needs access to your desktop session, display and audio sockets, and GPU
 You need:
 
 - **`just` and the [Odin dev-2026-12 release binary](https://github.com/odin-lang/Odin/releases/tag/dev-2026-12).**
-- **A C and C++ compiler, CMake, and a Rust toolchain.** Marmot's C bundle is built from source. The native Linux release build links the app with LLD.
+- **A C and C++ compiler, CMake, Python 3.10 or newer, and a Rust toolchain with `rustfmt`.** Marmot's C bundle is built from source, and its build script generates the C bindings with Python. The native Linux release build links the app with LLD.
 - **SDL 3.4 or newer and the media libraries the viewers bind.** Flatpak bundles SDL because the Freedesktop 25.08 SDK ships SDL 3.2.
 
 **Debian / Ubuntu** (SDL3 needs 25.04 or newer, or a source build):
 
 ```sh
-sudo apt-get install -y just pkg-config cmake clang lld git curl \
+sudo apt-get install -y just pkg-config cmake clang lld git curl python3 \
   libsdl3-dev libarchive-dev libmpv-dev libpoppler-glib-dev libcairo2-dev libglib2.0-dev \
   libcurl4-openssl-dev libfreetype-dev libwebp-dev \
   libavformat-dev libavcodec-dev libavutil-dev libswresample-dev zstd
@@ -59,7 +59,7 @@ sudo apt-get install -y just pkg-config cmake clang lld git curl \
 **Arch:**
 
 ```sh
-sudo pacman -S --needed just rust cmake clang lld sdl3 libarchive mpv ffmpeg poppler-glib cairo glib2 curl freetype2 libwebp zstd
+sudo pacman -S --needed just rust cmake clang lld python sdl3 libarchive mpv ffmpeg poppler-glib cairo glib2 curl freetype2 libwebp zstd
 ```
 
 **Then:**
@@ -164,7 +164,7 @@ The build uses Xcode's clang with a pinned `-arch` and a macOS 13 deployment tar
 OpenBSD builds natively on OpenBSD 7.9. `scripts/openbsd-build.sh` lists the packages to install in its header, builds the pinned Odin release from source (OpenBSD has no Odin package), runs `scripts/build.sh`, and packs the install tree as `dist/WhiteNoise-<version>-openbsd-amd64.tar.gz`:
 
 ```sh
-doas pkg_add bash git cmake ninja gmake coreutils llvm%21 rust unzip-- \
+doas pkg_add bash git cmake ninja gmake coreutils llvm%21 rust rust-rustfmt python%3 unzip-- \
   sdl3 libarchive libwebp mpv poppler cairo curl glib2 ffmpeg zenity zstd
 bash scripts/openbsd-build.sh
 ```

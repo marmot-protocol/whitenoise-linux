@@ -1,16 +1,16 @@
-diff --git a/crates/marmot-c/src/lib.rs b/crates/marmot-c/src/lib.rs
-index 4bd25039..0cc19af8 100644
---- a/crates/marmot-c/src/lib.rs
-+++ b/crates/marmot-c/src/lib.rs
-@@ -19,6 +19,7 @@
+diff --git a/crates/marmot-c-bindgen/src/lifecycle.rs b/crates/marmot-c-bindgen/src/lifecycle.rs
+index 6ce58c020..b8f964018 100644
+--- a/crates/marmot-c-bindgen/src/lifecycle.rs
++++ b/crates/marmot-c-bindgen/src/lifecycle.rs
+@@ -6,6 +6,7 @@ use uniffi_bindgen::interface::Constructor;
+ const CLIENT: &str = r#"
  use std::ffi::c_char;
- use std::panic::AssertUnwindSafe;
  use std::sync::Arc;
 +use std::sync::atomic::{AtomicPtr, Ordering};
- 
- use marmot_uniffi::Marmot;
- 
-@@ -209,10 +210,32 @@ pub(crate) fn ffi_guard(body: impl FnOnce() -> MarmotStatus) -> MarmotStatus {
+ use marmot_uniffi::{Marmot, MarmotKitError, MarmotOptions, MarmotDeploymentFfi};
+ use secret_store::{CSecretStore, MarmotSecretStore};
+ use status::set_last_error;
+@@ -16,9 +17,31 @@ impl MarmotClient {
      }
  }
  
@@ -29,10 +29,9 @@ index 4bd25039..0cc19af8 100644
 +    CLIENT_CALL_OBSERVER.store(ptr, Ordering::Release);
 +}
 +
- /// Borrow-check a client handle argument.
- pub(crate) unsafe fn client_ref<'a>(
-     client: *const MarmotClient,
- ) -> Result<&'a MarmotClient, MarmotStatus> {
+ /// # Safety
+ /// A non-NULL handle must remain live for the duration of the borrow.
+ pub(crate) unsafe fn client_ref<'a>(client: *const MarmotClient) -> Result<&'a MarmotClient, MarmotStatus> {
 +    let observer = CLIENT_CALL_OBSERVER.load(Ordering::Acquire);
 +    if !observer.is_null() {
 +        // SAFETY: only marmot_set_client_call_observer stores here, and it
@@ -40,6 +39,6 @@ index 4bd25039..0cc19af8 100644
 +        let observer: unsafe extern "C" fn() = unsafe { std::mem::transmute(observer) };
 +        unsafe { observer() };
 +    }
-     if client.is_null() {
+     unsafe { client.as_ref() }.ok_or_else(|| {
          set_last_error("client handle was NULL");
-         return Err(MarmotStatus::NullPointer);
+         MarmotStatus::NullPointer

@@ -36,18 +36,7 @@ Device_Inventory :: struct {
 
 @(private)
 device_refusal :: proc(status: marmot.Status, detail: string) -> string {
-	PREFIX :: "marmot runtime error: device group refused: "
-	if status != .RUNTIME || !strings.has_prefix(detail, PREFIX) {
-		return ""
-	}
-	rest := detail[len(PREFIX):]
-	for i in 0 ..< len(rest) {
-		c := rest[i]
-		if !(('a' <= c && c <= 'z') || ('0' <= c && c <= '9') || c == '_') {
-			return rest[:i]
-		}
-	}
-	return rest
+	return status == .REFUSED ? detail : ""
 }
 
 @(private = "file")

@@ -278,6 +278,7 @@ MDK_PATCHES=(
   "$HERE/patches/mdk-local-signer.patch"
   "$HERE/patches/mdk-client-call-observer.patch"
   "$HERE/patches/mdk-hold-invite-media.patch"
+  "$HERE/patches/mdk-openbsd-host-tools.patch"
 )
 
 if [ ! -d "$MDK" ]; then
@@ -360,7 +361,7 @@ if [ "${1:-}" != sources ]; then
     # The app does not ship MDK's SDK. Test its patched ABI against a header
     # generated from this source, not the upstream release inventory.
     if [ "${1:-}" = test ]; then
-      version=$(bash crates/marmot-c/c-header.sh --print-version)
+      version=$(sed -n 's/^required=//p' crates/marmot-c/c-header.sh)
       if [ "$(cbindgen --version 2>/dev/null || :)" = "cbindgen $version" ]; then
         cbindgen=$(command -v cbindgen)
       else
@@ -370,10 +371,12 @@ if [ "${1:-}" != sources ]; then
           cargo install --locked --version "=$version" --root "$tools" cbindgen
         fi
       fi
+      # c-header.sh does the same, but only with the cbindgen on PATH.
       mkdir -p "$BUNDLE/include"
-      env "${RUST_ENV[@]}" RUSTC_BOOTSTRAP=1 "$cbindgen" \
-        --config crates/marmot-c/cbindgen.toml --crate marmot-c \
-        --output "$BUNDLE/include/marmot.h" crates/marmot-c
+      expanded="$MDK_CARGO_TARGET/marmot-c-expanded.rs"
+      env "${RUST_ENV[@]}" python3 -B scripts/check_c_binding_parity.py --write-expanded "$expanded"
+      "$cbindgen" --config crates/marmot-c/cbindgen.toml \
+        --output "$BUNDLE/include/marmot.h" "$expanded"
     fi
   )
   printf '%s\n' "$PATCHES_HASH" >"$BUNDLE/.mdk-patches"

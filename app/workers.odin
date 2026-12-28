@@ -963,16 +963,16 @@ send_job_execute :: proc(job: ^Send_Job, ids: ^[dynamic]string) -> marmot.Status
 
 @(private = "file")
 send_thread_available :: proc(job: ^Send_Job) -> (marmot.Status, bool) {
-	available: u8
+	placement: ^marmot.Thread_Reply_Context
 	status := marmot.thread_reply_context(
 		job.client,
 		job.account,
 		job.group,
 		job.thread,
-		&available,
-		nil,
+		&placement,
 	)
-	return status, available != 0
+	defer marmot.thread_reply_context_free(placement)
+	return status, placement != nil
 }
 
 @(private = "file")
@@ -1600,17 +1600,15 @@ send_poll_job :: proc(job: ^Op_Job, summary: ^^marmot.Send_Summary) -> (marmot.S
 	placement: ^marmot.Thread_Reply_Context
 	defer if placement != nil {marmot.thread_reply_context_free(placement)}
 	if string(job.target) != "" {
-		available: u8
 		status := marmot.thread_reply_context(
 			job.client,
 			job.account,
 			job.group,
 			job.target,
-			&available,
 			&placement,
 		)
 		if status != .OK {return status, false}
-		if available == 0 {return .OK, true}
+		if placement == nil {return .OK, true}
 	}
 	values: [6][4]cstring
 	tags: [6]marmot.Message_Tag
@@ -2712,6 +2710,7 @@ auth_nip46_login :: proc(job: ^Auth_Job) {
 		raw_data(ONBOARDING_RELAYS),
 		len(ONBOARDING_RELAYS),
 		nil,
+		0,
 		0,
 		&summary,
 	)

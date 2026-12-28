@@ -1,0 +1,24 @@
+diff --git a/scripts/check_c_binding_parity.py b/scripts/check_c_binding_parity.py
+index 511bbac29..2082779cd 100755
+--- a/scripts/check_c_binding_parity.py
++++ b/scripts/check_c_binding_parity.py
+@@ -386,6 +386,9 @@ def _clean_cargo_env(
+             and (host_prefix is None or not key.startswith(host_prefix))
+         )
+     }
++    # OpenBSD's packaged Rust predates this workspace. Its host tools need the
++    # unstable features the caller unlocks with these two.
++    keep = ("RUSTFLAGS", "RUSTC_BOOTSTRAP") if sys.platform.startswith("openbsd") else ()
+     for key in (
+         "RUSTFLAGS",
+         "CARGO_ENCODED_RUSTFLAGS",
+@@ -403,7 +406,8 @@ def _clean_cargo_env(
+         "PROFILE",
+         "NUM_JOBS",
+     ):
+-        env.pop(key, None)
++        if key not in keep:
++            env.pop(key, None)
+     if isolated_cache is not None:
+         env.update(
+             CARGO_TARGET_DIR=str(isolated_cache),
