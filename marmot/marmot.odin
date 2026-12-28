@@ -178,6 +178,10 @@ Status :: enum i32 {
 	RATCHET_TREE_BLOB_UPLOAD_FAILED              = 136,
 	EXTERNAL_SIGNER_UNANSWERED                   = 137,
 	PEER_PQ_KEY_UNCONFIRMED                      = 138,
+	NIP46_ACCOUNT_BOUND                          = 143,
+	NIP46_CLIENT_KEY_IN_USE                      = 144,
+	// A device-group call was refused; last_error is exactly the reason code.
+	REFUSED                                      = 145,
 }
 
 // Opaque runtime handle.
@@ -519,9 +523,10 @@ Chat_Notification_Settings :: struct {
 	has_muted_until_ms: bool, // unset means muted indefinitely
 	muted_until_ms:     i64,
 	updated_at_ms:      i64,
+	mode:               i32, // MarmotChatNotificationMode
 }
 
-#assert(size_of(Chat_Notification_Settings) == 48)
+#assert(size_of(Chat_Notification_Settings) == 56)
 
 // Selected names and avatars from the runtime, including unnamed DMs.
 Presentation_Text :: struct {
@@ -2144,7 +2149,8 @@ foreign lib {
 	nip46_pairing_offer :: proc(session: ^Nip46_Session, out_uri: ^cstring) -> Status ---
 	nip46_connect :: proc(session: ^Nip46_Session, out_user_hex: ^cstring) -> Status ---
 	nip46_export :: proc(session: ^Nip46_Session, out_json: ^cstring) -> Status ---
-	nip46_login :: proc(client: ^Client, session: ^Nip46_Session, default_relays: [^]cstring, default_len: uint, bootstrap_relays: [^]cstring, bootstrap_len: uint, inbox_relays: [^]cstring, inbox_len: uint, out: ^^Account_Summary) -> Status ---
+	// selected_relays_only: nonzero keeps the account off public indexers.
+	nip46_login :: proc(client: ^Client, session: ^Nip46_Session, default_relays: [^]cstring, default_len: uint, bootstrap_relays: [^]cstring, bootstrap_len: uint, inbox_relays: [^]cstring, inbox_len: uint, selected_relays_only: u8, out: ^^Account_Summary) -> Status ---
 	nip46_register :: proc(client: ^Client, account_ref: cstring, session: ^Nip46_Session) -> Status ---
 	// MDK persists login/register credentials and restores them during
 	// client_start; resume returns a handle to that restored session.
@@ -2365,7 +2371,8 @@ foreign lib {
 	// tags that name them (NIP-30 emoji). imeta tags are rejected.
 	send_tagged_media :: proc(client: ^Client, account_ref, group_id_hex: cstring, attachments: [^]Media_Attachment_Reference, attachments_len: uint, tags: [^]Message_Tag, tags_len: uint, caption: cstring, out: ^^Send_Summary) -> Status ---
 	send_thread_message :: proc(client: ^Client, account_ref, group_id_hex, parent_message_id, text: cstring, attachments: [^]Media_Attachment_Reference, attachments_len: uint, tags: [^]Message_Tag, tags_len: uint, out: ^^Send_Summary) -> Status ---
-	thread_reply_context :: proc(client: ^Client, account_ref, group_id_hex, parent_message_id: cstring, available: ^u8, out: ^^Thread_Reply_Context) -> Status ---
+	// OK with a nil out means the parent or its root is unavailable.
+	thread_reply_context :: proc(client: ^Client, account_ref, group_id_hex, parent_message_id: cstring, out: ^^Thread_Reply_Context) -> Status ---
 	thread_reply_context_free :: proc(out: ^Thread_Reply_Context) ---
 	// Sonar stickers. Packs, the kind-10031 installed list and asset
 	// downloads all live in MDK; `input` is a coordinate, naddr or pack link.
@@ -2460,8 +2467,8 @@ foreign lib {
 	folder_pending_sends :: proc(client: ^Client, account_ref: cstring, out: ^^String_List) -> Status ---
 
 	// Empty inbox_relays declares default_relays as the kind-10050 list too.
-	create_identity :: proc(client: ^Client, default_relays: [^]cstring, default_relays_len: uint, bootstrap_relays: [^]cstring, bootstrap_relays_len: uint, inbox_relays: [^]cstring, inbox_relays_len: uint, out: ^^Account_Summary) -> Status ---
-	login :: proc(client: ^Client, identity: cstring, default_relays: [^]cstring, default_relays_len: uint, bootstrap_relays: [^]cstring, bootstrap_relays_len: uint, inbox_relays: [^]cstring, inbox_relays_len: uint, out: ^^Account_Summary) -> Status ---
+	create_identity :: proc(client: ^Client, default_relays: [^]cstring, default_relays_len: uint, bootstrap_relays: [^]cstring, bootstrap_relays_len: uint, inbox_relays: [^]cstring, inbox_relays_len: uint, selected_relays_only: u8, out: ^^Account_Summary) -> Status ---
+	login :: proc(client: ^Client, identity: cstring, default_relays: [^]cstring, default_relays_len: uint, bootstrap_relays: [^]cstring, bootstrap_relays_len: uint, inbox_relays: [^]cstring, inbox_relays_len: uint, selected_relays_only: u8, out: ^^Account_Summary) -> Status ---
 }
 
 // Copy the thread-local error detail into an Odin string and release
@@ -2710,7 +2717,7 @@ App_Message_Record :: struct {
 	has_retention_expires_at:                                   bool,
 	retention_expires_at:                                       u64,
 	recorded_at, received_at:                                   u64,
-	has_moderation_grant, moderation_grant, invalidated:        bool,
+	invalidated, has_moderation_grant, moderation_grant:        bool,
 }
 App_Message_List :: struct {
 	items: [^]App_Message_Record,
@@ -2730,8 +2737,8 @@ foreign lib {
 }
 
 #assert(size_of(App_Message_Record) == 184)
-#assert(offset_of(App_Message_Record, has_moderation_grant) == 176)
-#assert(offset_of(App_Message_Record, invalidated) == 178)
+#assert(offset_of(App_Message_Record, invalidated) == 176)
+#assert(offset_of(App_Message_Record, has_moderation_grant) == 177)
 #assert(size_of(Group_App_Component) == 24)
 
 Timeline_Edit_Summary :: struct {

@@ -11,7 +11,7 @@ foreign _ {
 	@(private = "file", link_name = "marmot_deployment_neutral")
 	test_deployment :: proc(out: ^^marmot.Deployment) -> marmot.Status ---
 	@(private, link_name = "marmot_create_identity_with_profile")
-	restore_test_identity :: proc(client: ^marmot.Client, relays: [^]cstring, relays_len: uint, bootstrap: [^]cstring, bootstrap_len: uint, inbox: [^]cstring, inbox_len: uint, out: ^rawptr) -> marmot.Status ---
+	restore_test_identity :: proc(client: ^marmot.Client, relays: [^]cstring, relays_len: uint, bootstrap: [^]cstring, bootstrap_len: uint, inbox: [^]cstring, inbox_len: uint, selected_relays_only: u8, out: ^rawptr) -> marmot.Status ---
 	@(private, link_name = "marmot_identity_creation_result_free")
 	restore_test_identity_free :: proc(result: rawptr) ---
 }
@@ -78,6 +78,7 @@ test_client_reopen :: proc(
 			nil,
 			0,
 			nil,
+			0,
 			0,
 			&result,
 		)

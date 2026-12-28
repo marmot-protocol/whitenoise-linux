@@ -166,7 +166,7 @@ notes_open_adopts_existing_native_groups :: proc(t: ^testing.T) {
 	if client == nil {return}
 	defer marmot.client_free(client)
 	identity: rawptr
-	status := restore_test_identity(client, raw_data(relays), 1, nil, 0, nil, 0, &identity)
+	status := restore_test_identity(client, raw_data(relays), 1, nil, 0, nil, 0, 0, &identity)
 	if !testing.expect(t, status == .OK, marmot.last_error()) {return}
 	defer restore_test_identity_free(identity)
 	account := (^marmot.Account_Summary)(identity).label

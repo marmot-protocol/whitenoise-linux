@@ -220,27 +220,25 @@ thread_offline_retry_preflights_destination :: proc(t: ^testing.T) {
 	identity: rawptr
 	if !testing.expect_value(
 		t,
-		restore_test_identity(client, raw_data(relays), 1, nil, 0, nil, 0, &identity),
+		restore_test_identity(client, raw_data(relays), 1, nil, 0, nil, 0, 0, &identity),
 		marmot.Status.OK,
 	) {return}
 	defer restore_test_identity_free(identity)
 	account := string((^marmot.Account_Summary)(identity).label)
 	group :: "0203"
 	parent :: "0000000000000000000000000000000000000000000000000000000000000001"
-	available: u8 = 1
 	placement: ^marmot.Thread_Reply_Context
 	account_c := strings.clone_to_cstring(account, context.temp_allocator)
 	testing.expect_value(
 		t,
-		marmot.thread_reply_context(client, account_c, group, parent, &available, &placement),
+		marmot.thread_reply_context(client, account_c, group, parent, &placement),
 		marmot.Status.OK,
 	)
-	testing.expect_value(t, available, u8(0))
 	testing.expect(t, placement == nil)
 	marmot.thread_reply_context_free(placement)
 	testing.expect_value(
 		t,
-		marmot.thread_reply_context(client, account_c, "not-a-group-id", parent, &available, nil),
+		marmot.thread_reply_context(client, account_c, "not-a-group-id", parent, &placement),
 		marmot.Status.INVALID_HEX,
 	)
 	job := Timeline_Work {

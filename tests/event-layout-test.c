@@ -119,8 +119,13 @@ _Static_assert(offsetof(MarmotClientOptions, disable_public_avatar_acquisition) 
 _Static_assert(sizeof(MarmotClientOptions) == 48, "client options stride");
 _Static_assert(sizeof(MarmotGroupSystemEvent) == 104, "system event stride");
 _Static_assert(sizeof(MarmotAppMessageRecord) == 184, "raw message stride");
-_Static_assert(offsetof(MarmotAppMessageRecord, has_moderation_grant) == 176, "source authority");
-_Static_assert(offsetof(MarmotAppMessageRecord, invalidated) == 178, "invalidated event");
+_Static_assert(offsetof(MarmotAppMessageRecord, invalidated) == 176, "invalidated event");
+_Static_assert(offsetof(MarmotAppMessageRecord, has_moderation_grant) == 177, "source authority");
+_Static_assert(offsetof(MarmotAppMessageRecord, moderation_grant) == 178, "source grant");
+_Static_assert(sizeof(MarmotChatNotificationSettings) == 56, "chat notification settings stride");
+_Static_assert(MARMOT_STATUS_NIP46_ACCOUNT_BOUND == 143, "bound signer status");
+_Static_assert(MARMOT_STATUS_NIP46_CLIENT_KEY_IN_USE == 144, "signer key status");
+_Static_assert(MARMOT_STATUS_REFUSED == 145, "device group refusal status");
 _Static_assert(sizeof(MarmotGroupAppComponent) == 24, "component stride");
 _Static_assert(MARMOT_HOST_PERFORMANCE_OPERATION_LINUX_STARTUP_BEFORE_VAULT == 6,
                "host operation order");

@@ -973,6 +973,7 @@ import_identity_blocking :: proc(
 		uint(len(relays)),
 		nil,
 		0,
+		0,
 		&summary,
 	)
 	if status != .OK {

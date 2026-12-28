@@ -1,8 +1,8 @@
 diff --git a/crates/marmot-app/tests/relay_runtime.rs b/crates/marmot-app/tests/relay_runtime.rs
-index 62497e0b1..a8062bc05 100644
+index 820f9051f..85a421aec 100644
 --- a/crates/marmot-app/tests/relay_runtime.rs
 +++ b/crates/marmot-app/tests/relay_runtime.rs
-@@ -20036,6 +20036,193 @@ async fn delete_message_scrubs_locally_immediately_and_peer_scrubs_past_rollback
+@@ -19047,6 +19047,193 @@ async fn delete_message_scrubs_locally_immediately_and_peer_scrubs_past_rollback
      );
  }
  
@@ -196,21 +196,8 @@ index 62497e0b1..a8062bc05 100644
  #[path = "relay_runtime/attachment_retention.rs"]
  mod attachment_retention;
  
-diff --git a/crates/marmot-c/src/types/message.rs b/crates/marmot-c/src/types/message.rs
-index 8d8adc9e8..6b0ebb44f 100644
---- a/crates/marmot-c/src/types/message.rs
-+++ b/crates/marmot-c/src/types/message.rs
-@@ -38,6 +38,8 @@ c_mirror! {
-         copy recorded_at: u64,
-         /// Local wall-clock time when this device observed the delivery.
-         copy received_at: u64,
-+        /// Engine-derived source-state admin authority; absent means unknown.
-+        opt_copy has_moderation_grant/moderation_grant: bool,
-         /// True when this raw row is retained only as an invalidated
-         /// tombstone.
-         copy invalidated: bool,
 diff --git a/crates/marmot-uniffi/src/conversions/message.rs b/crates/marmot-uniffi/src/conversions/message.rs
-index 6f54f42e0..742c0685f 100644
+index 072ae2e89..9f4cd1669 100644
 --- a/crates/marmot-uniffi/src/conversions/message.rs
 +++ b/crates/marmot-uniffi/src/conversions/message.rs
 @@ -32,6 +32,8 @@ pub struct AppMessageRecordFfi {
@@ -272,10 +259,10 @@ index 6f54f42e0..742c0685f 100644
 +    }
 +}
 diff --git a/crates/storage-sqlite/src/app/timeline.rs b/crates/storage-sqlite/src/app/timeline.rs
-index b4615b3af..a302863b0 100644
+index 950ad854e..002b11fde 100644
 --- a/crates/storage-sqlite/src/app/timeline.rs
 +++ b/crates/storage-sqlite/src/app/timeline.rs
-@@ -969,7 +969,7 @@ impl SqliteAppStorage {
+@@ -974,7 +974,7 @@ impl SqliteAppStorage {
                              authority_context = ?3,
                              moderation_grant = CASE
                                  WHEN kind = 5 AND authority_state = 0 THEN moderation_grant
@@ -285,10 +272,10 @@ index b4615b3af..a302863b0 100644
                              END
                           WHERE group_id_hex = ?1 AND message_id_hex = ?2 AND authority_state != 2",
 diff --git a/crates/storage-sqlite/src/app/timeline/reports.rs b/crates/storage-sqlite/src/app/timeline/reports.rs
-index 6a5b925d4..82ce8cfe5 100644
+index 57bbb2247..a41c698d3 100644
 --- a/crates/storage-sqlite/src/app/timeline/reports.rs
 +++ b/crates/storage-sqlite/src/app/timeline/reports.rs
-@@ -286,7 +286,7 @@ impl SqliteAppStorage {
+@@ -310,7 +310,7 @@ impl SqliteAppStorage {
                      authority_context = ?3,
                      moderation_grant = CASE
                          WHEN kind = 5 AND authority_state = 0 THEN moderation_grant
@@ -298,7 +285,7 @@ index 6a5b925d4..82ce8cfe5 100644
                      END
                   WHERE group_id_hex = ?1 AND message_id_hex = ?2 AND authority_state != 2",
 diff --git a/crates/traits/src/reporting.rs b/crates/traits/src/reporting.rs
-index 66f20d714..66db2105f 100644
+index 93945040c..c6d47351e 100644
 --- a/crates/traits/src/reporting.rs
 +++ b/crates/traits/src/reporting.rs
 @@ -3,9 +3,16 @@ use serde::{Deserialize, Serialize};
@@ -319,7 +306,7 @@ index 66f20d714..66db2105f 100644
      matches!(
          kind,
          MARMOT_APP_EVENT_KIND_REVIEW | MARMOT_APP_EVENT_KIND_REMOVE
-@@ -158,6 +165,10 @@ mod tests {
+@@ -159,6 +166,10 @@ mod tests {
          assert!(!requires_source_authority(5));
          assert!(requires_source_authority(1985));
          assert!(requires_source_authority(4891));
