@@ -326,9 +326,28 @@ device_end_text :: proc(reason: marmot.Device_Link_End_Reason) -> string {
 	case .LINK_FAILED:
 		return tr("White Noise couldn't finish linking the device.")
 	case .UPDATE_OTHER_DEVICE:
-		return tr("Update White Noise on the other device and try again.")
+		// MDK also sends this when the other device is current but its device
+		// group keeps an older suite; that device's prompt says what to do.
+		return tr(
+			"Couldn't link this device. Check the request on the other device for what to do next. If White Noise is out of date there, update it and try again.",
+		)
 	}
 	return tr("Linking ended.")
+}
+
+// MDK names 0x0001 as missing only when this device's group was made before
+// post-quantum encryption and the new device asks with a post-quantum key
+// package. The group can't change suite, so this device has to reset its copy;
+// the next link then founds a new group from this device and keeps its key.
+@(private)
+device_group_outdated :: proc(state: ^marmot.Device_Link_Prompt_State) -> bool {
+	if state.tag != .CANNOT_LINK {return false}
+	missing := state.body.cannot_link
+	if missing.missing == nil {return false}
+	for capability in missing.missing[:missing.missing_len] {
+		if string(capability) == "mls_ciphersuite:0x0001" {return true}
+	}
+	return false
 }
 
 @(private = "file")
@@ -343,6 +362,11 @@ device_prompt_text :: proc(state: ^marmot.Device_Link_Prompt_State) -> string {
 	case .RATE_LIMITED:
 		return tr("Too many recent attempts. Try again later.")
 	case .CANNOT_LINK:
+		if device_group_outdated(state) {
+			return tr(
+				"Your linked devices were set up with an older encryption type. Updating White Noise doesn't change it.",
+			)
+		}
 		return tr(
 			"This device can't link because it doesn't support everything this profile needs.",
 		)
@@ -525,7 +549,7 @@ device_panel_attempt :: proc(profile: ^Device_Profile) -> ^marmot.New_Device_Lin
 	return attempt
 }
 
-@(private = "file")
+@(private)
 device_prepare_move :: proc(profile: ^Device_Profile) -> bool {
 	return(
 		device_roster_ready(profile) &&
@@ -1083,7 +1107,7 @@ device_warnings :: proc(profile: ^Device_Profile) {
 			)
 		}
 	}
-	if device_command_current(profile, {kind = .Reset}) {
+	if device_command_current(profile, {kind = .Reset}) && profile.view.link.device_group_stalled {
 		if nendo.box(nendo.id("DevicesStalled"))(device_notice(WARNING)) {
 			device_heading(tr("This device can't catch up with your other devices."))
 			settings_button("DeviceReset", tr("Reset and link again"), DANGER)
@@ -1633,7 +1657,26 @@ device_modal_approve :: proc(
 			)
 		}
 	case .CANNOT_LINK:
-		if missing := state.body.cannot_link; missing.missing != nil && missing.missing_len != 0 {
+		if device_group_outdated(state) {
+			device_copy(
+				tr(
+					"Reset the device list here, then start linking again on the new device. Your chats and keys stay on this device.",
+				),
+			)
+			// Any old device that is open can refuse the new request first.
+			device_copy(
+				tr(
+					"Close White Noise on your other linked devices first. Link them again afterwards, one at a time.",
+				),
+			)
+			settings_button(
+				"DeviceResetOutdated",
+				tr("Reset and link again"),
+				DANGER,
+				device_command_current(profile, {kind = .Reset}) ? .Enabled : .Disabled,
+			)
+		} else if missing := state.body.cannot_link;
+		   missing.missing != nil && missing.missing_len != 0 {
 			device_copy(tr("Missing capabilities:"))
 			for capability in missing.missing[:missing.missing_len] {device_copy(string(capability))}
 		}
@@ -2044,6 +2087,13 @@ handle_device_modal :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		}
 	case .Approve:
 		prompt := device_panel_prompt(ui, profile)
+		if prompt != nil &&
+		   device_group_outdated(&prompt.state) &&
+		   device_command_current(profile, {kind = .Reset}) &&
+		   clicked("DeviceResetOutdated") {
+			confirm_ask(ui, .Reset_Devices, "", account_label(ui, profile.account))
+			return
+		}
 		if !device_can_decline(prompt) {
 			if close || escape {devices_put_away(ui)}
 			return

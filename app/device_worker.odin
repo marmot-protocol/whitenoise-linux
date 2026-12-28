@@ -208,7 +208,16 @@ device_command_current :: proc(profile: ^Device_Profile, command: Device_Command
 	case .Dismiss_Sibling:
 		return link_ready && device_find_move_sibling(profile, command.move_id, command.slot)
 	case .Reset:
-		return link_ready && link != nil && link.device_group_stalled
+		if !link_ready || link == nil {return false}
+		if link.device_group_stalled {return true}
+		// MDK keeps a refusal for 10 minutes. One from before this device joined
+		// its current group says nothing about that group.
+		own := device_own_slot(profile)
+		for &prompt in link.prompts[:link.prompts_len] {
+			if device_group_outdated(&prompt.state) &&
+			   (own == nil || prompt.requested_at >= own.linked_at) {return true}
+		}
+		return false
 	case .Check_Sign_Ins:
 		return true
 	case .Answer_Sign_In:
@@ -272,11 +281,15 @@ device_mutate :: proc(job: ^Device_Job, account: cstring) {
 		if job.status != .OK {
 			job.detail = marmot.last_error()
 			if device_refusal(job.status, job.detail) != "key_package_not_published" {break}
-			delete(job.detail); job.detail = ""
 			if out^ != nil {marmot.device_link_snapshot_free(out^); out^ = nil}
 			relays: u64
-			job.status = marmot.rotate_key_package(client, account, &relays)
-			if job.status == .OK {job.status = marmot.start_device_link(client, account, out)}
+			status := marmot.rotate_key_package(client, account, &relays)
+			if status != .OK {
+				device_rotation_failed(job, status, marmot.last_error())
+				break
+			}
+			delete(job.detail); job.detail = ""
+			job.status = marmot.start_device_link(client, account, out)
 		}
 	case .Confirm:
 		job.status = marmot.confirm_device_link_match(client, account, out)
@@ -393,8 +406,22 @@ device_mutate :: proc(job: ^Device_Job, account: cstring) {
 	}
 }
 
+// Record why the key package rotation inside Start failed. A busy device
+// group can delay the rotation's own announcement; the package is then still
+// held back, so the refusal that led here stays the reason. Takes `detail`.
+@(private)
+device_rotation_failed :: proc(job: ^Device_Job, status: marmot.Status, detail: string) {
+	if strings.contains(detail, "key package is not announced in the device group yet") {
+		delete(detail)
+		return
+	}
+	delete(job.detail)
+	job.status, job.detail = status, detail
+}
+
+// `grouped`: this device already belongs to a device group.
 @(private = "file")
-device_action_error :: proc(command: Device_Action, reason: string) -> string {
+device_action_error :: proc(command: Device_Action, reason: string, grouped: bool) -> string {
 	switch reason {
 	case "unknown_prompt", "link_expired":
 		return tr("This request is no longer active.")
@@ -409,6 +436,14 @@ device_action_error :: proc(command: Device_Action, reason: string) -> string {
 	case .None:
 		return ""
 	case .Start:
+		// MDK holds back this device's first post-quantum key package until its
+		// group has had 15 minutes to learn that the device supports it. With
+		// no group nothing is held back: the relays didn't take the package.
+		if grouped && reason == "key_package_not_published" {
+			return tr(
+				"This device isn't ready to link yet. Keep White Noise open for 15 minutes and try again.",
+			)
+		}
 		return tr("Couldn't start linking. Please try again.")
 	case .Confirm:
 		return tr("Couldn't confirm the emoji code. Please try again.")
@@ -631,7 +666,7 @@ devices_drain :: proc(ui: ^Ui_State, client: ^marmot.Client, live: ^Live) {
 		   profile.dirty & parts == {} &&
 		   !device_command_current(profile, profile.queued) {
 			profile.action_error = strings.clone(
-				device_action_error(profile.queued.kind, ""),
+				device_action_error(profile.queued.kind, "", false),
 				reload_allocator(),
 			)
 			profile.dirty += parts
@@ -679,19 +714,22 @@ device_finish :: proc(ui: ^Ui_State, profile: ^Device_Profile, job: ^Device_Job)
 			profile.known -= {.Roster, .Started_Fresh} + DEVICE_COUNTS
 			profile.dirty += DEVICE_COUNTS
 			delete(profile.deferred_name); profile.deferred_name = ""
-			devices_show(ui, .New)
+			// After an outdated-group refusal the new device asks again and this
+			// one approves, so that this device founds the new group.
+			approving := d.panel == .Approve && d.panel_account == job.account
+			devices_show(ui, approving ? .Add : .New)
 			if job.status != .OK {
 				profile.action_error = strings.clone(
-					tr(
-						"The device list was reset, but the key package couldn't be published. Start linking to try again.",
-					),
+					approving ? tr("The device list was reset, but this device's key package couldn't be published. Check your relay settings.") : tr("The device list was reset, but the key package couldn't be published. Start linking to try again."),
 				)
 			}
 			return
 		}
 		if job.status != .OK {
 			if job.command.kind == .Check_Sign_Ins {profile.first_import = false}
-			profile.action_error = strings.clone(device_action_error(job.command.kind, reason))
+			profile.action_error = strings.clone(
+				device_action_error(job.command.kind, reason, device_prepare_move(profile)),
+			)
 			return
 		}
 		if job.command.kind == .Link && job.command.own_name != "" {

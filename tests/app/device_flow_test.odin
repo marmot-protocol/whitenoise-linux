@@ -369,6 +369,214 @@ device_test_click :: proc(t: ^testing.T, ui: ^Ui_State, client: ^marmot.Client, 
 }
 
 @(test)
+devices_outdated_group_prompt :: proc(t: ^testing.T) {
+	if !test_isolated() {return}
+	context.allocator = runtime.default_context().allocator
+	ui: Ui_State
+	memory: []u8
+	old := device_test_ui(&ui, &memory)
+	defer device_test_finish(&ui, memory, old)
+	profile := device_current(&ui)
+	profile.known = {.Link, .Roster}
+	prompt := marmot.Device_Link_Prompt {
+		prompt_id = "opaque-request",
+		state = {tag = .CANNOT_LINK},
+	}
+	link := marmot.Device_Link_Snapshot {
+		prompts     = &prompt,
+		prompts_len = 1,
+	}
+	profile.view.link = &link
+	defer profile.view.link = nil
+	settings_open(&ui, nil, .Devices)
+
+	// The suite can come with other gaps; the way out is the same.
+	cases := [?]struct {
+		missing:  []cstring,
+		outdated: bool,
+	} {
+		{{"mls_ciphersuite:0x0001"}, true},
+		{{"mls_ciphersuite:0x0001", "app_component:0x8011"}, true},
+		{{"mls_ciphersuite:0x0020"}, false},
+		{{"app_component:0x8011"}, false},
+		{{}, false},
+	}
+	for c in cases {
+		prompt.state.body.cannot_link = {raw_data(c.missing), len(c.missing)}
+		devices_present(&ui, true)
+		testing.expect_value(t, ui.devices.panel, Device_Panel.Approve)
+		text: string
+		for _ in 0 ..< 2 {text = device_test_frame(&ui)}
+		testing.expect_value(t, strings.contains(text, "older encryption type"), c.outdated)
+		testing.expect_value(
+			t,
+			strings.contains(text, "Updating White Noise doesn't change it"),
+			c.outdated,
+		)
+		testing.expect_value(t, nendo.element(nendo.id("DeviceResetOutdated")).found, c.outdated)
+		testing.expect_value(t, device_command_current(profile, {kind = .Reset}), c.outdated)
+		// The device can still sync; only a stalled one shows the roster notice.
+		testing.expect(t, !strings.contains(text, "can't catch up"))
+		testing.expect_value(
+			t,
+			strings.contains(text, "Missing capabilities:"),
+			!c.outdated && len(c.missing) > 0,
+		)
+		if c.outdated {
+			testing.expect(t, !strings.contains(text, "mls_ciphersuite"))
+			testing.expect(t, !strings.contains(text, "app_component"))
+		}
+		testing.expect(t, nendo.element(nendo.id("DeviceDecline")).found)
+		devices_close(&ui)
+	}
+
+	missing := [?]cstring{"mls_ciphersuite:0x0001"}
+	prompt.state.body.cannot_link = {raw_data(missing[:]), len(missing)}
+
+	// A refusal from before this device joined its current group is not about
+	// that group, and stale link data can't confirm one.
+	own := marmot.Linked_Device {
+		slot_id_hex    = "own",
+		is_this_device = true,
+		linked_at      = 100,
+	}
+	roster := marmot.Linked_Device_List{&own, 1}
+	profile.view.roster = &roster
+	defer profile.view.roster = nil
+	prompt.requested_at = 99
+	testing.expect(t, !device_command_current(profile, {kind = .Reset}))
+	devices_present(&ui, true)
+	for _ in 0 ..< 2 {device_test_frame(&ui)}
+	device_test_click(t, &ui, nil, "DeviceResetOutdated")
+	testing.expect_value(t, ui.confirm.kind, Confirm_Kind.None)
+	devices_close(&ui)
+	prompt.requested_at = 100
+	testing.expect(t, device_command_current(profile, {kind = .Reset}))
+	profile.stale += {.Link}
+	testing.expect(t, !device_command_current(profile, {kind = .Reset}))
+	profile.stale -= {.Link}
+
+	for status in ([?]marmot.Status{.RUNTIME, .OK, .PUBLISH}) {
+		profile.view.link = &link
+		profile.known += {.Link, .Roster}
+		devices_present(&ui, true)
+		for _ in 0 ..< 2 {device_test_frame(&ui)}
+		device_test_click(t, &ui, nil, "DeviceResetOutdated")
+		testing.expect_value(t, ui.confirm.kind, Confirm_Kind.Reset_Devices)
+		testing.expect_value(t, device_busy(profile), Device_Action.None)
+		run_confirm(&ui, nil)
+		testing.expect_value(t, device_busy(profile), Device_Action.Reset)
+
+		fresh: marmot.Device_Link_Snapshot
+		job := Device_Job {
+			active      = true,
+			generation  = ui.devices.generation,
+			incarnation = profile.incarnation,
+			account     = profile.account,
+			command     = profile.queued,
+			status      = status,
+		}
+		profile.queued = {}
+		// .RUNTIME: MDK refused the reset. .PUBLISH: it reset, then the relays
+		// didn't take the new key package.
+		if status != .RUNTIME {job.reads, job.data.link = {.Link}, &fresh}
+		device_apply(&ui.devices, profile, &job)
+		device_finish(&ui, profile, &job)
+		device_command_free(&job.command)
+		testing.expect_value(t, ui.devices.panel, status == .RUNTIME ? Device_Panel.Approve : .Add)
+		text: string
+		for _ in 0 ..< 2 {text = device_test_frame(&ui)}
+		testing.expect_value(
+			t,
+			strings.contains(text, "Couldn't reset the device list"),
+			status == .RUNTIME,
+		)
+		testing.expect_value(
+			t,
+			strings.contains(text, "key package couldn't be published"),
+			status == .PUBLISH,
+		)
+		if status != .RUNTIME {
+			// Starting here would found the group from the new device instead.
+			testing.expect(t, strings.contains(text, "Linking starts on the new device"))
+			testing.expect(t, !nendo.element(nendo.id("DeviceStart")).found)
+			testing.expect(t, !device_command_current(profile, {kind = .Reset}))
+		}
+		profile.view.link = nil
+		devices_close(&ui)
+	}
+}
+
+@(test)
+devices_start_refusal :: proc(t: ^testing.T) {
+	if !test_isolated() {return}
+	context.allocator = runtime.default_context().allocator
+	ui: Ui_State
+	memory: []u8
+	old := device_test_ui(&ui, &memory)
+	defer device_test_finish(&ui, memory, old)
+	profile := device_current(&ui)
+	profile.known = {.Link, .Roster}
+
+	own := marmot.Linked_Device {
+		slot_id_hex    = "own",
+		is_this_device = true,
+		label          = "Phone",
+	}
+	group := marmot.Linked_Device_List{&own, 1}
+	no_group: marmot.Linked_Device_List
+	defer profile.view.roster = nil
+
+	HELD :: "key_package_not_published"
+	UNANNOUNCED :: "marmot runtime error: key package is not announced in the device group yet"
+	OFFLINE :: "marmot runtime error: relay unreachable"
+	cases := [?]struct {
+		kind:     Device_Action,
+		detail:   string,
+		// Why the rotation inside Start failed, if it did.
+		rotation: string,
+		roster:   ^marmot.Linked_Device_List,
+		waiting:  bool,
+	} {
+		{.Start, HELD, "", &group, true},
+		{.Start, HELD, UNANNOUNCED, &group, true},
+		{.Start, HELD, OFFLINE, &group, false},
+		// Nothing is held back without a group: the relays refused it.
+		{.Start, HELD, "", &no_group, false},
+		{.Start, OFFLINE, "", &group, false},
+		{.Start, "", "", &group, false},
+		{.Confirm, HELD, "", &group, false},
+	}
+	for c in cases {
+		profile.view.roster = c.roster
+		devices_show(&ui, .New)
+		profile.dirty = {}
+		job := Device_Job {
+			active = true,
+			account = profile.account,
+			generation = ui.devices.generation,
+			incarnation = profile.incarnation,
+			command = {kind = c.kind},
+			status = c.detail == HELD ? .REFUSED : .RUNTIME,
+			detail = strings.clone(c.detail),
+		}
+		defer delete(job.detail)
+		if c.rotation != "" {
+			device_rotation_failed(&job, .RUNTIME, strings.clone(c.rotation))
+		}
+		device_finish(&ui, profile, &job)
+		text: string
+		for _ in 0 ..< 2 {text = device_test_frame(&ui)}
+		testing.expect_value(t, strings.contains(text, "isn't ready to link yet"), c.waiting)
+		testing.expect_value(
+			t,
+			strings.contains(text, "Couldn't start linking."),
+			c.kind == .Start && !c.waiting,
+		)
+	}
+}
+
+@(test)
 devices_pairing_projection :: proc(t: ^testing.T) {
 	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
