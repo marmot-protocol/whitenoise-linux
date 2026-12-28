@@ -342,8 +342,8 @@ cpu_poll :: #force_inline proc(nes: ^Nes) {
 	c.irq_now = c.p & FLAG_I == 0 && (nes.apu.frame_irq || nes.apu.dmc.irq || nes.cart.irq)
 }
 
-// Runs one instruction (or one idle cycle when jammed), then any OAM DMA it
-// started and any interrupt it let through.
+// Runs one instruction (or one idle cycle when jammed), then any interrupt it
+// let through.
 cpu_step :: proc(nes: ^Nes) {
 	c := &nes.cpu
 	if c.jammed {
@@ -351,11 +351,7 @@ cpu_step :: proc(nes: ^Nes) {
 		return
 	}
 	execute(nes, fetch(nes))
-	poll := c.nmi_ready || c.irq_ready
-	if nes.dma_pending {
-		oam_dma(nes)
-	}
-	if poll && !c.jammed {
+	if (c.nmi_ready || c.irq_ready) && !c.jammed {
 		interrupt(nes)
 	}
 }

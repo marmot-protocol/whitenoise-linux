@@ -62,6 +62,13 @@ Noise :: struct {
 	lfsr:   u16,
 }
 
+Dmc_Dma :: enum u8 {
+	Idle,
+	Halt,
+	Dummy,
+	Get,
+}
+
 Dmc :: struct {
 	irq_on:    bool,
 	loop:      bool,
@@ -78,6 +85,8 @@ Dmc :: struct {
 	length:    u16,
 	addr:      u16,
 	remaining: u16, // bytes left to fetch
+	dma:       Dmc_Dma,
+	delay:     u8,
 }
 
 Apu :: struct {
@@ -279,11 +288,16 @@ apu_write :: proc(nes: ^Nes, addr: u16, v: u8) {
 		if v & 0x08 == 0 {
 			a.noise.length = 0
 		}
+		dmc_delay := u8(3) if cycle_is_get(nes.cpu.cycles) else 2
 		if v & 0x10 == 0 {
-			a.dmc.remaining = 0
+			if a.dmc.remaining > 0 {
+				a.dmc.remaining = 0
+				a.dmc.delay = dmc_delay
+			}
 		} else if a.dmc.remaining == 0 {
 			a.dmc.addr = a.dmc.start
 			a.dmc.remaining = a.dmc.length
+			a.dmc.delay = 0 if a.dmc.full else dmc_delay
 		}
 		a.dmc.irq = false
 	case 0x4017:
@@ -330,11 +344,11 @@ apu_status :: proc(a: ^Apu) -> u8 {
 // A sample byte arrives from the DMC's DMA.
 apu_dmc_fill :: proc(a: ^Apu, v: u8) {
 	d := &a.dmc
+	d.buffer = v
+	d.full = true
 	if d.remaining == 0 {
 		return
 	}
-	d.buffer = v
-	d.full = true
 	d.addr += 1
 	if d.addr == 0 {
 		d.addr = 0x8000
@@ -343,10 +357,13 @@ apu_dmc_fill :: proc(a: ^Apu, v: u8) {
 	if d.remaining > 0 {
 		return
 	}
+	d.addr = d.start
 	if d.loop {
-		d.addr = d.start
 		d.remaining = d.length
-	} else if d.irq_on {
+		return
+	}
+	d.delay = 3
+	if d.irq_on {
 		d.irq = true
 	}
 }
@@ -383,6 +400,12 @@ apu_step :: proc(nes: ^Nes) {
 		n.timer -= 1
 	}
 	d := &a.dmc
+	if d.delay > 0 {
+		d.delay -= 1
+		if d.delay == 0 {
+			dmc_request(d)
+		}
+	}
 	if d.timer == 0 {
 		d.timer = d.period - 1
 		dmc_clock(d)
@@ -602,5 +625,19 @@ dmc_clock :: proc(d: ^Dmc) {
 	if d.full {
 		d.shift = d.buffer
 		d.full = false
+		if d.remaining > 0 || d.delay > 0 {
+			d.dma = .Halt
+		}
+	}
+}
+
+@(private = "file")
+dmc_request :: proc(d: ^Dmc) {
+	if d.remaining > 0 {
+		if d.dma == .Idle {
+			d.dma = .Halt
+		}
+	} else if d.dma != .Get {
+		d.dma = .Idle
 	}
 }
