@@ -121,11 +121,13 @@ again. Every native run still runs every test. The Android and Flatpak jobs
 start beside the native job, and signing waits for all three.
 
 Each job replaces its own snapshot after it succeeds if `DEPS_PIN`, `patches/`,
-an SDK or package recipe, or `svg-decoder/Cargo.lock` changed. A `develop` push
-that touches those files runs the jobs right away and signs nothing. If a
-snapshot cannot be restored, the job warns and builds from a blank worker. If a
-restored snapshot breaks the build, run the workflow by hand with `cold`
-selected to replace it.
+an SDK or package recipe, or `svg-decoder/Cargo.lock` changed. The Flatpak job
+also replaces its snapshot when the SDK image it builds in changes. A `develop`
+push that touches those files runs the jobs right away and signs nothing. If a
+snapshot cannot be restored, the job warns and builds from a blank worker.
+Restore times vary by host, so a job starts three workers, keeps the first one
+ready, and deletes the others. If a restored snapshot breaks the build, run the
+workflow by hand with `cold` selected to replace it.
 
 The key needs `snapshot.read` to start from a snapshot and `snapshot.write` to
 replace one. Production releases never use them. Workers use Boat's `large`

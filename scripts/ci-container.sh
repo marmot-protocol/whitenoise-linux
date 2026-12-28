@@ -34,7 +34,8 @@ case "${1:-}" in
       flatpak)
         image=ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08
         # Keep the installed SDK with the machine, like the crates above.
-        args+=(--privileged -v wn-flatpak:/root/.local/share/flatpak)
+        # The image carries the SDK under a moving tag, so look for a newer one.
+        args+=(--privileged --pull=newer -v wn-flatpak:/root/.local/share/flatpak)
         ;;
       *)
         echo "Unknown CI container: $kind" >&2
