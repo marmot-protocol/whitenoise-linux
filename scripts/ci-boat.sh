@@ -25,6 +25,50 @@ hydrated() {
   done
 }
 
+# Some hosts restore the same snapshot in 40 seconds, others in two minutes.
+# Start three workers, keep the first one ready, and delete the others.
+race() {
+  local n pid running pids=() winner='' deadline=$((SECONDS + 420))
+  rm -f "$state"/racer-*
+  for n in 1 2 3; do
+    # Bash ignores set -e in a function called from "if". Chain every step.
+    "$cli" "${new[@]}" --from "$WN_BOAT_SNAPSHOT" >"$state/racer-$n.jsonl" &&
+      hydrated "$(jq -r 'select(.event == "ready") | .id' "$state/racer-$n.jsonl")" &&
+      touch "$state/racer-$n.won" &
+    pids+=("$!")
+  done
+  while [[ -z $winner ]] && ((SECONDS < deadline)); do
+    running=$(jobs -rp)
+    for n in 1 2 3; do
+      if [[ -z $winner && -e $state/racer-$n.won ]]; then winner=$n; fi
+    done
+    if [[ -z $running ]]; then break; fi
+    sleep 1
+  done
+  for pid in "${pids[@]}"; do
+    pkill -P "$pid" 2>/dev/null || true
+    kill "$pid" 2>/dev/null || true
+  done
+  wait || true
+  if [[ -n $winner ]]; then
+    mv "$state/racer-$winner.jsonl" "$receipt"
+    cat "$receipt"
+  fi
+  delete_workers "$state"/racer-*.jsonl || true
+  [[ -n $winner ]]
+}
+
+# Delete every worker named in these receipts, then forget it.
+delete_workers() {
+  local file id failed=0
+  for file in "$@"; do
+    if [[ ! -s $file ]]; then continue; fi
+    id=$(jq -r 'select(.event == "created") | .id' "$file")
+    if [[ -z $id ]] || "$cli" delete "$id" --yes --json; then rm -f "$file"; else failed=1; fi
+  done
+  return "$failed"
+}
+
 if [[ $op == start ]]; then
   kind=${1:?Expected a build environment}
   size=${2:-large}
@@ -41,15 +85,10 @@ if [[ $op == start ]]; then
   if [[ -n ${WN_BOAT_SNAPSHOT:-} && ${WN_BOAT_COLD:-} == true ]]; then
     "$cli" "${new[@]}" | tee "$receipt"
   elif [[ -n ${WN_BOAT_SNAPSHOT:-} ]]; then
-    if "$cli" "${new[@]}" --from "$WN_BOAT_SNAPSHOT" | tee "$receipt" &&
-      id=$(jq -er 'select(.event == "ready") | .id' "$receipt") && hydrated "$id"; then
+    if race; then
       touch "$state/warm"
     else
       echo "::warning::Could not start from Boat snapshot $WN_BOAT_SNAPSHOT. Building from blank."
-      if [[ -s $receipt ]]; then
-        id=$(jq -r 'select(.event == "created") | .id' "$receipt")
-        if [[ -n $id ]]; then "$cli" delete "$id" --yes --json; fi
-      fi
       "$cli" "${new[@]}" | tee "$receipt"
     fi
   else
@@ -58,10 +97,8 @@ if [[ $op == start ]]; then
 fi
 
 if [[ $op == stop ]]; then
-  if [[ -s $receipt ]]; then
-    id=$(jq -r 'select(.event == "created") | .id' "$receipt")
-    if [[ -n $id ]]; then "$cli" delete "$id" --yes --json; fi
-  fi
+  # A racer still listed here is one that could not be deleted earlier.
+  delete_workers "$receipt" "$state"/racer-*.jsonl
   exit 0
 fi
 
@@ -116,8 +153,10 @@ case "$op" in
   save)
     # Replace the snapshot when the inputs that decide a warm start changed.
     name=${WN_BOAT_SNAPSHOT:?Expected a snapshot name}
-    key=$(git ls-tree -r HEAD -- DEPS_PIN patches packaging/{ci,android,flatpak} svg-decoder/Cargo.lock \
-      scripts/android-{deps,sdk}.sh scripts/staging-flatpak.sh scripts/ci-container.sh scripts/ci-mtimes.py |
+    # An untagged image is one that a newer Flatpak SDK image replaced.
+    images=$("$cli" ssh "$id" -- "podman images --digests --format '{{.Digest}}' ghcr.io/flathub-infra/flatpak-github-actions")
+    key=$({ echo "$images"; git ls-tree -r HEAD -- DEPS_PIN patches packaging/{ci,android,flatpak} svg-decoder/Cargo.lock \
+      scripts/android-{deps,sdk}.sh scripts/staging-flatpak.sh scripts/ci-container.sh scripts/ci-mtimes.py; } |
       sha256sum | cut -d' ' -f1)
     if [[ $("$cli" ssh "$id" -- 'cat wn-warm-key 2>/dev/null || true') == "$key" ]]; then
       echo "Boat snapshot $name already matches these dependencies."
@@ -125,10 +164,16 @@ case "$op" in
     fi
     printf 'bash scripts/ci-container.sh stop\n' >"$state/stop.sh"
     WN_BOAT_HOST_STEP=1 bash "$0" run "$state/stop.sh"
+    # Restoring takes time in proportion to size. Drop outputs that every run
+    # makes again, and the Rust manuals (66,000 files).
     "$cli" ssh "$id" -- "set -e
+      rm -rf wn-ci/build/{flatpak,flatpak-repo,odin-test-cache} wn-ci/build/{,flatpak-app/build/}app{,.link.stamp}
+      rm -rf {.local/share/containers/storage/volumes/*/_data,wn-ci/build/flatpak-app/build/rustup}/toolchains/*/share/doc
+      podman image prune -f
       rm -rf wn-runner-temp wn-ci/nightly-output wn-ci/AppDir wn-ci/*.AppImage wn-ci/linuxdeploy wn-ci/appimagetool
       echo $key >wn-warm-key
-      python3 wn-ci/scripts/ci-mtimes.py record wn-mtimes wn-ci .local/share/containers/storage/volumes
+      shopt -s nullglob # Flatpak's volume has no Cargo files.
+      python3 wn-ci/scripts/ci-mtimes.py record wn-mtimes wn-ci .local/share/containers/storage/volumes/wn-*-*
       sync"
     "$cli" snapshot "$id" "$name" --json
     ;;
