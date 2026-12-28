@@ -3,6 +3,7 @@ package main
 import "core:fmt"
 import "core:mem"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 import "core:sync"
 import "core:thread"
@@ -1382,6 +1383,20 @@ error_handler :: proc(errorData: nendo.Error) {
 	   errorData.kind == .Text_Measurement_Capacity_Exceeded ||
 	   errorData.kind == .Hash_Map_Capacity_Exceeded {
 		layout_overflow = true
+		return
+	}
+	if errorData.kind == .Internal_Error {
+		loc := errorData.location
+		fmt.eprintfln(
+			"nendo: %v: %s Index %d, length %d, in %s (%s:%d).",
+			errorData.kind,
+			errorData.text,
+			errorData.index,
+			errorData.length,
+			loc.procedure,
+			filepath.base(loc.file_path),
+			loc.line,
+		)
 		return
 	}
 	fmt.eprintfln("nendo: %v: %s", errorData.kind, errorData.text)

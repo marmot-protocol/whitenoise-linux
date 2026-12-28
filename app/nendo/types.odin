@@ -29,6 +29,8 @@
 // Linux authors, with White Noise's own fixes and an Odin-shaped API.
 package nendo
 
+import "base:runtime"
+
 Vector2 :: [2]f32
 Color :: [4]f32
 
@@ -405,9 +407,11 @@ Error_Kind :: enum u8 {
 }
 
 Error :: struct {
-	kind:      Error_Kind,
-	text:      string,
-	user_data: rawptr,
+	kind:          Error_Kind,
+	text:          string,
+	user_data:     rawptr,
+	index, length: i32,
+	location:      runtime.Source_Code_Location,
 }
 
 Error_Handler :: struct {
