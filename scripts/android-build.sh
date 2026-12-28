@@ -167,7 +167,7 @@ build_native() {
   "$AR" rcs "$OUT/libwnmath.a" "$OUT/math-shim.o"
   odin_object math-decoder math
   "$CXX" "$OUT/math.o" "$OUT/libwnmath.a" $(pkg-config --libs cairo) \
-    "${LDFLAGS[@]}" -lm -o "$OUT/wn-math"
+    "${LDFLAGS[@]}" -landroid -lm -o "$OUT/wn-math"
 }
 
 package_apk() {
