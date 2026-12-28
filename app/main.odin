@@ -884,6 +884,7 @@ main :: proc() {
 @(private)
 app_main :: proc() {
 	update_hooks() // Velopack install/update hooks exit inside; must run first
+	heap_limit_retention()
 	// Relay sockets can close during a write. Let the runtime handle EPIPE.
 	when ODIN_OS != .Windows {
 		libc.signal(libc.int(posix.SIGPIPE), transmute(proc "c" (_: libc.int))libc.SIG_IGN)
@@ -2206,6 +2207,7 @@ app_main :: proc() {
 			// worker events wake immediately; timers poll at most 4 Hz.
 			// A hidden window has nothing to present, so it always sleeps.
 			if !shot && !frame_input && (frame_idle() || !visible) {
+				heap_trim_when_idle()
 				wait_start := time.tick_now()
 				defer local_timing_end(.linux_frame_idle_wait, wait_start)
 				rl.Wait(
