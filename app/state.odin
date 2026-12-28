@@ -1137,6 +1137,7 @@ Ui_State :: struct {
 	pal_source_focus:                      Focus,
 	pal_input:                             [dynamic]u8,
 	pal_sel:                               int, // highlighted row in pal_hits
+	pal_recent:                           [dynamic; 5]Cmd, // newest first
 	pal_hits:                              [dynamic]int, // indices into COMMANDS
 	confirm:                               Confirm, // pending destructive action; .kind None = closed
 	link_open:                             bool, // external-link guard modal
