@@ -142,6 +142,7 @@ message_free :: proc(msg: Msg_Ui) {
 		mem.zero_slice(transmute([]u8)value)
 		delete(value)
 	}
+	delete(msg.shared_urls)
 	blocks_free(msg.blocks)
 	for secret in msg.secrets {
 		blocks_free(secret.blocks)

@@ -7,8 +7,10 @@ import "core:strings"
 import "nendo"
 import rl "sdlrl"
 
+// Context actions need just the first link. Chat info collects web destinations
+// from the same visible runs without fetching previews or opening links.
 @(private)
-message_link :: proc(msg: Msg_Ui) -> Inline_Link {
+message_link :: proc(msg: Msg_Ui, urls: ^[dynamic]string = nil) -> Inline_Link {
 	for block in msg.blocks {
 		switch block.kind {
 		case .Code, .Math, .Rule:
@@ -19,25 +21,37 @@ message_link :: proc(msg: Msg_Ui) -> Inline_Link {
 						cell,
 						block.cell_fonts[r][c],
 						block.cell_links[r][c][:],
+						urls,
 					); link.url != "" {return link}
 				}
 			}
 		case .Para, .Quote, .Heading, .List_Item, .Image:
-			if link := first_body_link(block.text, block.fonts, block.links[:]);
+			if link := first_body_link(block.text, block.fonts, block.links[:], urls);
 			   link.url != "" {return link}
 		}
 	}
 	if len(msg.blocks) == 0 {
-		cover, _ := hidden_message(msg.body)
-		return first_body_link(cover, "", nil)
+		cover, secret := hidden_message(msg.body)
+		// A decoded cover is temporary; the timeline normally stores it in blocks.
+		if urls != nil && secret != "" {return {}}
+		return first_body_link(cover, "", nil, urls)
 	}
 	return {}
 }
 
 @(private = "file")
-first_body_link :: proc(text, fonts: string, links: []Inline_Link) -> Inline_Link {
+first_body_link :: proc(
+	text, fonts: string,
+	links: []Inline_Link,
+	urls: ^[dynamic]string,
+) -> Inline_Link {
 	for link in body_link_runs(text, fonts, links, 0, .Text) {
-		if link.url != "" {return link}
+		if link.url == "" {continue}
+		if urls == nil {return link}
+		if !link.policy.in_app &&
+		   (strings.has_prefix(link.url, "https://") || strings.has_prefix(link.url, "http://")) {
+			append(urls, link.url)
+		}
 	}
 	return {}
 }
