@@ -200,6 +200,17 @@ awk '
   }
   END {exit bad}
 ' "$HERE"/tests/app/*.odin >&2
+awk '
+  FNR == 1 { joined = 0 }
+  { sub("//.*", "") }
+  !NF { next }
+  /(&&|[|][|]|[?:])[[:space:](!]*nendo[.](box|virtual_rows)[(]/ || (joined && /^[[:space:](!]*nendo[.](box|virtual_rows)[(]/) {
+    print FILENAME ":" FNR ": nest this in its own if; its deferred close runs even when the condition skips it"
+    bad = 1
+  }
+  { joined = /(&&|[|][|]|[?])[[:space:](!]*$/ }
+  END {exit bad}
+' "$HERE"/app/*.odin >&2
 if [ -n "${WN_ODIN_TEST_BUILD_KEY:-}" ]; then
   source "$HERE/scripts/build-cache.sh"
   printf -v flags '%q ' "$package" "${LINK_ARGS[@]}" "$@"

@@ -292,24 +292,26 @@ link_modal :: proc(ui: ^Ui_State) {
 		}
 
 		when ODIN_OS != .OpenBSD {
-			if ui.link_confirm_site == "" && nendo.box(nendo.id("LinkTrustRow"))(
-			   {
-				   width = nendo.grow(),
-				   height = nendo.fit(min = tap_size() ? tap_min() : 0),
-				   padding = nendo.pad(4), // room for kb_ring
-				   // The whole row is the touch target for the trust switch.
-				   // Space and Enter retain the existing explicit control order.
-				   gap = 10,
-				   align = {y = .Center},
-				   border = kb_focus == "LinkTrust" ? kb_ring(ACCENT) : {},
-				   radius = rr(6),
-			   },
-			   ) {
-				toggle(nendo.id("LinkTrust"), ui.link_trust)
-				nendo.text(
-					tr("Always open links to this site"),
-					{font = FONT_BODY, size = 12, color = TEXT_DIM},
-				)
+			if ui.link_confirm_site == "" {
+				if nendo.box(nendo.id("LinkTrustRow"))(
+				{
+					width = nendo.grow(),
+					height = nendo.fit(min = tap_size() ? tap_min() : 0),
+					padding = nendo.pad(4), // room for kb_ring
+					// The whole row is the touch target for the trust switch.
+					// Space and Enter retain the existing explicit control order.
+					gap = 10,
+					align = {y = .Center},
+					border = kb_focus == "LinkTrust" ? kb_ring(ACCENT) : {},
+					radius = rr(6),
+				},
+				) {
+					toggle(nendo.id("LinkTrust"), ui.link_trust)
+					nendo.text(
+						tr("Always open links to this site"),
+						{font = FONT_BODY, size = 12, color = TEXT_DIM},
+					)
+				}
 			}
 		}
 

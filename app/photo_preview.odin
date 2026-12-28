@@ -283,79 +283,83 @@ photo_preview_modal :: proc(ui: ^Ui_State) {
 			profile ? tr("Profile picture preview") : (contact ? tr("Crop contact photo") : tr("Use this photo?")),
 			{font = FONT_TITLE, size = 18, color = TEXT},
 		)
-		if image.data != nil &&
-		   nendo.box(nendo.id("PhotoImage"))(
-		   {
-			   width = nendo.fixed(f32(image.width) * scale),
-			   height = nendo.fixed(f32(image.height) * scale),
-			   image = &ui.photo.texture,
-		   },
-		   ) {
-			if ui.photo.crop.active {
-				crop := ui.photo.crop
-				x, y, side := f32(crop.x) * scale, f32(crop.y) * scale, f32(crop.side) * scale
-				w, h := f32(image.width) * scale, f32(image.height) * scale
-				// Four non-overlapping shades leave the selected pixels untouched.
-				for shade, i in ([4][4]f32{{0, 0, w, y}, {0, y + side, w, h - y - side}, {0, y, x, side}, {x + side, y, w - x - side, side}}) {
-					if shade[2] <= 0 || shade[3] <= 0 {continue}
-					if nendo.box(nendo.id("PhotoCropShade", u32(i)))(
+		if image.data != nil {
+			if nendo.box(nendo.id("PhotoImage"))(
+			{
+				width = nendo.fixed(f32(image.width) * scale),
+				height = nendo.fixed(f32(image.height) * scale),
+				image = &ui.photo.texture,
+			},
+			) {
+				if ui.photo.crop.active {
+					crop := ui.photo.crop
+					x, y, side := f32(crop.x) * scale, f32(crop.y) * scale, f32(crop.side) * scale
+					w, h := f32(image.width) * scale, f32(image.height) * scale
+					// Four non-overlapping shades leave the selected pixels untouched.
+					for shade, i in ([4][4]f32{{0, 0, w, y}, {0, y + side, w, h - y - side}, {0, y, x, side}, {x + side, y, w - x - side, side}}) {
+						if shade[2] <= 0 || shade[3] <= 0 {continue}
+						if nendo.box(nendo.id("PhotoCropShade", u32(i)))(
+						{
+							width = nendo.fixed(shade[2]),
+							height = nendo.fixed(shade[3]),
+							color = {0, 0, 0, 140},
+							floating = {
+								attach_to = .Parent,
+								pointer = .Passthrough,
+								z = 21,
+								offset = {shade[0], shade[1]},
+								attach = {element = .Left_Top, parent = .Left_Top},
+							},
+						},
+						) {}
+					}
+					if nendo.box(nendo.id("PhotoCropBox"))(
 					{
-						width = nendo.fixed(shade[2]),
-						height = nendo.fixed(shade[3]),
-						color = {0, 0, 0, 140},
+						width = nendo.fixed(side),
+						height = nendo.fixed(side),
+						border = {
+							color = ACCENT,
+							width = {left = 2, right = 2, top = 2, bottom = 2},
+						},
 						floating = {
 							attach_to = .Parent,
 							pointer = .Passthrough,
 							z = 21,
-							offset = {shade[0], shade[1]},
+							offset = {x, y},
 							attach = {element = .Left_Top, parent = .Left_Top},
 						},
 					},
 					) {}
-				}
-				if nendo.box(nendo.id("PhotoCropBox"))(
-				{
-					width = nendo.fixed(side),
-					height = nendo.fixed(side),
-					border = {color = ACCENT, width = {left = 2, right = 2, top = 2, bottom = 2}},
-					floating = {
-						attach_to = .Parent,
-						pointer = .Passthrough,
-						z = 21,
-						offset = {x, y},
-						attach = {element = .Left_Top, parent = .Left_Top},
-					},
-				},
-				) {}
-				for corner, i in ([4][2]f32{{x, y}, {x + side, y}, {x, y + side}, {x + side, y + side}}) {
-					// Keep the visible grip and its hit area centered on the corner.
-					hit_size := tap_size() ? tap_min() : 24
-					if nendo.box(nendo.id("PhotoCropHandle", u32(i + 1)))(
-					{
-						width = nendo.fixed(hit_size),
-						height = nendo.fixed(hit_size),
-						align = {x = .Center, y = .Center},
-						floating = {
-							attach_to = .Parent,
-							pointer = .Passthrough,
-							z = 22,
-							offset = {corner[0] - hit_size / 2, corner[1] - hit_size / 2},
-							attach = {element = .Left_Top, parent = .Left_Top},
-						},
-					},
-					) {
-						if nendo.box(nendo.id("PhotoCropGrip", u32(i + 1)))(
+					for corner, i in ([4][2]f32{{x, y}, {x + side, y}, {x, y + side}, {x + side, y + side}}) {
+						// Keep the visible grip and its hit area centered on the corner.
+						hit_size := tap_size() ? tap_min() : 24
+						if nendo.box(nendo.id("PhotoCropHandle", u32(i + 1)))(
 						{
-							width = nendo.fixed(12),
-							height = nendo.fixed(12),
-							color = {255, 255, 255, 255},
-							radius = rr(2),
-							border = {
-								color = ACCENT,
-								width = {left = 2, right = 2, top = 2, bottom = 2},
+							width = nendo.fixed(hit_size),
+							height = nendo.fixed(hit_size),
+							align = {x = .Center, y = .Center},
+							floating = {
+								attach_to = .Parent,
+								pointer = .Passthrough,
+								z = 22,
+								offset = {corner[0] - hit_size / 2, corner[1] - hit_size / 2},
+								attach = {element = .Left_Top, parent = .Left_Top},
 							},
 						},
-						) {}
+						) {
+							if nendo.box(nendo.id("PhotoCropGrip", u32(i + 1)))(
+							{
+								width = nendo.fixed(12),
+								height = nendo.fixed(12),
+								color = {255, 255, 255, 255},
+								radius = rr(2),
+								border = {
+									color = ACCENT,
+									width = {left = 2, right = 2, top = 2, bottom = 2},
+								},
+							},
+							) {}
+						}
 					}
 				}
 			}
@@ -371,19 +375,21 @@ photo_preview_modal :: proc(ui: ^Ui_State) {
 			)
 			busy_bar("PhotoCropBusy")
 		} else {
-			if !contact && nendo.box(nendo.id("PhotoCropActions"))({gap = 8}) {
-				if ui.photo.crop.active {
-					micro_button(
-						"PhotoOriginal",
-						tr("Use original"),
-						profile && kb_focus == "PhotoOriginal" ? ACCENT : {},
-					)
-				} else {
-					micro_button(
-						"PhotoCrop",
-						tr("Crop"),
-						profile && kb_focus == "PhotoCrop" ? ACCENT : {},
-					)
+			if !contact {
+				if nendo.box(nendo.id("PhotoCropActions"))({gap = 8}) {
+					if ui.photo.crop.active {
+						micro_button(
+							"PhotoOriginal",
+							tr("Use original"),
+							profile && kb_focus == "PhotoOriginal" ? ACCENT : {},
+						)
+					} else {
+						micro_button(
+							"PhotoCrop",
+							tr("Crop"),
+							profile && kb_focus == "PhotoCrop" ? ACCENT : {},
+						)
+					}
 				}
 			}
 			if ui.photo.crop.active {

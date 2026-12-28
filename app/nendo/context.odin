@@ -286,6 +286,21 @@ report_error :: proc(kind: Error_Kind, text: string) {
 	ctx.error_handler.handler({kind = kind, text = text, user_data = ctx.error_handler.user_data})
 }
 
+@(private, cold)
+report_out_of_bounds :: proc(index, length: i32, loc: runtime.Source_Code_Location) {
+	ctx := active_context
+	ctx.error_handler.handler(
+		{
+			kind = .Internal_Error,
+			text = "nendo attempted to make an out of bounds array access. This is an internal error and is likely a bug.",
+			user_data = ctx.error_handler.user_data,
+			index = index,
+			length = length,
+			location = loc,
+		},
+	)
+}
+
 @(private)
 error_handler_default :: proc(error: Error) {}
 
@@ -310,26 +325,23 @@ default_of :: proc "contextless" ($T: typeid) -> ^T {
 }
 
 @(private)
-range_check :: #force_inline proc(index, length: i32) -> bool {
+range_check :: #force_inline proc(index, length: i32, loc: runtime.Source_Code_Location) -> bool {
 	if index < length && index >= 0 {
 		return true
 	}
-	report_error(
-		.Internal_Error,
-		"nendo attempted to make an out of bounds array access. This is an internal error and is likely a bug.",
-	)
+	report_out_of_bounds(index, length, loc)
 	return false
 }
 
 @(private)
-add_capacity_check :: #force_inline proc(length, capacity: i32) -> bool {
+add_capacity_check :: #force_inline proc(
+	length, capacity: i32,
+	loc: runtime.Source_Code_Location,
+) -> bool {
 	if length < capacity {
 		return true
 	}
-	report_error(
-		.Internal_Error,
-		"nendo attempted to make an out of bounds array access. This is an internal error and is likely a bug.",
-	)
+	report_out_of_bounds(length, capacity, loc)
 	return false
 }
 
@@ -354,23 +366,31 @@ array_allocate :: proc($T: typeid, capacity: i32, arena: ^Arena) -> Array(T) {
 }
 
 @(private)
-array_get :: #force_inline proc(array: ^Array($T), index: i32) -> ^T {
-	return range_check(index, array.length) ? &array.items[index] : default_of(T)
+array_get :: #force_inline proc(array: ^Array($T), index: i32, loc := #caller_location) -> ^T {
+	return range_check(index, array.length, loc) ? &array.items[index] : default_of(T)
 }
 
 @(private)
-array_get_value :: #force_inline proc(array: ^Array($T), index: i32) -> T {
-	return range_check(index, array.length) ? array.items[index] : default_of(T)^
+array_get_value :: #force_inline proc(
+	array: ^Array($T),
+	index: i32,
+	loc := #caller_location,
+) -> T {
+	return range_check(index, array.length, loc) ? array.items[index] : default_of(T)^
 }
 
 @(private)
-array_get_check_capacity :: #force_inline proc(array: ^Array($T), index: i32) -> ^T {
-	return range_check(index, array.capacity) ? &array.items[index] : default_of(T)
+array_get_check_capacity :: #force_inline proc(
+	array: ^Array($T),
+	index: i32,
+	loc := #caller_location,
+) -> ^T {
+	return range_check(index, array.capacity, loc) ? &array.items[index] : default_of(T)
 }
 
 @(private)
-array_add :: #force_inline proc(array: ^Array($T), item: T) -> ^T {
-	if add_capacity_check(array.length, array.capacity) {
+array_add :: #force_inline proc(array: ^Array($T), item: T, loc := #caller_location) -> ^T {
+	if add_capacity_check(array.length, array.capacity, loc) {
 		array.items[array.length] = item
 		array.length += 1
 		return &array.items[array.length - 1]
@@ -379,13 +399,21 @@ array_add :: #force_inline proc(array: ^Array($T), item: T) -> ^T {
 }
 
 @(private)
-slice_get :: #force_inline proc(slice: ^Array_Slice($T), index: i32) -> ^T {
-	return range_check(index, slice.length) ? &slice.items[index] : default_of(T)
+slice_get :: #force_inline proc(
+	slice: ^Array_Slice($T),
+	index: i32,
+	loc := #caller_location,
+) -> ^T {
+	return range_check(index, slice.length, loc) ? &slice.items[index] : default_of(T)
 }
 
 @(private)
-array_remove_swapback :: #force_inline proc(array: ^Array($T), index: i32) -> T {
-	if range_check(index, array.length) {
+array_remove_swapback :: #force_inline proc(
+	array: ^Array($T),
+	index: i32,
+	loc := #caller_location,
+) -> T {
+	if range_check(index, array.length, loc) {
 		array.length -= 1
 		removed := array.items[index]
 		array.items[index] = array.items[array.length]
@@ -395,8 +423,13 @@ array_remove_swapback :: #force_inline proc(array: ^Array($T), index: i32) -> T 
 }
 
 @(private)
-array_set :: #force_inline proc(array: ^Array($T), index: i32, value: T) -> ^T {
-	if range_check(index, array.capacity) {
+array_set :: #force_inline proc(
+	array: ^Array($T),
+	index: i32,
+	value: T,
+	loc := #caller_location,
+) -> ^T {
+	if range_check(index, array.capacity, loc) {
 		array.items[index] = value
 		array.length = index < array.length ? array.length : index + 1
 		return &array.items[index]
@@ -405,8 +438,13 @@ array_set :: #force_inline proc(array: ^Array($T), index: i32, value: T) -> ^T {
 }
 
 @(private)
-array_set_keep_length :: #force_inline proc(array: ^Array($T), index: i32, value: T) -> ^T {
-	if range_check(index, array.capacity) {
+array_set_keep_length :: #force_inline proc(
+	array: ^Array($T),
+	index: i32,
+	value: T,
+	loc := #caller_location,
+) -> ^T {
+	if range_check(index, array.capacity, loc) {
 		array.items[index] = value
 		return &array.items[index]
 	}
@@ -416,20 +454,30 @@ array_set_keep_length :: #force_inline proc(array: ^Array($T), index: i32, value
 // ── Open element stack ──────────────────────────────────────────────
 
 @(private)
-get_open_layout_element :: #force_inline proc() -> ^Layout_Element {
+get_open_layout_element :: #force_inline proc(loc := #caller_location) -> ^Layout_Element {
 	ctx := active_context
 	return array_get(
 		&ctx.layout_elements,
-		array_get_value(&ctx.open_layout_element_stack, ctx.open_layout_element_stack.length - 1),
+		array_get_value(
+			&ctx.open_layout_element_stack,
+			ctx.open_layout_element_stack.length - 1,
+			loc,
+		),
+		loc,
 	)
 }
 
 @(private)
-get_parent_element :: #force_inline proc() -> ^Layout_Element {
+get_parent_element :: #force_inline proc(loc := #caller_location) -> ^Layout_Element {
 	ctx := active_context
 	return array_get(
 		&ctx.layout_elements,
-		array_get_value(&ctx.open_layout_element_stack, ctx.open_layout_element_stack.length - 2),
+		array_get_value(
+			&ctx.open_layout_element_stack,
+			ctx.open_layout_element_stack.length - 2,
+			loc,
+		),
+		loc,
 	)
 }
 
