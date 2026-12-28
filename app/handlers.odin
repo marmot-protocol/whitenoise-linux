@@ -398,10 +398,6 @@ handle_login :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 }
 
-// Chat selection clicks and the composer.
-// ponytail: send_text blocks the UI thread; worker thread comes with
-// the subscriptions phase.
-// The input buffer that currently receives typed characters.
 active_buf :: proc(ui: ^Ui_State) -> ^[dynamic]u8 {
 	if ui.focus == .ContactNick {return &ui.contact_nick_input}
 	if ui.focus == .ContactNote {return &ui.contact_edit.note}

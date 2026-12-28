@@ -4,7 +4,7 @@ HERE="$(cd "$(dirname "$0")/.." && pwd)"
 fixture="$(mktemp -d)"
 trap 'rm -rf "$fixture"' EXIT
 mkdir "$fixture/scripts"
-cp "$HERE/scripts/vet-imports.sh" "$fixture/scripts/"
+cp "$HERE/scripts/vet-imports.sh" "$HERE/scripts/check-source.sh" "$fixture/scripts/"
 cd "$fixture"
 git init -q
 git config core.hooksPath /dev/null
@@ -69,4 +69,27 @@ for ext in c h; do
   git rm -fq -- "$file"
   bash "$HERE/.githooks/pre-commit"
 done
-echo 'Pre-commit formatting checks passed.'
+
+mkdir app
+printf 'package main\n\nmain :: proc() {\n\ttime.sleep(1)\n}\n' > app/idle.odin
+git add -- app/idle.odin
+bash "$HERE/.githooks/pre-commit"
+cp app/idle.odin app/hack.odin
+git add -- app/hack.odin
+if bash "$HERE/.githooks/pre-commit"; then
+  echo 'Hook accepted a sleep outside the allowlist.' >&2
+  exit 1
+fi
+git rm -fq -- app/hack.odin
+
+printf 'package main\n\nurl :: "https://example.invalid"\n' > app/note.odin
+git add -- app/note.odin
+WN_COMMENT_MAX=0 bash "$HERE/.githooks/pre-commit"
+printf 'package main\n\n// excuse\nurl :: "https://example.invalid"\n' > app/note.odin
+git add -- app/note.odin
+if WN_COMMENT_MAX=0 bash "$HERE/.githooks/pre-commit"; then
+  echo 'Hook accepted a comment over the cap.' >&2
+  exit 1
+fi
+WN_COMMENT_MAX=1 bash "$HERE/.githooks/pre-commit"
+echo 'Pre-commit checks passed.'

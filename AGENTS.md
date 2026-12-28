@@ -509,16 +509,23 @@ register per string.
 - **No speculative generality.** No interface with one implementation, no
   config for a constant, no helper that only forwards arguments. A layer earns
   its place at the second call site, not the first.
-- **Deliberate corner cuts get a `ponytail:` comment** naming the ceiling and
-  the upgrade path (see `sdlrl.odin`'s per-glyph textures for the shape).
+- **Fix root causes, not timing.** Never add a sleep, delay or poll to hide a
+  race or wait for work. Block on a `sync.Cond` or `sync.Sema`, or call
+  `frame_wake()`. `scripts/check-source.sh` rejects sleeps outside its
+  allowlist.
 - **MDK changes ship as patch files.** When a task needs a change in MDK,
   write it as `patches/mdk-<topic>.patch` against the `mdk-commit` pin and
   add it to `MDK_PATCHES` in `scripts/build.sh`. Never leave the change as
   uncommitted edits in `vendor/mdk`.
 - Keep visibility tight: `@(private)` / `@(private = "file")` unless another
   file genuinely needs the symbol.
-- Comments explain *what* a block does and *why*, with an example or an ASCII
-  diagram where a system needs one. Don't annotate code you didn't touch.
+- **No code comments.** Never write one to explain, justify or apologize for
+  code, including `ponytail:` notes. Existing comments are not precedent, and
+  a comment defending a workaround is a bug report: fix the workaround.
+  Put a constraint in a name, type, assertion, test or lint error. The only
+  exception is an external fact the code cannot express, such as a protocol
+  rule or a platform bug, in one line. `scripts/check-source.sh` caps the
+  total, so a new comment has to replace an old one.
 - When committing work that closes ngit issues, add a `fixes nevent1…` trailer per issue (full bech32, one per line). Do not use GitHub `Fixes #N`.
 
 ## Commits

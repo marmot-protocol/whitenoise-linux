@@ -102,6 +102,7 @@ profile_read_worker :: proc(t: ^thread.Thread) {
 profile_reads_stop :: proc() {
 	sync.lock(&refresh_mutex)
 	refresh_stopping = true
+	sync.cond_signal(&refresh_ready)
 	sync.unlock(&refresh_mutex)
 	if refresh_thread != nil {
 		thread.join(refresh_thread)
@@ -284,6 +285,8 @@ register_local_pic :: proc(url: string, image: rl.Image) {
 @(private = "file")
 refresh_mutex: sync.Mutex
 @(private = "file")
+refresh_ready: sync.Cond
+@(private = "file")
 refresh_queue: [dynamic]string
 @(private = "file")
 refresh_done: [dynamic]string
@@ -307,32 +310,26 @@ queue_refresh :: proc(client: ^marmot.Client, hex: string) {
 	sync.lock(&refresh_mutex)
 	refresh_client = client
 	append(&refresh_queue, strings.clone(hex))
+	sync.cond_signal(&refresh_ready)
 	sync.unlock(&refresh_mutex)
 }
 
-// ponytail: one worker, 100ms poll; the queue only fills on cache
-// misses, which is once per unseen account.
 @(private = "file")
 refresh_worker :: proc(_: ^thread.Thread) {
 	context.allocator = reload_allocator()
 	for {
 		sync.lock(&refresh_mutex)
+		for !refresh_stopping && len(refresh_queue) == 0 {
+			sync.cond_wait(&refresh_ready, &refresh_mutex)
+		}
 		if refresh_stopping {
 			sync.unlock(&refresh_mutex)
 			return
 		}
-		hex: string
+		hex := refresh_queue[0]
 		client := refresh_client
-		have := len(refresh_queue) > 0
-		if have {
-			hex = refresh_queue[0]
-			ordered_remove(&refresh_queue, 0)
-		}
+		ordered_remove(&refresh_queue, 0)
 		sync.unlock(&refresh_mutex)
-		if !have {
-			time.sleep(WORKER_POLL_INTERVAL)
-			continue
-		}
 
 		// Ask the whitenoise fleet plus, for a local account, its own NIP-65
 		// relays: another client may publish kind 0 only to those.
@@ -564,6 +561,8 @@ Pic_Kind :: enum {
 @(private = "file")
 pic_mutex: sync.Mutex
 @(private = "file")
+pic_ready: sync.Cond
+@(private = "file")
 pic_queue: [dynamic]string
 @(private = "file")
 pic_done: [dynamic]Fetched_Pic
@@ -645,30 +644,22 @@ url_pic :: proc(url: string) -> ^rl.Texture2D {
 	if !pic_requested[url] {
 		pic_requested[strings.clone(url)] = true
 		append(&pic_queue, strings.clone(url))
+		sync.cond_signal(&pic_ready)
 	}
 	return nil
 }
 
 // Fetch queued pictures with libcurl and hand decoded pixels to the frame loop.
-// ponytail: one worker, 100ms poll; parallel fetches when a large
-// contact list makes the trickle visible.
 @(private = "file")
 pic_worker :: proc(_: ^thread.Thread) {
 	context.allocator = reload_allocator()
 	for {
 		sync.lock(&pic_mutex)
+		for !pic_stopping && len(pic_queue) == 0 {sync.cond_wait(&pic_ready, &pic_mutex)}
 		if pic_stopping {sync.unlock(&pic_mutex); return}
-		url: string
-		have := len(pic_queue) > 0
-		if have {
-			url = pic_queue[0]
-			ordered_remove(&pic_queue, 0)
-		}
+		url := pic_queue[0]
+		ordered_remove(&pic_queue, 0)
 		sync.unlock(&pic_mutex)
-		if !have {
-			time.sleep(WORKER_POLL_INTERVAL)
-			continue
-		}
 
 		pic := Fetched_Pic {
 			url = url,
@@ -782,6 +773,7 @@ stop_pic_worker :: proc() {
 	if pic_thread == nil {return}
 	sync.lock(&pic_mutex)
 	pic_stopping = true
+	sync.cond_signal(&pic_ready)
 	sync.unlock(&pic_mutex)
 	thread.join(pic_thread)
 	thread.destroy(pic_thread)
