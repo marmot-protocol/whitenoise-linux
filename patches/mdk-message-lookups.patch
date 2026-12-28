@@ -1,0 +1,355 @@
+diff --git a/crates/marmot-app/src/runtime/attachment_history.rs b/crates/marmot-app/src/runtime/attachment_history.rs
+index d574fe051..1dbebf34f 100644
+--- a/crates/marmot-app/src/runtime/attachment_history.rs
++++ b/crates/marmot-app/src/runtime/attachment_history.rs
+@@ -36,6 +36,7 @@ pub struct AttachmentEntry {
+     pub category: AttachmentCategory,
+     pub role: AttachmentRole,
+     pub attachment: MediaAttachmentOutcome,
++    pub retention_expires_at: Option<u64>,
+ }
+ impl std::fmt::Debug for AttachmentEntry {
+     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+@@ -110,6 +111,7 @@ pub(super) fn present(
+         category,
+         role,
+         attachment,
++        retention_expires_at: entry.retention_expires_at,
+     })
+ }
+ /// A reaction has no standalone Shared message. Keep its strict parser verdict
+diff --git a/crates/marmot-app/src/runtime/attachment_history/tests.rs b/crates/marmot-app/src/runtime/attachment_history/tests.rs
+index 16a8d15fd..228388377 100644
+--- a/crates/marmot-app/src/runtime/attachment_history/tests.rs
++++ b/crates/marmot-app/src/runtime/attachment_history/tests.rs
+@@ -439,6 +439,7 @@ fn attachment_discovery_legacy_epoch_and_categories_preserve_parser_verdicts() {
+         let raw = tag(mime);
+         let entry = storage_sqlite::AttachmentHistoryEntry {
+             reaction_artwork: false,
++            retention_expires_at: None,
+             message_id_hex: "private-message".into(),
+             source_message_id_hex: "private-source".into(),
+             attachment_index: 9,
+diff --git a/crates/marmot-c/src/tests/attachment_history.rs b/crates/marmot-c/src/tests/attachment_history.rs
+index ac5ee425a..b38a598a2 100644
+--- a/crates/marmot-c/src/tests/attachment_history.rs
++++ b/crates/marmot-c/src/tests/attachment_history.rs
+@@ -416,6 +416,7 @@ fn attachment_c_handles_preflight_borrowing_and_deep_free() {
+             source_epoch: None,
+             category: AttachmentCategoryFfi::Rejected,
+             role: AttachmentRoleFfi::Shared,
++            retention_expires_at: None,
+             attachment: MediaAttachmentOutcomeFfi::Rejected {
+                 attachment_index: 3,
+                 rejection: MediaAttachmentRejectionFfi {
+diff --git a/crates/marmot-uniffi/src/commands/attachment_history.rs b/crates/marmot-uniffi/src/commands/attachment_history.rs
+index 48753a824..ef89def22 100644
+--- a/crates/marmot-uniffi/src/commands/attachment_history.rs
++++ b/crates/marmot-uniffi/src/commands/attachment_history.rs
+@@ -644,6 +644,25 @@ mod tests {
+         let expiring =
+             account_page(read_account(AccountAttachmentQueryFfi::default(), 1, None).await);
+         assert_eq!(expiring.next_expiry, Some(native_expiry));
++        let newest = page(read_group(1, None).await).entries.remove(0);
++        assert_eq!(newest.retention_expires_at, Some(native_expiry));
++        let expiring_id = newest.message_id_hex;
++        let found = kit
++            .message_by_id(account.clone(), group.to_uppercase(), expiring_id.clone())
++            .unwrap()
++            .expect("a stored message resolves by id");
++        assert_eq!(found.message_id_hex, expiring_id);
++        assert_eq!(found.plaintext, "expiring attachment");
++        assert!(
++            kit.message_by_id(account.clone(), group.clone(), "00".repeat(32))
++                .unwrap()
++                .is_none()
++        );
++        assert!(
++            kit.message_by_id(account.clone(), "ab".repeat(16), expiring_id)
++                .unwrap()
++                .is_none()
++        );
+         upload_task.abort();
+         let _ = upload_task.await;
+         kit.shutdown_and_close().await.unwrap();
+diff --git a/crates/marmot-uniffi/src/commands/message.rs b/crates/marmot-uniffi/src/commands/message.rs
+index 8d3db9a81..8587db580 100644
+--- a/crates/marmot-uniffi/src/commands/message.rs
++++ b/crates/marmot-uniffi/src/commands/message.rs
+@@ -496,4 +496,21 @@ impl Marmot {
+         let records = self.runtime.messages_with_query(&account_ref, query)?;
+         Ok(convert_vec(records))
+     }
++
++    pub fn message_by_id(
++        &self,
++        account_ref: String,
++        group_id_hex: String,
++        message_id_hex: String,
++    ) -> Result<Option<AppMessageRecordFfi>, MarmotKitError> {
++        let group = group_id_from_hex(&group_id_hex)?;
++        Ok(self
++            .runtime
++            .message_by_id(
++                &account_ref,
++                &hex::encode(group.as_slice()),
++                &message_id_hex,
++            )?
++            .map(Into::into))
++    }
+ }
+diff --git a/crates/marmot-uniffi/src/conversions/attachment_history.rs b/crates/marmot-uniffi/src/conversions/attachment_history.rs
+index 44c1ae708..c0dddc9a6 100644
+--- a/crates/marmot-uniffi/src/conversions/attachment_history.rs
++++ b/crates/marmot-uniffi/src/conversions/attachment_history.rs
+@@ -81,6 +81,7 @@ pub struct AttachmentEntryFfi {
+     pub role: AttachmentRoleFfi,
+     /// Accepted or rejected in original album order, with its original attachment index.
+     pub attachment: MediaAttachmentOutcomeFfi,
++    pub retention_expires_at: Option<u64>,
+ }
+ redact!(AttachmentEntryFfi);
+ impl From<app::AttachmentEntry> for AttachmentEntryFfi {
+@@ -96,6 +97,7 @@ impl From<app::AttachmentEntry> for AttachmentEntryFfi {
+             category: value.category.into(),
+             role: value.role.into(),
+             attachment: value.attachment.into(),
++            retention_expires_at: value.retention_expires_at,
+         }
+     }
+ }
+@@ -158,6 +160,7 @@ mod tests {
+                 source_epoch: Some(3),
+                 category: app::AttachmentCategory::Rejected,
+                 role,
++                retention_expires_at: Some(4),
+                 attachment: app::MediaAttachmentOutcome::Rejected {
+                     attachment_index: 7,
+                     rejection: app::MediaAttachmentRejection {
+@@ -167,6 +170,7 @@ mod tests {
+                 },
+             });
+             assert_eq!(entry.role, expected);
++            assert_eq!(entry.retention_expires_at, Some(4));
+             assert!(matches!(
+                 entry.attachment,
+                 MediaAttachmentOutcomeFfi::Rejected {
+diff --git a/crates/marmot-uniffi/src/conversions/mod.rs b/crates/marmot-uniffi/src/conversions/mod.rs
+index 2942c94af..95227989b 100644
+--- a/crates/marmot-uniffi/src/conversions/mod.rs
++++ b/crates/marmot-uniffi/src/conversions/mod.rs
+@@ -164,6 +164,7 @@ mod tests {
+                 source_epoch: Some(3),
+                 category: AttachmentCategoryFfi::Image,
+                 role: AttachmentRoleFfi::Shared,
++                retention_expires_at: None,
+                 attachment: MediaAttachmentOutcomeFfi::Accepted {
+                     attachment_index: 0,
+                     reference: MediaAttachmentReferenceFfi {
+diff --git a/crates/marmot-uniffi/src/conversions/timeline.rs b/crates/marmot-uniffi/src/conversions/timeline.rs
+index 84c4ec1a5..1034e1ed4 100644
+--- a/crates/marmot-uniffi/src/conversions/timeline.rs
++++ b/crates/marmot-uniffi/src/conversions/timeline.rs
+@@ -242,6 +242,7 @@ pub struct TimelineReplyPreviewFfi {
+     pub thread: Option<TimelineThreadRefFfi>,
+     pub retention_seconds: Option<u64>,
+     pub retention_expires_at: Option<u64>,
++    pub tags: Vec<MessageTagFfi>,
+ }
+ 
+ /// A row's place in a NIP-22 thread: set for every thread message (kind
+@@ -308,6 +309,7 @@ impl From<TimelineReplyPreview> for TimelineReplyPreviewFfi {
+             retention_seconds: value.retention_seconds,
+             retention_expires_at: value.retention_expires_at,
+             thread: value.thread.map(Into::into),
++            tags: message_tags_ffi(value.tags),
+         }
+     }
+ }
+@@ -1270,7 +1272,7 @@ mod tests {
+             sender: "bob".to_owned(),
+             plaintext: "original".to_owned(),
+             kind: 9,
+-            tags: Vec::new(),
++            tags: vec![vec!["emoji".into(), "party".into(), "https://e/p".into()]],
+             // The previewed (target) message lives in its own epoch, distinct
+             // from the replying message's epoch.
+             source_epoch: Some(3),
+@@ -1291,6 +1293,7 @@ mod tests {
+             record_with_media(Some(7), None, Some(preview)).into();
+ 
+         let reply = record.reply_preview.expect("reply preview");
++        assert_eq!(reply.tags[0].values, ["emoji", "party", "https://e/p"]);
+         assert_eq!(reply.media.len(), 1);
+         let (index, reference) = accepted(&reply.media[0]);
+         assert_eq!(index, 0);
+diff --git a/crates/storage-sqlite/src/app/attachment_acquisition.rs b/crates/storage-sqlite/src/app/attachment_acquisition.rs
+index 0603c77f8..feeaaa2e0 100644
+--- a/crates/storage-sqlite/src/app/attachment_acquisition.rs
++++ b/crates/storage-sqlite/src/app/attachment_acquisition.rs
+@@ -313,6 +313,7 @@ impl SqliteAppStorage {
+                 generation: r.get(1)?,
+                 entry: crate::AttachmentHistoryEntry {
+                     reaction_artwork: false,
++                    retention_expires_at: None,
+                     emoji_tags: Vec::new(),
+                     message_id_hex: r.get(2)?,
+                     attachment_index: r.get::<_, u32>(3)? as usize,
+diff --git a/crates/storage-sqlite/src/app/attachment_acquisition/controls.rs b/crates/storage-sqlite/src/app/attachment_acquisition/controls.rs
+index 6f72ae4d7..f18addeb6 100644
+--- a/crates/storage-sqlite/src/app/attachment_acquisition/controls.rs
++++ b/crates/storage-sqlite/src/app/attachment_acquisition/controls.rs
+@@ -1333,7 +1333,7 @@ impl SqliteAppStorage {
+             accepted_attachment_group!("h.group_id_hex")
+         ),params![group.as_str(),message,source,index,u64_to_i64(now)?],|r| {
+                 let slot:String=r.get(4)?;
+-                Ok(crate::AttachmentHistoryEntry { reaction_artwork: false, emoji_tags: Vec::new(),message_id_hex:message.into(),source_message_id_hex:source.into(),attachment_index:index as usize,
++                Ok(crate::AttachmentHistoryEntry { reaction_artwork: false, retention_expires_at: None, emoji_tags: Vec::new(),message_id_hex:message.into(),source_message_id_hex:source.into(),attachment_index:index as usize,
+                     source_epoch:r.get::<_,Option<i64>>(0)?.map(|v|v as u64),sender:r.get(1)?,timeline_at:nonnegative(r,2)?,received_at:nonnegative(r,3)?,
+                     slot:serde_json::from_str(&slot).unwrap_or(serde_json::Value::Null)})
+             }).optional().storage()
+diff --git a/crates/storage-sqlite/src/app/attachment_acquisition/media_tests.rs b/crates/storage-sqlite/src/app/attachment_acquisition/media_tests.rs
+index 1628799b6..279715fb2 100644
+--- a/crates/storage-sqlite/src/app/attachment_acquisition/media_tests.rs
++++ b/crates/storage-sqlite/src/app/attachment_acquisition/media_tests.rs
+@@ -73,6 +73,7 @@ impl Fixture {
+         };
+         let entry = AttachmentHistoryEntry {
+             reaction_artwork: false,
++            retention_expires_at: None,
+             emoji_tags: Vec::new(),
+             message_id_hex: message.into(),
+             attachment_index: 0,
+diff --git a/crates/storage-sqlite/src/app/attachment_acquisition/outgoing.rs b/crates/storage-sqlite/src/app/attachment_acquisition/outgoing.rs
+index 33c347102..70b3ccf05 100644
+--- a/crates/storage-sqlite/src/app/attachment_acquisition/outgoing.rs
++++ b/crates/storage-sqlite/src/app/attachment_acquisition/outgoing.rs
+@@ -231,7 +231,7 @@ impl SqliteAppStorage {
+                 AND (a.retention_expires_at IS NULL OR a.retention_expires_at>?3)
+                 AND NOT EXISTS(SELECT 1 FROM attachment_removal_suppression r WHERE r.group_id_hex=h.group_id_hex AND r.message_id_hex=h.message_id_hex AND r.attachment_index=h.attachment_index)
+                 ORDER BY h.attachment_index,u.token").storage()?;
+-            let rows=stmt.query_map(params![group,message,u64_to_i64(now)?],|r|Ok((crate::AttachmentHistoryEntry { reaction_artwork: false, emoji_tags: Vec::new(),
++            let rows=stmt.query_map(params![group,message,u64_to_i64(now)?],|r|Ok((crate::AttachmentHistoryEntry { reaction_artwork: false, retention_expires_at: None, emoji_tags: Vec::new(),
+                 message_id_hex:r.get(0)?,attachment_index:r.get::<_,u32>(1)? as usize,source_message_id_hex:r.get(2)?,source_epoch:Some(nonnegative(r,3)?),sender:r.get(4)?,timeline_at:nonnegative(r,5)?,received_at:nonnegative(r,6)?,slot:serde_json::from_str(&r.get::<_,String>(7)?).map_err(|_|rusqlite::Error::InvalidQuery)?,
+             },r.get::<_,Vec<u8>>(8)?,r.get::<_,Vec<u8>>(9)?,nonnegative(r,10)?,r.get::<_,bool>(11)?))).storage()?.collect::<Result<Vec<_>,_>>().storage()?;
+             drop(stmt);drop(conn);
+diff --git a/crates/storage-sqlite/src/app/attachment_acquisition/outgoing_media.rs b/crates/storage-sqlite/src/app/attachment_acquisition/outgoing_media.rs
+index 4c64caec2..8cc47ff09 100644
+--- a/crates/storage-sqlite/src/app/attachment_acquisition/outgoing_media.rs
++++ b/crates/storage-sqlite/src/app/attachment_acquisition/outgoing_media.rs
+@@ -319,6 +319,7 @@ impl AttachmentUploadPromotion {
+                 |r| {
+                     Ok(crate::AttachmentHistoryEntry {
+                         reaction_artwork: false,
++                        retention_expires_at: None,
+                         emoji_tags: Vec::new(),
+                         message_id_hex: r.get(0)?,
+                         attachment_index: r.get::<_, u32>(1)? as usize,
+diff --git a/crates/storage-sqlite/src/app/attachment_acquisition/tests.rs b/crates/storage-sqlite/src/app/attachment_acquisition/tests.rs
+index 3acf46bd2..1ee41e98a 100644
+--- a/crates/storage-sqlite/src/app/attachment_acquisition/tests.rs
++++ b/crates/storage-sqlite/src/app/attachment_acquisition/tests.rs
+@@ -33,6 +33,7 @@ fn selected(message: &str) -> crate::AttachmentHistoryEntry {
+     let event = source(message);
+     crate::AttachmentHistoryEntry {
+         reaction_artwork: false,
++        retention_expires_at: None,
+         emoji_tags: Vec::new(),
+         message_id_hex: message.into(),
+         attachment_index: 0,
+diff --git a/crates/storage-sqlite/src/app/attachment_history.rs b/crates/storage-sqlite/src/app/attachment_history.rs
+index 60a425fe7..22b2aa1a9 100644
+--- a/crates/storage-sqlite/src/app/attachment_history.rs
++++ b/crates/storage-sqlite/src/app/attachment_history.rs
+@@ -21,6 +21,7 @@ pub struct AttachmentHistoryEntry {
+     pub sender: String,
+     pub timeline_at: u64,
+     pub received_at: u64,
++    pub retention_expires_at: Option<u64>,
+     /// The original imeta array, or a malformed value. A corrupt container is null.
+     pub slot: serde_json::Value,
+     /// Only emoji tag arrays from this source message; never the message body or album.
+@@ -143,7 +144,7 @@ fn page_sql(cursor: bool) -> String {
+         String::new()
+     };
+     format!("SELECT {KEY_COLUMNS},
+-        EXISTS(SELECT 1 FROM app_events a WHERE a.group_id_hex=attachment_history.group_id_hex AND a.message_id_hex=attachment_history.message_id_hex AND a.kind=7) AS reaction_artwork,attachment_index,source_message_id_hex,source_epoch,sender,timeline_at,received_at,slot_json,
++        EXISTS(SELECT 1 FROM app_events a WHERE a.group_id_hex=attachment_history.group_id_hex AND a.message_id_hex=attachment_history.message_id_hex AND a.kind=7) AS reaction_artwork,attachment_index,source_message_id_hex,source_epoch,sender,timeline_at,received_at,retention_expires_at,slot_json,
+         (SELECT json_group_array(json(e.value)) FROM (SELECT tags_json FROM message_timeline WHERE group_id_hex=attachment_history.group_id_hex AND message_id_hex=attachment_history.message_id_hex
+               UNION ALL SELECT tags_json FROM app_events WHERE group_id_hex=attachment_history.group_id_hex AND message_id_hex=attachment_history.message_id_hex AND kind=7) t,
+             json_each(CASE WHEN json_valid(t.tags_json) THEN
+@@ -212,7 +213,7 @@ impl SqliteAppStorage {
+             let group =
+                 crate::app::reinit_lineage::message_hop_or_group_hex_tx(conn, group, reaction)?;
+             let mut stmt = conn.prepare_cached("SELECT 1 AS reaction_artwork,h.message_id_hex,h.attachment_index,h.source_message_id_hex,
+-                h.source_epoch,h.sender,h.timeline_at,h.received_at,h.slot_json,
++                h.source_epoch,h.sender,h.timeline_at,h.received_at,h.retention_expires_at,h.slot_json,
+                 (SELECT json_group_array(json(e.value) ORDER BY CAST(e.key AS INTEGER)) FROM json_each(a.tags_json) e
+                  WHERE CASE WHEN e.type='array' THEN json_extract(e.value,'$[0]')='emoji'
+                    AND ':'||json_extract(e.value,'$[1]')||':'=a.plaintext ELSE 0 END) AS emoji_tags_json
+@@ -547,6 +548,7 @@ fn entry_with_metadata(
+ ) -> rusqlite::Result<AttachmentHistoryEntry> {
+     let attachment_index = r.as_ref().column_index("attachment_index")?;
+     let source_epoch_index = r.as_ref().column_index("source_epoch")?;
++    let expiry_index = r.as_ref().column_index("retention_expires_at")?;
+     Ok(AttachmentHistoryEntry {
+         reaction_artwork: r.get("reaction_artwork")?,
+         message_id_hex: r.get("message_id_hex")?,
+@@ -563,6 +565,13 @@ fn entry_with_metadata(
+         sender: r.get("sender")?,
+         timeline_at: nonnegative(r, r.as_ref().column_index("timeline_at")?)?,
+         received_at: nonnegative(r, r.as_ref().column_index("received_at")?)?,
++        retention_expires_at: r
++            .get::<_, Option<i64>>(expiry_index)?
++            .map(|v| {
++                u64::try_from(v)
++                    .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(expiry_index, v))
++            })
++            .transpose()?,
+         emoji_tags,
+         slot,
+     })
+diff --git a/crates/storage-sqlite/src/app/media_catalog_tests.rs b/crates/storage-sqlite/src/app/media_catalog_tests.rs
+index 23bd332c5..d44f77e62 100644
+--- a/crates/storage-sqlite/src/app/media_catalog_tests.rs
++++ b/crates/storage-sqlite/src/app/media_catalog_tests.rs
+@@ -110,6 +110,7 @@ impl SqliteHarness {
+         let tag = self.record_image(&message, digest, "received");
+         let entry = AttachmentHistoryEntry {
+             reaction_artwork: false,
++            retention_expires_at: None,
+             emoji_tags: Vec::new(),
+             message_id_hex: message.clone(),
+             attachment_index: 0,
+@@ -782,6 +783,7 @@ mod sigkill_crash_recovery {
+             .unwrap();
+         let entry = AttachmentHistoryEntry {
+             reaction_artwork: false,
++            retention_expires_at: None,
+             emoji_tags: Vec::new(),
+             message_id_hex: message.clone(),
+             attachment_index: 0,
+diff --git a/crates/storage-sqlite/src/media_store_bench.rs b/crates/storage-sqlite/src/media_store_bench.rs
+index 1c1f5c9b2..7f38d25b7 100644
+--- a/crates/storage-sqlite/src/media_store_bench.rs
++++ b/crates/storage-sqlite/src/media_store_bench.rs
+@@ -413,6 +413,7 @@ impl SqlcipherBench {
+             .map_err(error)?;
+         let selected = AttachmentHistoryEntry {
+             reaction_artwork: false,
++            retention_expires_at: None,
+             emoji_tags: Vec::new(),
+             message_id_hex: message.clone(),
+             attachment_index: 0,
+diff --git a/crates/storage-sqlite/tests/attachment_publication_memory.rs b/crates/storage-sqlite/tests/attachment_publication_memory.rs
+index ef4872df4..9f1730e70 100644
+--- a/crates/storage-sqlite/tests/attachment_publication_memory.rs
++++ b/crates/storage-sqlite/tests/attachment_publication_memory.rs
+@@ -105,6 +105,7 @@ fn claimed_job(
+         .unwrap();
+     let selected = AttachmentHistoryEntry {
+         reaction_artwork: false,
++        retention_expires_at: None,
+         message_id_hex: message.repeat(32),
+         attachment_index: 0,
+         source_message_id_hex: source.repeat(32),

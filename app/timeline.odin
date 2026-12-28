@@ -28,20 +28,16 @@ pending_retry_id :: proc(ticket: int) -> nendo.Id {
 	return nendo.id("PendingRetry", u32(ticket))
 }
 
-// Per-attachment and per-reaction nendo ids share one band per message row,
+// Per-attachment nendo ids share one band per message row,
 // so the same label can repeat on every row without colliding:
 //
-//   row 0: 0 ..< 1024   row 1: 1024 ..< 2048   row n: n * 1024 + slot
+//   row 0: 0 ..< STRIDE   row n: n * STRIDE + slot
 //
 // Pending rows use the same layout for their image previews.
-// ponytail: slot 1024 of row n aliases slot 0 of row n + 1, so the excess
-// attachment or reaction chip stops taking hovers and clicks. Widen the
-// stride, or scope these ids under the row's element, if a message can
-// carry that many.
 @(private)
-MSG_SLOT_STRIDE :: 1024
+MSG_SLOT_STRIDE :: 1 << 20
 
-// nendo id seed for slot `slot` (attachment or reaction) of message row `index`.
+// nendo id seed for attachment `slot` of message row `index`.
 @(private)
 msg_slot_id :: proc(index: u32, slot: int) -> u32 {
 	return index * MSG_SLOT_STRIDE + u32(slot)
@@ -615,8 +611,6 @@ TOMBSTONE_H :: f32(34) // the height of the "message was deleted" line
 
 // When each row was first seen deleted, and how tall it was just
 // before.
-// ponytail: one entry per deleted message, never collected. Deletes are
-// rare; a per-chat map is the upgrade if that stops being true.
 del_seen: map[[2]string]struct {
 	at:   f64,
 	from: f32,
@@ -629,8 +623,13 @@ delete_collapse :: proc(id, group: string, previous_height: f32) -> (h: f32, act
 	if !motion_on() {return}
 	entry, seen := del_seen[{group, id}]
 	if !seen {
+		if del_seen == nil {del_seen = make(type_of(del_seen))}
 		entry = {rl.GetTime(), max(TOMBSTONE_H, previous_height)}
-		del_seen[{strings.clone(group), strings.clone(id)}] = entry
+		key := [2]string {
+			strings.clone(group, del_seen.allocator),
+			strings.clone(id, del_seen.allocator),
+		}
+		del_seen[key] = entry
 	}
 	t := f32(clamp((rl.GetTime() - entry.at) / DEL_SECS, 0, 1))
 	if t >= 1 || entry.from <= TOMBSTONE_H {
@@ -638,6 +637,23 @@ delete_collapse :: proc(id, group: string, previous_height: f32) -> (h: f32, act
 	}
 	anim_moving += 1
 	return entry.from + (TOMBSTONE_H - entry.from) * ease_out(t), true
+}
+
+@(private)
+del_seen_collect :: proc(messages: []Msg_Ui) {
+	if len(del_seen) == 0 {return}
+	kept := make(map[[2]string]bool, context.temp_allocator)
+	for msg in messages {
+		if msg.deleted {kept[{msg.group, msg.id}] = true}
+	}
+	dead := make([dynamic][2]string, context.temp_allocator)
+	for key in del_seen {
+		if key not_in kept {append(&dead, key)}
+	}
+	for key in dead {
+		delete_key(&del_seen, key)
+		for part in key {delete(part, del_seen.allocator)}
+	}
 }
 
 COUNT_FS :: u16(12)
@@ -1274,9 +1290,9 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 
 			if msg.sticker.sha != "" {message_sticker(index, msg)}
 			media_failed := false
-			// Seeds for the markdown and code-line id ranges, which share the
+			// Seeds for the markdown id ranges, which share the
 			// row's index * 4096 band and so stay compact per kind.
-			text_seed, code_seed: u32
+			text_seed: u32
 			// Slots render in source order; rejected and loading slots keep
 			// their place between accepted siblings.
 			for att := 0; att < len(msg.attachments); att += 1 {
@@ -1799,17 +1815,13 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 						}
 						code_lines(
 							view,
-							index * 4096 + 3072 + code_seed * 512,
+							nendo.id("MsgCodeRows", id),
 							CODE_TILE_LINES,
 							att_w(480) - 20,
-							nendo.id("MsgCode", id),
-							// Padding + filename row + gap.
-							28,
 							2,
 						)
 					}
 					scrollbar(nendo.id("MsgCode", id))
-					code_seed += 1
 
 				// Font tiles: the rasterized specimen.
 				case ^Ttf_View:
@@ -2067,8 +2079,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 				if nendo.box(strip)(
 				{width = nendo.grow(), gap = 6, clip = {x = true, scroll = true}},
 				) {
-					for chip, j in msg.reactions {
-						slot := msg_slot_id(index, j)
+					for chip in msg.reactions {
 						id := reaction_chip_id(seed, chip.emoji)
 						focused := g_ui != nil && g_ui.timeline_focus.id.id == id.id
 						border: nendo.Border
@@ -2082,7 +2093,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 						}
 						// A chip whose count changed swells and settles, and
 						// the number itself rolls over.
-						pop, was, roll := bump(nendo.id("MsgReactionBump", slot).id, chip.count)
+						pop, was, roll := bump(nendo.id("MsgReactionBump", id.id).id, chip.count)
 						pad := bump_pad(pop)
 						// A chip whose react/unreact is still on the wire is
 						// drawn faded, the same tell as a pending send row.
@@ -2101,7 +2112,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 							// Emoji tile + count, text fallback when the
 							// sheet has no tile for this emoji.
 							if tex := emoji_tex(chip.emoji); tex != nil {
-								if nendo.box(nendo.id("MsgReactionImg", slot))(
+								if nendo.box(nendo.id("MsgReactionImg", id.id))(
 								{width = nendo.fixed(14), aspect = 1, image = tex},
 								) {}
 								if chip.ghost {
@@ -2112,7 +2123,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 										{font = FONT_BODY, size = COUNT_FS, color = TEXT_LO},
 									)
 								} else {
-									count_roll(slot, chip.count, was, roll)
+									count_roll(id.id, chip.count, was, roll)
 								}
 							} else {
 								label_w := body_wrap_w() - 2 * f32(8 + pad)

@@ -6,23 +6,32 @@ import "core:fmt"
 import "core:strings"
 import "core:sync"
 import "core:thread"
+import "core:time"
 
 import "nendo"
 
 @(private)
 Hn_Card :: struct {
 	title, author: string,
+	refetch_at:    i64,
 }
 
-// ponytail: session cache, including failures; add expiry if retries are needed.
+@(private)
+HN_TTL :: 6 * 60 * 60
+@(private)
+HN_FAIL_TTL :: 5 * 60
+
 @(private)
 hn_cards: map[string]Hn_Card
 @(private = "file")
 hn_mutex: sync.Mutex
 @(private = "file")
-hn_fresh: [dynamic]struct {
-	key:  string,
-	card: Hn_Card,
+hn_fresh: [dynamic]Hn_Fresh
+@(private = "file")
+Hn_Fresh :: struct {
+	key:   string,
+	card:  Hn_Card,
+	known: bool,
 }
 
 // Only numeric IDs from the exact HN item endpoint reach the fixed API host.
@@ -73,13 +82,11 @@ hn_worker :: proc(key: string) {
 	defer delete(url)
 	out := http_get(url, 1 << 20, 10)
 	defer delete(out)
-	card: Hn_Card
-	if out != nil {card = hn_parse(out)}
+	card := hn_parse(out)
+	card.refetch_at =
+		time.time_to_unix(time.now()) + (card.title != "" ? i64(HN_TTL) : HN_FAIL_TTL)
 	sync.lock(&hn_mutex)
-	append(&hn_fresh, struct {
-		key:  string,
-		card: Hn_Card,
-	}{key, card})
+	append(&hn_fresh, Hn_Fresh{key, card, out != nil})
 	sync.unlock(&hn_mutex)
 }
 
@@ -87,18 +94,33 @@ hn_worker :: proc(key: string) {
 drain_hn :: proc() {
 	sync.lock(&hn_mutex)
 	defer sync.unlock(&hn_mutex)
-	for fresh in hn_fresh {hn_cards[fresh.key] = fresh.card}
+	for fresh in hn_fresh {
+		card := &hn_cards[fresh.key]
+		if fresh.known {
+			delete(card.title)
+			delete(card.author)
+			card^ = fresh.card
+		} else {
+			card.refetch_at = fresh.card.refetch_at
+		}
+	}
 	clear(&hn_fresh)
 }
 
 @(private)
-hn_card :: proc(id: u32, key, url: string) {
-	card, cached := hn_cards[key]
-	if !cached {
-		owned := strings.clone(key)
-		hn_cards[owned] = {}
-		append(&send_threads, thread.create_and_start_with_poly_data(owned, hn_worker))
+hn_fetch :: proc(key: string) -> Hn_Card {
+	owned, card, inserted, _ := map_entry(&hn_cards, key)
+	if inserted {owned^ = strings.clone(key)}
+	if card.refetch_at <= time.time_to_unix(time.now()) {
+		card.refetch_at = max(i64)
+		append(&send_threads, thread.create_and_start_with_poly_data(owned^, hn_worker))
 	}
+	return card^
+}
+
+@(private)
+hn_card :: proc(id: u32, key, url: string) {
+	card := hn_fetch(key)
 	if nendo.box(nendo.id("HnCard", id))(
 	{
 		width = nendo.fixed(att_w(360)),

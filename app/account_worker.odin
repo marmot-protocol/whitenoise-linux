@@ -826,6 +826,7 @@ account_exit_apply :: proc(ui: ^Ui_State, job: ^Account_Job) {
 			nip46_account_free(item)
 		}
 		local_signer_forget(job.account)
+		if job.kind != .Sign_Out {notify_forget_account(job.account)}
 		account_departed(ui, job.client, job.account)
 	}
 	if !account_wiping(job.kind) {
@@ -884,6 +885,7 @@ conversation_deleted :: proc(ui: ^Ui_State, job: ^Account_Job) {
 		current_account &&
 		(ui.selected < 0 ? ui.prefs.last_chat == job.group : ui.chats[ui.selected].group_id == job.group)
 	conversation_deleted_persist(ui, job)
+	notify_forget_chat(job.account, job.group)
 	staged_files_free(staged_draft_take(ui, draft_key(job.account, job.group)))
 	#reverse for p, i in ui.pending {
 		if p.account_ref == job.account && p.group_id == job.group {discard_pending(ui, i)}

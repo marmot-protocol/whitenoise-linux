@@ -2,6 +2,25 @@ package main
 
 import "core:sys/windows"
 
+foreign import kernel32 "system:Kernel32.lib"
+
+@(private = "file")
+DYNAMIC_TIME_ZONE_INFORMATION :: struct {
+	using zone:                  windows.TIME_ZONE_INFORMATION,
+	TimeZoneKeyName:             [128]windows.WCHAR,
+	DynamicDaylightTimeDisabled: windows.BOOLEAN,
+}
+#assert(size_of(DYNAMIC_TIME_ZONE_INFORMATION) == 432)
+
+@(private = "file")
+TIME_ZONE_ID_INVALID :: max(windows.DWORD)
+
+@(private = "file", default_calling_convention = "system")
+foreign kernel32 {
+	GetDynamicTimeZoneInformation :: proc(zone: ^DYNAMIC_TIME_ZONE_INFORMATION) -> windows.DWORD ---
+	SystemTimeToTzSpecificLocalTimeEx :: proc(zone: ^DYNAMIC_TIME_ZONE_INFORMATION, utc, local: ^windows.SYSTEMTIME) -> windows.BOOL ---
+}
+
 // FILETIME counts 100 ns ticks from 1601-01-01; the Unix epoch is
 // 11644473600 s later.
 @(private = "file")
@@ -15,9 +34,6 @@ FILETIME_TICKS_PER_SECOND :: 10_000_000
 // Win32 converts through the active time zone directly. Odin's
 // region_load("local") would need icu.dll for the IANA name, which Windows
 // 10 1809 and Wine lack.
-// ponytail: SystemTimeToTzSpecificLocalTime applies the zone's current DST
-// rule to past years; SystemTimeToTzSpecificLocalTimeEx with dynamic zone
-// data is the upgrade if historical rule changes ever matter.
 local_seconds :: proc(at: u64) -> u64 {
 	seconds := at > 100_000_000_000 ? at / 1000 : at
 	ticks := (seconds + FILETIME_UNIX_OFFSET) * FILETIME_TICKS_PER_SECOND
@@ -26,7 +42,9 @@ local_seconds :: proc(at: u64) -> u64 {
 	if !windows.FileTimeToSystemTime(&utc_file, &utc) {
 		return seconds
 	}
-	if !windows.SystemTimeToTzSpecificLocalTime(nil, &utc, &local) {
+	zone: DYNAMIC_TIME_ZONE_INFORMATION
+	if GetDynamicTimeZoneInformation(&zone) == TIME_ZONE_ID_INVALID ||
+	   !SystemTimeToTzSpecificLocalTimeEx(&zone, &utc, &local) {
 		return seconds
 	}
 	local_file: windows.FILETIME

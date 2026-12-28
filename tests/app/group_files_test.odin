@@ -26,50 +26,82 @@ group_files_filter_history :: proc(t: ^testing.T) {
 			kind:       Group_File_Type,
 		}{{"photo.png", "image/png", .Images}, {"ANIM.GIF", "", .Images}, {"film.mp4", "", .Videos}, {"voice.ogg", "", .Audio}, {"plan.pdf", "", .Documents}, {"notes.txt", "text/plain", .Documents}, {"table.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", .Documents}, {"backup.zip", "", .Archives}, {"part.stl", "", .Models}, {"font.ttf", "", .Fonts}, {"unknown.bin", "", .Other}}) {testing.expect_value(t, group_file_type(item.name, item.mime), item.kind)}
 	testing.expect_value(t, group_file_type("game.xdc", ""), Group_File_Type.Other)
-	media := [?]marmot.Media_Attachment_Outcome {
-		{tag = .REJECTED, body = {rejected = {0, {.INVALID_STRUCTURE, "bad"}}}},
+	photo := marmot.Media_Attachment_Reference {
+		file_name    = "photo.png",
+		display_name = "photo.png",
+		media_type   = "image/png",
+	}
+	notes := marmot.Media_Attachment_Reference {
+		file_name    = "notes.pdf",
+		display_name = "notes.pdf",
+	}
+	entries := [?]marmot.Attachment_Entry {
 		{
-			body = {
-				accepted = {
-					1,
-					{
-						file_name = "photo.png",
-						display_name = "photo.png",
-						media_type = "image/png",
-					},
-				},
-			},
+			message_id_hex = "new",
+			sender = "bob",
+			timeline_at = 3,
+			category = .REJECTED,
+			attachment = {tag = .REJECTED},
 		},
-		{body = {accepted = {2, {file_name = "notes.pdf", display_name = "notes.pdf"}}}},
+		{
+			message_id_hex = "new",
+			sender = "bob",
+			timeline_at = 3,
+			attachment = {body = {accepted = {1, photo}}},
+		},
+		{
+			message_id_hex = "new",
+			sender = "bob",
+			timeline_at = 3,
+			attachment = {body = {accepted = {2, notes}}},
+		},
+		{
+			message_id_hex = "expiry",
+			has_retention_expires_at = true,
+			retention_expires_at = 1,
+			attachment = {body = {accepted = {0, photo}}},
+		},
+		{
+			message_id_hex = "reaction",
+			role = .INLINE_EMOJI,
+			attachment = {body = {accepted = {0, photo}}},
+		},
+		{
+			message_id_hex = "hidden",
+			sender = "alice",
+			timeline_at = 2,
+			attachment = {body = {accepted = {0, photo}}},
+		},
+		{
+			message_id_hex = "old",
+			sender = "alice",
+			timeline_at = 1,
+			attachment = {body = {accepted = {1, photo}}},
+		},
+		{
+			message_id_hex = "old",
+			sender = "alice",
+			timeline_at = 1,
+			attachment = {body = {accepted = {2, notes}}},
+		},
 	}
-	records := [?]marmot.Timeline_Message_Record {
-		{message_id_hex = "old", sender = "alice", timeline_at = 1},
-		{message_id_hex = "hidden", sender = "alice", timeline_at = 2},
-		{message_id_hex = "deleted", deleted = true},
-		{message_id_hex = "invalid", invalidation_status = "invalid"},
-		{message_id_hex = "edit", kind = 1009},
-		{message_id_hex = "expiry", has_retention_expires_at = true, retention_expires_at = 1},
-		{message_id_hex = "new", sender = "bob", timeline_at = 3, kind = 1111},
-	}
-	for &record in records {record.media, record.media_len = raw_data(media[:]), len(media)}
 	job: Group_Files_Job
 	defer delete(job.files)
-	// Newest page first, then an older page, just like the store cursor.
-	newer := marmot.Timeline_Page {
-		messages     = &records[1],
-		messages_len = len(records) - 1,
+	newer := marmot.Attachment_Page {
+		entries     = &entries[0],
+		entries_len = 5,
 	}
-	older := marmot.Timeline_Page {
-		messages     = &records[0],
-		messages_len = 1,
+	older := marmot.Attachment_Page {
+		entries     = &entries[5],
+		entries_len = 3,
 	}
 	group_files_collect(&job, "group", &newer)
 	group_files_collect(&job, "group", &older)
-	testing.expect_value(t, len(job.files), 8)
-	testing.expect_value(t, string(job.files[0].record.message_id_hex), "new")
-	testing.expect_value(t, string(job.files[7].record.message_id_hex), "old")
-	testing.expect_value(t, job.files[0].index, 1)
-	testing.expect_value(t, job.files[1].index, 2)
+	if !testing.expect_value(t, len(job.files), 6) {return}
+	testing.expect_value(t, string(job.files[0].entry.message_id_hex), "new")
+	testing.expect_value(t, string(job.files[5].entry.message_id_hex), "old")
+	testing.expect_value(t, group_file_index(job.files[0]), 1)
+	testing.expect_value(t, group_file_index(job.files[1]), 2)
 	ui: Ui_State
 	ui.hidden["hidden"] = true
 	defer delete(ui.hidden)
@@ -95,35 +127,38 @@ notes_files_order_and_save_reference :: proc(t: ^testing.T) {
 	old_job := group_files_job
 	group_files_job = &job
 	defer {group_files_job = old_job; delete(job.files)}
-	outcomes := [?]marmot.Media_Attachment_Outcome {
-		{body = {accepted = {0, {file_name = "first.pdf", display_name = "first.pdf"}}}},
-		{body = {accepted = {0, {file_name = "last.pdf", display_name = "last.pdf"}}}},
-		{body = {accepted = {0, {file_name = "middle.pdf", display_name = "middle.pdf"}}}},
-	}
-	records := [?]marmot.Timeline_Message_Record {
+	entries := [?]marmot.Attachment_Entry {
 		{
 			message_id_hex = "shared-id",
 			source_message_id_hex = "primary-source",
 			timeline_at = 1,
-			media = &outcomes[0],
-			media_len = 1,
+			attachment = {
+				body = {accepted = {0, {file_name = "first.pdf", display_name = "first.pdf"}}},
+			},
 		},
-		{message_id_hex = "last", timeline_at = 3, media = &outcomes[1], media_len = 1},
+		{
+			message_id_hex = "last",
+			timeline_at = 3,
+			attachment = {
+				body = {accepted = {0, {file_name = "last.pdf", display_name = "last.pdf"}}},
+			},
+		},
 		{
 			message_id_hex = "shared-id",
 			source_message_id_hex = "legacy-source",
 			timeline_at = 2,
-			media = &outcomes[2],
-			media_len = 1,
+			attachment = {
+				body = {accepted = {0, {file_name = "middle.pdf", display_name = "middle.pdf"}}},
+			},
 		},
 	}
-	primary := marmot.Timeline_Page {
-		messages     = &records[0],
-		messages_len = 2,
+	primary := marmot.Attachment_Page {
+		entries     = &entries[0],
+		entries_len = 2,
 	}
-	legacy := marmot.Timeline_Page {
-		messages     = &records[2],
-		messages_len = 1,
+	legacy := marmot.Attachment_Page {
+		entries     = &entries[2],
+		entries_len = 1,
 	}
 	group_files_collect(&job, "primary", &primary)
 	group_files_collect(&job, "legacy", &legacy)
@@ -131,7 +166,7 @@ notes_files_order_and_save_reference :: proc(t: ^testing.T) {
 	if !testing.expect_value(t, len(job.files), 3) {return}
 	for name, i in ([3]string{"last.pdf", "middle.pdf", "first.pdf"}) {
 		file := job.files[i]
-		testing.expect_value(t, string(media_reference(file.record, file.index).file_name), name)
+		testing.expect_value(t, string(group_file_reference(file).file_name), name)
 	}
 	ui := Ui_State {
 		account_ref = "notes-account",
@@ -140,13 +175,13 @@ notes_files_order_and_save_reference :: proc(t: ^testing.T) {
 	testing.expect(
 		t,
 		group_file_ref(&ui, "legacy", "shared-id", 0, &source) ==
-		&outcomes[2].body.accepted.reference,
+		&entries[2].attachment.body.accepted.reference,
 	)
 	testing.expect_value(t, string(source), "legacy-source")
 	testing.expect(
 		t,
 		group_file_ref(&ui, "primary", "shared-id", 0, &source) ==
-		&outcomes[0].body.accepted.reference,
+		&entries[0].attachment.body.accepted.reference,
 	)
 	testing.expect_value(t, string(source), "primary-source")
 	testing.expect(t, group_file_ref(&ui, "other", "shared-id", 0) == nil)
@@ -283,24 +318,23 @@ group_files_layout :: proc(t: ^testing.T) {
 			},
 		},
 	}
-	records: [len(media)]marmot.Timeline_Message_Record
-	for &record, i in records {record = {
+	entries: [len(media)]marmot.Attachment_Entry
+	for &entry, i in entries {entry = {
 			message_id_hex = "file",
 			sender         = "alice",
-			media          = &media[i],
-			media_len      = 1,
+			attachment     = media[i],
 			timeline_at    = 1790070000,
 		}}
 	job := Group_Files_Job {
 		account = "account",
 	}
 	for i in 0 ..< 600 {
-		j := i % len(records)
+		j := i % len(entries)
 		ref := &media[j].body.accepted.reference
 		append(
 			&job.files,
 			Group_File {
-				record = &records[j],
+				entry = &entries[j],
 				group = "group",
 				kind = group_file_type(string(ref.file_name), string(ref.media_type)),
 			},
@@ -552,13 +586,12 @@ trailer
 			},
 		},
 	}
-	record := marmot.Timeline_Message_Record {
+	entry := marmot.Attachment_Entry {
 		message_id_hex = "file",
 		sender         = "alice",
-		media          = &media,
-		media_len      = 1,
+		attachment     = media,
 	}
-	append(&job.files, Group_File{record = &record, group = "group", kind = .Documents})
+	append(&job.files, Group_File{entry = &entry, group = "group", kind = .Documents})
 	frame(&ui)
 	if !point(t, nendo.id("GroupFilePreview", 0)) {return}
 	handle_group_files(&ui)

@@ -1,6 +1,7 @@
 package main
 
 import "base:runtime"
+import "core:container/intrusive/list"
 import "core:fmt"
 import "core:mem"
 import "core:strings"
@@ -91,25 +92,67 @@ wrap_label_at :: proc(labels: ^[]Wrap_Label, at: int) -> (label: Wrap_Label, bou
 }
 
 @(private)
-wrap_cache: map[Wrap_Key][]Wrap_Line
+Wrap_Entry :: struct {
+	node:  list.Node,
+	key:   Wrap_Key,
+	lines: []Wrap_Line,
+	used:  u32,
+}
+
+@(private)
+wrap_cache: map[Wrap_Key]^Wrap_Entry
+@(private)
+wrap_order: list.List
 @(private)
 wrap_bytes: int
 @(private)
 wrap_flush: bool
 @(private)
 WRAP_CACHE_BYTES :: 4 * 1024 * 1024
+@(private)
+WRAP_CACHE_ENTRIES :: 4096
+
+@(private)
+wrap_entry_bytes :: proc(key: Wrap_Key, line_count: int) -> int {
+	return(
+		len(key.text) +
+		len(key.fonts) +
+		len(key.labels) +
+		line_count * size_of(Wrap_Line) +
+		size_of(Wrap_Entry) \
+	)
+}
+
+@(private)
+wrap_entry_free :: proc(entry: ^Wrap_Entry) {
+	allocator := runtime.default_context().allocator
+	delete(entry.key.text, allocator)
+	delete(entry.key.fonts, allocator)
+	delete(entry.key.labels, allocator)
+	delete(entry.lines, allocator)
+	free(entry, allocator)
+}
+
+@(private)
+wrap_reserve :: proc(bytes: int) -> bool {
+	for wrap_bytes + bytes > WRAP_CACHE_BYTES || len(wrap_cache) >= WRAP_CACHE_ENTRIES {
+		oldest := container_of(wrap_order.head, Wrap_Entry, "node")
+		if oldest.used == anim_frame {return false}
+		list.remove(&wrap_order, &oldest.node)
+		delete_key(&wrap_cache, oldest.key)
+		wrap_bytes -= wrap_entry_bytes(oldest.key, len(oldest.lines))
+		wrap_entry_free(oldest)
+	}
+	return true
+}
 
 @(private)
 wrap_clear :: proc() {
 	context.allocator = runtime.default_context().allocator
 	compose_cache_forget()
-	for key, lines in wrap_cache {
-		delete(key.text)
-		delete(key.fonts)
-		delete(key.labels)
-		delete(lines)
-	}
+	for _, entry in wrap_cache {wrap_entry_free(entry)}
 	clear(&wrap_cache)
+	wrap_order = {}
 	wrap_bytes = 0
 	wrap_flush = false
 }
@@ -136,27 +179,35 @@ wrapped_lines :: proc(
 		string(mem.slice_to_bytes(labels)),
 		plain_font,
 	}
-	if lines, hit := wrap_cache[key]; hit && !wrap_flush {return lines}
+	if entry, hit := wrap_cache[key]; hit && !wrap_flush {
+		if entry.used != anim_frame {
+			entry.used = anim_frame
+			list.remove(&wrap_order, &entry.node)
+			list.push_back(&wrap_order, &entry.node)
+		}
+		return entry.lines
+	}
 	lines := make([dynamic]Wrap_Line, context.temp_allocator)
 	plan_wrap_lines(&lines, text, width, size, mode, fonts, tile_px, plain_font, labels)
-	bytes := len(text) + len(fonts) + len(key.labels) + len(lines) * size_of(Wrap_Line)
-	if bytes > WRAP_CACHE_BYTES {return lines[:]}
-	// Evict between frames: a nested link card may still be reading an
-	// outer paragraph's spans. Large misses use this frame's scratch space.
-	// ponytail: bounded wholesale eviction; use LRU if mixed long bodies churn.
-	if wrap_flush || wrap_bytes + bytes > WRAP_CACHE_BYTES || len(wrap_cache) >= 4096 {
-		wrap_flush = true
-		return lines[:]
-	}
+	bytes := wrap_entry_bytes(key, len(lines))
+	// Evict only spans unread this frame: a nested link card may still be
+	// reading an outer paragraph's. Large misses use this frame's scratch space.
+	if wrap_flush || bytes > WRAP_CACHE_BYTES || !wrap_reserve(bytes) {return lines[:]}
 	context.allocator = runtime.default_context().allocator
 	key.text = strings.clone(text)
 	key.fonts = strings.clone(fonts)
 	key.labels = strings.clone(key.labels)
-	owned := make([]Wrap_Line, len(lines))
-	copy(owned, lines[:])
-	wrap_cache[key] = owned
+	entry := new(Wrap_Entry)
+	entry^ = {
+		key   = key,
+		lines = make([]Wrap_Line, len(lines)),
+		used  = anim_frame,
+	}
+	copy(entry.lines, lines[:])
+	wrap_cache[key] = entry
+	list.push_back(&wrap_order, &entry.node)
 	wrap_bytes += bytes
-	return owned
+	return entry.lines
 }
 
 @(private)

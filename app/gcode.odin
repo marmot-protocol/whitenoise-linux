@@ -16,7 +16,7 @@ GCODE_COLOR :: rl.FColor{0.93, 0.58, 0.25, 1} // filament orange
 Gcode_View :: struct {
 	kind:        Model_Kind, // .Gcode; must stay the first field
 	using orbit: Orbit,
-	segs:        []f32, // nseg * 6 endpoint floats, unit-sphere normalized
+	segs:        []f32, // nseg * 6 endpoint floats, then nseg bead widths (0 = unknown), unit-sphere normalized
 	frac:        f32, // slider progress, share of segments drawn
 	built:       [6]f32, // (w, h, zoom, yaw, pitch, frac)
 	pix:         []u8,
@@ -103,7 +103,7 @@ gcode_raster_seg :: proc(view: ^Gcode_View, p: [6]f32, scale, radius: f32) {
 // Cache by camera, raster size and print prefix, not tile placement.
 // A long pass publishes partial geometry each frame within the mesh budget.
 gcode_draw :: proc(view: ^Gcode_View, bounds: nendo.Rect) {
-	nseg := len(view.segs) / 6
+	nseg := len(view.segs) / 7
 	// Opaque depth samples at twice output resolution avoid transparent
 	// edge fragments punching holes through previously drawn filaments.
 	w := i32(bounds.width * UI_SCALE / UI_ZOOM) * 2
@@ -134,9 +134,6 @@ gcode_draw :: proc(view: ^Gcode_View, bounds: nendo.Rect) {
 		cy, sy := math.cos(view.yaw), math.sin(view.yaw)
 		cp, sp := math.cos(view.pitch), math.sin(view.pitch)
 		scale := f32(min(w, h)) * 0.45 * view.zoom
-		// ponytail: the endpoint protocol has no nozzle diameter. Use a
-		// thin visual stroke; physical bead widths need extrusion metadata.
-		radius := max(f32(1), scale * 0.003)
 		for view.next < count {
 			p: [6]f32
 			for k in 0 ..< 2 {
@@ -145,9 +142,12 @@ gcode_draw :: proc(view: ^Gcode_View, bounds: nendo.Rect) {
 				rx, rz := x * cy + z * sy, -x * sy + z * cy
 				p[k * 3], p[k * 3 + 1], p[k * 3 + 2] = rx, y * cp - rz * sp, y * sp + rz * cp
 			}
+			width := view.segs[nseg * 6 + view.next]
+			radius := max(f32(1), scale * (width > 0 ? width / 2 : 0.003))
 			gcode_raster_seg(view, p, scale, radius)
 			view.next += 1
-			if view.next % 32 == 0 && time.tick_diff(deadline, time.tick_now()) > 0 {break}
+			if (view.next % 32 == 0 || radius > 16) &&
+			   time.tick_diff(deadline, time.tick_now()) > 0 {break}
 		}
 		rl.UpdateTexturePixels(&view.raster_tex, raw_data(view.pix))
 	}

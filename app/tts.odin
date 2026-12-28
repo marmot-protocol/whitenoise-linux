@@ -47,6 +47,7 @@ TTS_MODEL_FILES := [?]string {
 Tts_Reading :: struct {
 	text:            string,
 	voice, language: int,
+	detect:          bool,
 }
 
 @(private)
@@ -80,7 +81,7 @@ tts_stop :: proc(ui: ^Ui_State, keep_download := false) {
 }
 
 @(private)
-tts_read :: proc(ui: ^Ui_State, text: string) {
+tts_read :: proc(ui: ^Ui_State, text: string, known_language: Maybe(int) = nil) {
 	if !TTS_AVAILABLE || !ui.prefs.tts_enabled || strings.trim_space(text) == "" {
 		return
 	}
@@ -88,10 +89,13 @@ tts_read :: proc(ui: ^Ui_State, text: string) {
 		toast(ui, tr("Couldn't read this message aloud. Choose a shorter text message."))
 		return
 	}
+	language, certain := tts_language(ui, text)
+	if known, ok := known_language.?; ok {language, certain = known, true}
 	reading := Tts_Reading {
 		text     = text,
 		voice    = clamp(ui.prefs.tts_voice, 0, len(TTS_VOICES) - 1),
-		language = tts_language(ui, text),
+		language = language,
+		detect   = !certain,
 	}
 	if ui.tts.download_only {
 		delete(ui.tts.pending.text)
@@ -140,6 +144,7 @@ tts_start :: proc(ui: ^Ui_State, reading: Tts_Reading) -> bool {
 				TTS_LANGUAGES[reading.language].code,
 				string(wn_ipc_name(file)),
 				fmt.tprintf("%d", wn_ipc_size(file)),
+				TRANSLATION_AVAILABLE && reading.detect ? translation_model_dir() : "",
 			},
 		},
 	)

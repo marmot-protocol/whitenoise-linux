@@ -4,7 +4,8 @@
  * i32 bones[3T],f32 weights[3T] if flags&2;
  * i32 materials[T] (if M>0), f32 material_channels[12M];
  * takes: f64 begin,end,string name; materials: string name, six textures.
- * Texture: i32 reference(-1/0/1),u32 clamp_u,clamp_v,f32 uv[6],tint[4],string path.
+ * Texture: i32 reference(-1/0/1/2),u32 clamp_u,clamp_v,f32 uv[6],tint[4],string path;
+ * reference 2 adds u32 blend,f32 alpha and the Texture layered on top (at most 8).
  * String: u32 byte count followed by UTF-8, no terminator, at most 4096 bytes.
  * POSE request: i32 take (-1=rest),f64 time. Reply: FBP1,u32 T,pos[9T],nrm[9T].
  * Counts <=65536 (triangles <=2000000), flags use only bits 0..1.
@@ -124,14 +125,23 @@ static void metadata(Writer *w, fbx_scene *scene) {
     for (int i = 0; i < m->num_mats && w->ok; i++) {
         string(w, fbx_material_name(scene, i));
         for (int ch = 0; ch < FBX_CHANNEL_COUNT; ch++) {
-            fbx_texture_info info = {0};
-            int ref = fbx_texture_of(scene, i, ch, &info);
-            u32(w, (uint32_t)ref);
-            u32(w, info.clamp_u);
-            u32(w, info.clamp_v);
-            floats(w, info.uv, 6);
-            floats(w, info.tint, 4);
-            string(w, info.path);
+            fbx_texture_info info[FBX_MAX_LAYERS] = {0};
+            int32_t count = fbx_texture_of(scene, i, ch, info);
+            if (count < 0) {
+                memset(info, 0, sizeof(info));
+            }
+            for (int32_t layer = 0; layer == 0 || layer < count; layer++) {
+                if (layer) {
+                    u32(w, (uint32_t)info[layer].blend);
+                    f32(w, info[layer].alpha);
+                }
+                u32(w, count > layer + 1 ? 2u : (uint32_t)(count > 0 ? 1 : count));
+                u32(w, info[layer].clamp_u);
+                u32(w, info[layer].clamp_v);
+                floats(w, info[layer].uv, 6);
+                floats(w, info[layer].tint, 4);
+                string(w, info[layer].path);
+            }
         }
     }
 }

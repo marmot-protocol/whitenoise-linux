@@ -15,9 +15,6 @@ import rl "sdlrl"
 import marmot "../marmot"
 
 @(private)
-WORKER_POLL_INTERVAL :: 100 * time.Millisecond
-
-@(private)
 Live_Change :: struct {
 	group, account:    string,
 	superseded:        bool,
@@ -500,14 +497,14 @@ live_apply :: proc(live: ^Live, ui: ^Ui_State, client: ^marmot.Client, job: ^Cha
 			fresh   = chat.unread > old[0],
 			kind    = chat.last_kind,
 			msg_id  = chat.last_id,
-			seen_id = notify_seen_id(chat.group_id),
+			seen    = notify_was_seen(chat.group_id, chat.last_id),
 		}
 		if should_notify(gate) {
 			// With several new messages, the latest may not be the mention.
 			several := gate.mode == .Mentions && chat.unread - old[0] > 1
 			do_notify(ui, chat.title, several ? tr("New mention") : chat.preview)
 		}
-		notify_mark(chat.group_id, chat.last_id)
+		notify_mark(ui.account_ref, chat.group_id, chat.last_id)
 	}
 	// Timeline subscriptions deliver changes independently of rail updates.
 	if ui.selected >= 0 && (timeline_job == nil || thread.is_done(timeline_job.worker)) {
@@ -1673,20 +1670,14 @@ op_worker :: proc(t: ^thread.Thread) {
 		}
 		// An empty history also covers deleted or invisible targets.
 		if status == .OK && len(done.history) > 0 && done.history[0].len > 0 {
-			records: ^marmot.App_Message_List
-			// ponytail: scans the group's retained messages; use an ID lookup
-			// when marmot-c exposes one. Keep the scan off the UI thread.
-			status = marmot.messages(job.client, job.account, job.group, 0, 0, nil, 0, &records)
-			if status == .OK && records != nil {
-				for record in records.items[:records.len] {
-					if string(record.message_id_hex) != string(job.target) {continue}
-					done.has_original = true
-					done.original_at = record.recorded_at
-					done.content = strings.clone(string(record.plaintext))
-					break
-				}
+			record: ^marmot.App_Message_Record
+			status = marmot.message_by_id(job.client, job.account, job.group, job.target, &record)
+			if record != nil {
+				done.has_original = true
+				done.original_at = record.recorded_at
+				done.content = strings.clone(string(record.plaintext))
+				marmot.app_message_free(record)
 			}
-			if records != nil {marmot.app_message_list_free(records)}
 		}
 	case .React:
 		if job.emoji_png != nil {
@@ -2752,6 +2743,7 @@ auth_local :: proc(job: ^Auth_Job) {
 		local_signer_config_wipe(&config)
 		config = local_signer_config(job.local_path, issued)
 	}
+	secret_saved := issued == "" || local_signer_secret_save(job.local_path, issued)
 	summary: ^marmot.Account_Summary
 	status = marmot.local_signer_login(
 		job.client,
@@ -2772,7 +2764,7 @@ auth_local :: proc(job: ^Auth_Job) {
 	}
 	marmot.account_summary_free(summary)
 	auth_stage_set(job, .Save_Signer)
-	job.local_saved = local_signer_save(job.hex, job.local_path, job.local_name, issued)
+	job.local_saved = local_signer_save(job.hex, job.local_path, job.local_name) && secret_saved
 }
 
 start_auth :: proc(

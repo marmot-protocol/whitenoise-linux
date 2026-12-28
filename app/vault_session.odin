@@ -103,10 +103,12 @@ session_stop_worker :: proc(t: ^thread.Thread) {
 	stop_gimg_worker()
 	stop_pic_worker()
 	profile_load_stop(ui)
+	health_stop()
 	photo_crop_stop()
 	contact_import_stop(ui)
 	retention_stop()
 	voice_cancel()
+	nev_stop()
 	for worker in send_threads {thread.join(worker); thread.destroy(worker)}
 	delete(send_threads); send_threads = {}
 	pdf_flips_stop()
@@ -136,6 +138,7 @@ session_stop_worker :: proc(t: ^thread.Thread) {
 		nip46_stop()
 		marmot.client_free(client)
 	}
+	marmot.local_signer_set_secret_callback(nil)
 	local_signer_stop()
 	vault_lock()
 }

@@ -2,6 +2,7 @@ package main
 
 import "core:fmt"
 import "core:math"
+import "core:math/linalg"
 import "core:path/filepath"
 import "core:strings"
 
@@ -26,10 +27,42 @@ Fbx_Texture_Info :: struct {
 }
 
 @(private)
+Fbx_Blend :: enum i32 {
+	Translucent  = 0,
+	Additive     = 1,
+	Multiply     = 2,
+	Multiply_2X  = 3,
+	Over         = 4,
+	Replace      = 5,
+	Darken       = 7,
+	Linear_Burn  = 9,
+	Lighten      = 11,
+	Screen       = 12,
+	Linear_Dodge = 14,
+	Hard_Light   = 17,
+	Difference   = 22,
+	Exclusion    = 23,
+	Subtract     = 24,
+	Overlay      = 30,
+}
+
+@(private)
+FBX_MAX_LAYERS :: 8
+
+@(private)
+Fbx_Layer :: struct {
+	info:  Fbx_Texture_Info,
+	image: rl.Image,
+	blend: Fbx_Blend,
+	alpha: f32,
+}
+
+@(private)
 Fbx_Texture :: struct {
 	info:         Fbx_Texture_Info,
 	reference:    i32, // -1 unsupported, 0 absent, 1 explicit path
 	image:        rl.Image, // borrowed from Inspect.images
+	layers:       [dynamic]Fbx_Layer,
 	pixels:       enum {
 		Color,
 		Smoothness,
@@ -70,6 +103,38 @@ fbx_find_texture :: proc(paths, basenames: map[string]int, model_name, reference
 }
 
 @(private)
+Fbx_Image_Load :: struct {
+	archive:            ^Arc_View,
+	images:             ^[dynamic]rl.Image,
+	loaded:             map[int]rl.Image,
+	decoded, extracted: int,
+}
+
+@(private)
+fbx_archive_image :: proc(load: ^Fbx_Image_Load, index: int) -> rl.Image {
+	if index < 0 {return {}}
+	if image, ok := load.loaded[index]; ok {return image}
+	load.loaded[index] = {} // failed decodes are not retried for each material
+	if load.extracted >= FBX_TEXTURE_BYTES {return {}}
+	bytes, ok := arc_entry_bytes(load.archive, index)
+	if !ok {return {}}
+	defer delete(bytes)
+	load.extracted += len(bytes)
+	image := rl.LoadImageFromMemory(
+		"",
+		raw_data(bytes),
+		i32(len(bytes)),
+		max_bytes = u32(max(0, FBX_TEXTURE_BYTES - load.decoded)),
+	)
+	if image.data != nil {
+		load.decoded += int(image.width) * int(image.height) * 4
+		append(load.images, image)
+		load.loaded[index] = image
+	}
+	return image
+}
+
+@(private)
 fbx_load_textures :: proc(insp: ^Inspect, archive: ^Arc_View, model_name: string) {
 	if len(insp.material_names) == 0 || insp.uv == nil || archive == nil {return}
 	paths := make(map[string]int, context.temp_allocator)
@@ -104,8 +169,6 @@ fbx_load_textures :: proc(insp: ^Inspect, archive: ^Arc_View, model_name: string
 			channels = {.Metalness, .Roughness}
 			packed[entry.index] = true
 		}
-		// ponytail: exported Material_Channel filenames only. Other naming
-		// conventions need explicit FBX references, not a guessed texture.
 		for start := 0; start <= sep; start += 1 {
 			if start != 0 && stem[start - 1] != '_' {continue}
 			for channel in channels {
@@ -116,8 +179,11 @@ fbx_load_textures :: proc(insp: ^Inspect, archive: ^Arc_View, model_name: string
 		}
 	}
 
-	loaded := make(map[int]rl.Image, context.temp_allocator)
-	decoded, extracted := 0, 0
+	load := Fbx_Image_Load {
+		archive = archive,
+		images  = &insp.images,
+		loaded  = make(map[int]rl.Image, context.temp_allocator),
+	}
 	for &material, i in insp.textures {
 		name := strings.to_lower(insp.material_names[i], context.temp_allocator)
 		for &texture, channel in material {
@@ -135,64 +201,110 @@ fbx_load_textures :: proc(insp: ^Inspect, archive: ^Arc_View, model_name: string
 				}
 				if channel == .Roughness && packed[index] {texture.pixels = .Smoothness}
 			}
-			if index < 0 {continue}
-			if image, ok := loaded[index]; ok {
-				texture.image = image
-				continue
+			texture.image = fbx_archive_image(&load, index)
+			if texture.image.data == nil {continue}
+			for &layer in texture.layers {
+				layer.image = fbx_archive_image(
+					&load,
+					fbx_find_texture(paths, basenames, model_name, layer.info.path),
+				)
 			}
-			loaded[index] = {} // failed decodes are not retried for each material
-			if extracted >= FBX_TEXTURE_BYTES {continue}
-			bytes, ok := arc_entry_bytes(archive, index)
-			if !ok {continue}
-			extracted += len(bytes)
-			image := rl.LoadImageFromMemory(
-				"",
-				raw_data(bytes),
-				i32(len(bytes)),
-				max_bytes = u32(max(0, FBX_TEXTURE_BYTES - decoded)),
-			)
-			if image.data != nil {
-				decoded += int(image.width) * int(image.height) * 4
-				append(&insp.images, image)
-				loaded[index] = image
-				texture.image = image
-			}
-			delete(bytes)
 		}
 	}
 }
 
+@(private)
+fbx_blend_layer :: proc(under, over: [4]f32, blend: Fbx_Blend, alpha: f32) -> [4]f32 {
+	d, s := under.rgb, over.rgb
+	mixed := s
+	hard_light :: proc(s, d: [3]f32) -> (out: [3]f32) {
+		for k in 0 ..< 3 {
+			out[k] = s[k] <= 0.5 ? 2 * s[k] * d[k] : 1 - 2 * (1 - s[k]) * (1 - d[k])
+		}
+		return
+	}
+	switch blend {
+	case .Translucent, .Over, .Replace:
+	case .Additive, .Linear_Dodge:
+		mixed = s + d
+	case .Multiply:
+		mixed = s * d
+	case .Multiply_2X:
+		mixed = 2 * s * d
+	case .Darken:
+		mixed = linalg.min(s, d)
+	case .Linear_Burn:
+		mixed = s + d - 1
+	case .Lighten:
+		mixed = linalg.max(s, d)
+	case .Screen:
+		mixed = 1 - (1 - s) * (1 - d)
+	case .Hard_Light:
+		mixed = hard_light(s, d)
+	case .Overlay:
+		mixed = hard_light(d, s)
+	case .Difference:
+		mixed = linalg.abs(s - d)
+	case .Exclusion:
+		mixed = s + d - 2 * s * d
+	case .Subtract:
+		mixed = d - s
+	}
+	weight := blend == .Replace ? alpha : alpha * over.a
+	out: [4]f32
+	out.rgb = linalg.clamp(d + (mixed - d) * weight, 0, 1)
+	out.a = under.a
+	#partial switch blend {
+	case .Replace:
+		out.a += (over.a - under.a) * weight
+	case .Over, .Translucent:
+		out.a += (1 - under.a) * weight
+	}
+	return out
+}
+
 // UVs are in FBX space (V up); wrapping happens before the image-row flip.
 @(private)
-fbx_sample_texture :: proc(texture: ^Fbx_Texture, uv: [2]f32) -> [4]f32 {
-	m := texture.info.uv
+fbx_texel :: proc(image: rl.Image, info: ^Fbx_Texture_Info, uv: [2]f32) -> ([4]f32, bool) {
+	m := info.uv
 	u := m[0] * uv[0] + m[1] * uv[1] + m[2]
 	v := m[3] * uv[0] + m[4] * uv[1] + m[5]
-	if math.is_nan(u) || math.is_inf(u) || math.is_nan(v) || math.is_inf(v) {return {1, 1, 1, 1}}
-	if texture.info.clamp_u == 2 {
+	if math.is_nan(u) || math.is_inf(u) || math.is_nan(v) || math.is_inf(v) {return 1, false}
+	if info.clamp_u == 2 {
 		u = 1 - abs(1 - (u - 2 * math.floor(u / 2)))
 	} else {
-		u = texture.info.clamp_u == 1 ? clamp(u, 0, 1) : u - math.floor(u)
+		u = info.clamp_u == 1 ? clamp(u, 0, 1) : u - math.floor(u)
 	}
-	if texture.info.clamp_v == 2 {
+	if info.clamp_v == 2 {
 		v = 1 - abs(1 - (v - 2 * math.floor(v / 2)))
 	} else {
-		v = texture.info.clamp_v == 1 ? clamp(v, 0, 1) : v - math.floor(v)
+		v = info.clamp_v == 1 ? clamp(v, 0, 1) : v - math.floor(v)
 	}
-	image := texture.image
 	x := min(int(u * f32(image.width)), int(image.width) - 1)
 	y := min(int((1 - v) * f32(image.height)), int(image.height) - 1)
 	pixels := cast([^]u8)image.data
 	at := (y * int(image.width) + x) * 4
-	if texture.pixels == .Smoothness {
-		rough := 1 - f32(pixels[at + 3]) / 255
-		return {rough, rough, rough, 1}
+	return {
+			f32(pixels[at]) / 255,
+			f32(pixels[at + 1]) / 255,
+			f32(pixels[at + 2]) / 255,
+			f32(pixels[at + 3]) / 255,
+		},
+		true
+}
+
+@(private)
+fbx_sample_texture :: proc(texture: ^Fbx_Texture, uv: [2]f32) -> [4]f32 {
+	color, ok := fbx_texel(texture.image, &texture.info, uv)
+	if !ok {return color}
+	for &layer in texture.layers {
+		if layer.image.data == nil {continue}
+		over := fbx_texel(layer.image, &layer.info, uv) or_continue
+		color = fbx_blend_layer(color, over, layer.blend, layer.alpha)
 	}
-	color := [4]f32 {
-		f32(pixels[at]) / 255,
-		f32(pixels[at + 1]) / 255,
-		f32(pixels[at + 2]) / 255,
-		f32(pixels[at + 3]) / 255,
+	if texture.pixels == .Smoothness {
+		rough := 1 - color[3]
+		return {rough, rough, rough, 1}
 	}
 	if texture.pixels == .Green {
 		color = {color[1], color[1], color[1], 1}

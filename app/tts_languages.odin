@@ -1,5 +1,7 @@
 package main
 
+import "core:unicode/utf8"
+
 // Native language names and spoken previews intentionally keep their language.
 @(private)
 TTS_LANGUAGES := [?]struct {
@@ -62,18 +64,41 @@ TTS_LANGUAGES := [?]struct {
 	{"vi", "Tiếng Việt", "Xin chào. Đây là giọng đọc tin nhắn của bạn."},
 }
 
-@(private)
-tts_language :: proc(ui: ^Ui_State, text: string) -> int {
-	code := ui.prefs.locale
-	// Kana identify Japanese, including mixed Japanese and Latin text.
-	// ponytail: other text uses the UI locale; add language identification
-	// if automatic Latin-language switching is needed.
-	for r in text {
-		if (r >= '\u3040' && r <= '\u30ff') || (r >= '\uff66' && r <= '\uff9f') {
-			code = "ja"
-			break
-		}
+@(private = "file")
+Tts_Script :: enum {
+	None,
+	Latin,
+	Cyrillic,
+	Greek,
+	Han,
+	Hangul,
+	Arabic,
+	Devanagari,
+}
+
+@(private = "file")
+tts_rune_script :: proc(r: rune) -> Tts_Script {
+	switch r {
+	case 'A' ..= 'Z', 'a' ..= 'z', '\u00c0' ..= '\u024f', '\u1e00' ..= '\u1eff':
+		return .Latin
+	case '\u0400' ..= '\u052f':
+		return .Cyrillic
+	case '\u0370' ..= '\u03ff', '\u1f00' ..= '\u1fff':
+		return .Greek
+	case '\u3400' ..= '\u4dbf', '\u4e00' ..= '\u9fff':
+		return .Han
+	case '\u1100' ..= '\u11ff', '\u3130' ..= '\u318f', '\uac00' ..= '\ud7a3':
+		return .Hangul
+	case '\u0600' ..= '\u06ff', '\u0750' ..= '\u077f':
+		return .Arabic
+	case '\u0900' ..= '\u097f':
+		return .Devanagari
 	}
+	return .None
+}
+
+@(private = "file")
+tts_language_index :: proc(code: string) -> int {
 	for language, i in TTS_LANGUAGES {
 		if language.code == code ||
 		   (len(code) > 2 && code[:2] == language.code && (code[2] == '-' || code[2] == '_')) {
@@ -81,4 +106,55 @@ tts_language :: proc(ui: ^Ui_State, text: string) -> int {
 		}
 	}
 	return 0
+}
+
+@(private = "file")
+tts_label_script :: proc(language: int) -> Tts_Script {
+	first, _ := utf8.decode_rune_in_string(TTS_LANGUAGES[language].label)
+	return tts_rune_script(first)
+}
+
+@(private)
+tts_language :: proc(ui: ^Ui_State, text: string) -> (language: int, certain: bool) #optional_ok {
+	counts: [Tts_Script]int
+	cyrillic_hint := ""
+	for i := 0; i < len(text); {
+		if end, _, is_url := url_at(text, i); is_url {i = end; continue}
+		r, size := utf8.decode_rune_in_string(text[i:])
+		i += size
+		switch r {
+		case '\u3040' ..= '\u30ff', '\uff66' ..= '\uff9f':
+			return tts_language_index("ja"), true
+		case 'і', 'І', 'ї', 'Ї', 'є', 'Є', 'ґ', 'Ґ':
+			cyrillic_hint = "uk"
+		case 'ы', 'Ы', 'э', 'Э', 'ё', 'Ё':
+			if cyrillic_hint == "" {cyrillic_hint = "ru"}
+		}
+		counts[tts_rune_script(r)] += 1
+	}
+	counts[.None] = 0
+	script := Tts_Script.None
+	for count, candidate in counts {
+		if count > counts[script] {script = candidate}
+	}
+	language = tts_language_index(ui.prefs.locale)
+	switch script {
+	case .None:
+		return language, true
+	case .Latin:
+		if tts_label_script(language) != .Latin {language = tts_language_index("en")}
+		return language, false
+	case .Cyrillic:
+		if cyrillic_hint != "" {
+			language = tts_language_index(cyrillic_hint)
+		} else if tts_label_script(language) != .Cyrillic {
+			language = tts_language_index("ru")
+		}
+		return language, false
+	case .Greek, .Han, .Hangul, .Arabic, .Devanagari:
+		for _, i in TTS_LANGUAGES {
+			if tts_label_script(i) == script {return i, true}
+		}
+	}
+	return language, true
 }

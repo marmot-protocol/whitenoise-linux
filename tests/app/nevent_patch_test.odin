@@ -1,9 +1,13 @@
 package main
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
 import "core:testing"
+
+import "nendo"
+import rl "sdlrl"
 
 @(test)
 patch_metadata :: proc(t: ^testing.T) {
@@ -47,9 +51,82 @@ patch_metadata :: proc(t: ^testing.T) {
 	}
 }
 
+@(test)
+patch_diff_virtualizes_every_line :: proc(t: ^testing.T) {
+	if !test_isolated() {return}
+	context.allocator = runtime.default_context().allocator
+	rl.InitWindow(800, 600, "Patch rows")
+	defer rl.CloseWindow()
+	UI_ZOOM, UI_SCALE = 1, 1
+	load_themes()
+	apply_theme(0, 0)
+	init_fonts()
+	memory: []u8
+	init_layout(&memory, 1024, {800, 600})
+	ui: Ui_State
+	g_ui, g_prefs = &ui, &ui.prefs
+	defer {
+		g_ui, g_prefs = nil, nil
+		delete(memory)
+		wrap_clear()
+	}
+	LINES :: 4000
+	key :: "patch-virtual-test"
+	long := strings.repeat("界", 10000, context.temp_allocator)
+	content := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&content, "diff --git a/a.txt b/a.txt\n@@ -0,0 +1,%d @@\n+%s\n", LINES + 1, long)
+	for i in 1 ..= LINES {fmt.sbprintf(&content, "+line %d\n", i)}
+	encoded, _ := json.marshal(strings.to_string(content), {}, context.temp_allocator)
+	card := nev_parse(
+		transmute([]u8)fmt.tprintf(
+			`{{"kind":1617,"pubkey":"author","content":%s,"tags":[]}}`,
+			string(encoded),
+		),
+		.Event,
+	)
+	card.excerpt.expanded = true
+	nev_cards[key] = card
+	defer {nev_patch_test_free(nev_cards[key]); delete_key(&nev_cards, key)}
+	view_id := nendo.id("PatchTestScroll")
+	height := f32(0)
+	for position in ([]f32{0, 0, 0.25, 0.5, 0.75, 1, 1}) {
+		if data := nendo.scroll(view_id); data.found {
+			data.position.y = -position * (data.content.height - data.viewport.height)
+		}
+		nendo.begin()
+		if nendo.box(view_id)(
+		{
+			direction = .Column,
+			width = nendo.fixed(340),
+			height = nendo.fixed(400),
+			clip = {y = true, scroll = true},
+		},
+		) {
+			if nendo.box()({direction = .Column}) {nev_patch_card(7, key, nev_cards[key], 320)}
+		}
+		commands := nendo.end(0)
+		testing.expect(t, !layout_overflow)
+		data := nendo.scroll(view_id)
+		if height == 0 {height = data.content.height}
+		testing.expect_value(t, data.content.height, height)
+		last, texts := false, 0
+		for command in commands {
+			if command.kind != .Text {continue}
+			texts += 1
+			testing.expect(t, command.rect.x + command.rect.width <= 320)
+			if command.text.text == "+line 4000" {last = true}
+		}
+		testing.expect(t, texts > 20 && texts < 100)
+		testing.expect_value(t, last, position == 1)
+	}
+	patch := nev_cards[key].patch
+	testing.expect_value(t, patch.complete, len(patch.lines))
+}
+
 @(private)
 nev_patch_test_free :: proc(card: Nev_Card) {
 	delete(card.raw); delete(card.content); delete(card.pubkey)
 	delete(card.subject)
 	delete(card.patch.repository); delete(card.patch.series); delete(card.patch.lines)
+	delete(card.patch.rows); delete(card.patch.offsets)
 }

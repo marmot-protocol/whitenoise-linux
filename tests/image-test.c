@@ -134,6 +134,25 @@ static void svg_cases(const char *helper) {
     assert(pixels && w == 40 && h == 20 && any_ink(pixels, w, h));
     free(pixels);
 
+    const char *fallbacks[] = {"\xe2\x99\x9e", "\xf0\x9d\x94\xb8", "\xe2\x9a\x97",
+                               "\xf0\x9f\x96\xa7", "\xe0\xa4\x95"};
+    const char *unassigned = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\">"
+                             "<text x=\"4\" y=\"16\" font-size=\"16\">\xcd\xb8</text></svg>";
+    unsigned char *missing = svg_decode(helper, unassigned, 40, 40 * 20 * 4, 40, &w, &h);
+    assert(missing && w == 40 && h == 20);
+    for (size_t i = 0; i < sizeof(fallbacks) / sizeof(fallbacks[0]); ++i) {
+        char text[256];
+        snprintf(text, sizeof(text),
+                 "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\">"
+                 "<text x=\"4\" y=\"16\" font-size=\"16\">%s</text></svg>",
+                 fallbacks[i]);
+        pixels = svg_decode(helper, text, 40, 40 * 20 * 4, 40, &w, &h);
+        assert(pixels && w == 40 && h == 20 && any_ink(pixels, w, h));
+        assert(memcmp(pixels, missing, 40 * 20 * 4) != 0);
+        free(pixels);
+    }
+    free(missing);
+
     // An embedded data: image draws; the same image named by a file path is
     // never read from disk.
     const unsigned char opaque[] = {255, 0, 0, 255};

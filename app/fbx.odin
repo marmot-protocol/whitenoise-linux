@@ -4,6 +4,7 @@ package main
 
 import "core:c/libc"
 import "core:math"
+import "core:slice"
 import "core:strings"
 import "core:unicode/utf8"
 import rl "sdlrl"
@@ -60,7 +61,7 @@ Inspect :: struct {
 	takes:          []string,
 	take_times:     [][2]f64,
 	t0, t1, time:   f64,
-	playing, posed: bool,
+	playing:        bool,
 }
 
 @(private)
@@ -126,6 +127,30 @@ fbx_wire_indices :: proc(r: ^Fbx_Wire, n, count: int) -> []i32 {
 		if v < -1 || int(v) >= count {r.ok = false}
 	}
 	return values
+}
+
+@(private)
+fbx_wire_texture :: proc(r: ^Fbx_Wire, info: ^Fbx_Texture_Info) -> i32 {
+	reference := transmute(i32)fbx_wire_u32(r)
+	info.clamp_u = transmute(i32)fbx_wire_u32(r)
+	info.clamp_v = transmute(i32)fbx_wire_u32(r)
+	for &v in info.uv {v = fbx_wire_f32(r)}
+	for &v in info.tint {v = fbx_wire_f32(r)}
+	info.path = fbx_wire_string(r)
+	if reference < -1 ||
+	   reference > 2 ||
+	   info.clamp_u < 0 ||
+	   info.clamp_u > 1 ||
+	   info.clamp_v < 0 ||
+	   info.clamp_v > 1 ||
+	   (reference > 0 && info.path == "") {r.ok = false}
+	return reference
+}
+
+@(private)
+fbx_blend_known :: proc(blend: Fbx_Blend) -> bool {
+	for known in Fbx_Blend {if blend == known {return true}}
+	return false
 }
 
 // FBM1 schema is documented next to the helper writer. No scene is published
@@ -196,20 +221,24 @@ fbx_decode_metadata :: proc(payload: []u8) -> (^Stl_View, bool) {
 	for &name, i in insp.material_names {
 		name = fbx_wire_string(&r)
 		for &texture in insp.textures[i] {
-			texture.reference = transmute(i32)fbx_wire_u32(&r)
-			texture.info.clamp_u = transmute(i32)fbx_wire_u32(&r)
-			texture.info.clamp_v = transmute(i32)fbx_wire_u32(&r)
-			for &v in texture.info.uv {v = fbx_wire_f32(&r)}
-			for &v in texture.info.tint {v = fbx_wire_f32(&r)}
-			texture.info.path = fbx_wire_string(&r)
-			if !r.ok ||
-			   texture.reference < -1 ||
-			   texture.reference > 1 ||
-			   texture.info.clamp_u < 0 ||
-			   texture.info.clamp_u > 1 ||
-			   texture.info.clamp_v < 0 ||
-			   texture.info.clamp_v > 1 ||
-			   (texture.reference == 1 && texture.info.path == "") {return nil, false}
+			texture.reference = fbx_wire_texture(&r, &texture.info)
+			more := texture.reference == 2
+			if more {texture.reference = 1}
+			for r.ok && more {
+				if len(texture.layers) == FBX_MAX_LAYERS - 1 {return nil, false}
+				append(&texture.layers, Fbx_Layer{})
+				layer := &texture.layers[len(texture.layers) - 1]
+				layer.blend = Fbx_Blend(transmute(i32)fbx_wire_u32(&r))
+				layer.alpha = fbx_wire_f32(&r)
+				reference := fbx_wire_texture(&r, &layer.info)
+				if !r.ok ||
+				   reference < 1 ||
+				   !fbx_blend_known(layer.blend) ||
+				   layer.alpha < 0 ||
+				   layer.alpha > 1 {return nil, false}
+				more = reference == 2
+			}
+			if !r.ok {return nil, false}
 		}
 	}
 	if !r.ok || r.at != len(payload) {return nil, false}
@@ -268,19 +297,16 @@ fbx_apply_pose :: proc(view: ^Stl_View, payload: []u8) -> bool {
 	if len(payload) != 8 + len(view.tris) * 8 ||
 	   len(view.insp.vnrm) != len(view.tris) ||
 	   string(payload[:4]) != "FBP1" {return false}
-	r := Fbx_Wire {
-		data = payload,
-		at   = 4,
-		ok   = true,
-	}
-	if int(fbx_wire_u32(&r)) != len(view.tris) / 9 {return false}
-	for i in 0 ..< len(view.tris) * 2 {fbx_wire_f32(&r)}
-	if !r.ok || r.at != len(payload) {return false}
-	r.at = 8
-	for &v in view.tris {v = transmute(f32)fbx_wire_u32(&r)}
-	for &v in view.insp.vnrm {v = transmute(f32)fbx_wire_u32(&r)}
-	view.insp.posed = view.insp.anim >= 0
+	words := slice.reinterpret([]u32le, payload[4:])
+	if int(words[0]) != len(view.tris) / 9 {return false}
+	nonfinite := false
+	for word in words[1:] {nonfinite |= u32(word) & 0x7f800000 == 0x7f800000}
+	if nonfinite {return false}
+	positions, normals := words[1:][:len(view.tris)], words[1 + len(view.tris):]
+	for &v, i in view.tris {v = transmute(f32)u32(positions[i])}
+	for &v, i in view.insp.vnrm {v = transmute(f32)u32(normals[i])}
 	stl_face_normals(view)
+	mesh_proxy_pose(view)
 	view.built = {}
 	return true
 }
@@ -333,7 +359,13 @@ fbx_free :: proc(insp: ^Inspect) {
 	delete(insp.mats)
 	for image in insp.images {rl.UnloadImage(image)}
 	delete(insp.images)
-	for material in insp.textures {for texture in material {delete(texture.info.path)}}
+	for material in insp.textures {
+		for texture in material {
+			delete(texture.info.path)
+			for layer in texture.layers {delete(layer.info.path)}
+			delete(texture.layers)
+		}
+	}
 	delete(insp.textures)
 	delete(insp.vnrm)
 	for name in insp.takes {delete(name)}

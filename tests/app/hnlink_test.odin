@@ -2,8 +2,11 @@ package main
 
 import "base:runtime"
 import "core:fmt"
+import "core:os"
+import "core:strings"
 import "core:sync"
 import "core:testing"
+import "core:time"
 import "nendo"
 import rl "sdlrl"
 
@@ -67,10 +70,11 @@ hn_layout :: proc(t: ^testing.T) {
 	defer delete(memory)
 	defer wrap_clear()
 	ui: Ui_State
+	ui.prefs.link_previews = true
 	g_ui, g_prefs = &ui, &ui.prefs
 	defer {g_ui, g_prefs = nil, nil}
 	url :: "https://news.ycombinator.com/item?id=49749369"
-	hn_cards["49749369"] = {"Minimal Phone 2", "nashashmi"}
+	hn_cards["49749369"] = {"Minimal Phone 2", "nashashmi", max(i64)}
 	gh_cards_on = true
 	defer {gh_cards_on = false; clear(&hn_cards)}
 	for theme in ([]int{0, 1}) {
@@ -92,7 +96,9 @@ hn_layout :: proc(t: ^testing.T) {
 				) {
 					body_line(1, url, 14, TEXT, {5, 15})
 					hn_card(2, "49749369", url)
-					hn_cards["42"] = {}
+					hn_cards["42"] = {
+						refetch_at = max(i64),
+					}
 					hn_card(3, "42", "https://news.ycombinator.com/item?id=42")
 				}
 				commands := nendo.end(0)
@@ -110,4 +116,30 @@ hn_layout :: proc(t: ^testing.T) {
 			}
 		}
 	}
+}
+
+@(test)
+hn_failed_card_retried :: proc(t: ^testing.T) {
+	if !test_isolated() {return}
+	context.allocator = runtime.default_context().allocator
+	testing.expect_value(t, os.set_env("WN_SOCKS5_PROXY", "invalid"), nil)
+	hn_fetch("42")
+	hn_fetch("42")
+	testing.expect_value(t, len(send_threads), 1)
+	link_workers_join()
+	drain_hn()
+	entry := &hn_cards["42"]
+	left := entry.refetch_at - time.time_to_unix(time.now())
+	testing.expect(t, left > 0 && left <= HN_FAIL_TTL)
+	hn_fetch("42")
+	testing.expect_value(t, len(send_threads), 0)
+
+	entry.title = strings.clone("Kept")
+	entry.refetch_at = 1
+	hn_fetch("42")
+	testing.expect_value(t, len(send_threads), 1)
+	link_workers_join()
+	drain_hn()
+	testing.expect_value(t, hn_fetch("42").title, "Kept")
+	testing.expect_value(t, len(send_threads), 0)
 }

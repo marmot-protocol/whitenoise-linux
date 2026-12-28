@@ -20,6 +20,8 @@ import rl "sdlrl"
 import marmot "../marmot"
 
 custom_emoji_names: [dynamic]string // filenames under emoji_dir()
+@(private)
+custom_emoji_slots: map[string]int
 custom_emoji_scanned: bool
 custom_emoji_textures: map[string]^rl.Texture2D
 
@@ -176,12 +178,14 @@ custom_emoji_scan :: proc() {
 	emoji_reflow()
 	emoji_revision += 1
 	custom_emoji_scanned = true
+	clear(&custom_emoji_slots)
 	for name in custom_emoji_names {
 		delete(name)
 	}
 	clear(&custom_emoji_names)
 	emoji_sources_clear()
 	emoji_scan_files(emoji_dir(), &custom_emoji_names, &emoji_sources, &picker_emoji_packs)
+	custom_emoji_index()
 	if g_ui == nil || coordinate == "" {return}
 	g_ui.picker_pack, g_ui.picker_pack_revision = 0, 0
 	for pack, i in picker_emoji_packs {
@@ -482,7 +486,6 @@ custom_emoji_texture :: proc(name: string) -> ^rl.Texture2D {
 }
 
 // Texture for a shortcode, nil when undefined.
-// ponytail: linear scan; index it if the emoji set ever grows large.
 custom_tex_by_code :: proc(code: string) -> ^rl.Texture2D {
 	if name := emoji_file_for(code); name != "" {
 		return custom_emoji_texture(name)
@@ -910,9 +913,8 @@ emoji_replace_file :: proc(job: ^Emoji_Save_Job) -> os.Error {
 // the blob on disk, so a reload costs no network.
 remote_emoji_tex: map[string]^rl.Texture2D
 
-// Reaction shortcodes whose kind-7 carried no usable image, so a chip
-// is not re-resolved every timeline apply. Kept apart from
-// remote_emoji_tex so a later message can still supply the image.
+// Ids of kind-7s that carried no usable image, so a chip is not
+// re-resolved every timeline apply. A later reaction can still supply it.
 remote_emoji_missed: map[string]bool
 
 // Shortcode → the "30030:<author>:<d>" set address a received reaction
@@ -965,12 +967,16 @@ emoji_set_address_ok :: proc(value: string) -> bool {
 
 @(private = "file")
 emoji_file_slot :: proc(code: string) -> (int, bool) {
+	return custom_emoji_slots[code]
+}
+
+@(private)
+custom_emoji_index :: proc() {
+	clear(&custom_emoji_slots)
 	for name, slot in custom_emoji_names {
-		if emoji_code(name) == code {
-			return slot, true
-		}
+		code := emoji_code(name)
+		if code not_in custom_emoji_slots {custom_emoji_slots[code] = slot}
 	}
-	return 0, false
 }
 
 // Distinct shortcodes in a body that this device can ship an image

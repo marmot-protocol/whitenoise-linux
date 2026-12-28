@@ -545,7 +545,7 @@ text_drag_box: nendo.Id
 text_drag_sentence: [2]int
 
 // Punctuation-based boundaries keep URLs/decimals intact and include
-// closing quotes. ponytail: abbreviations need a language-aware segmenter.
+// closing quotes.
 @(private)
 sentence_bounds :: proc(text: string, at: int) -> (lo, hi: int) {
 	at := clamp(at, 0, len(text))
@@ -560,6 +560,7 @@ sentence_bounds :: proc(text: string, at: int) -> (lo, hi: int) {
 			next, _ := utf8.decode_rune_in_string(text[i:])
 			if !unicode.is_space(next) &&
 			   !strings.contains_rune(".!?\"'”’)]}", next) {continue}
+			if wn_period_continues(raw_data(text), uint(len(text)), uint(i - n)) != 0 {continue}
 		}
 		for i < len(text) && r != '\n' {
 			next, size := utf8.decode_rune_in_string(text[i:])

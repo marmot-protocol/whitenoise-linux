@@ -282,3 +282,133 @@ fbx_pose_atomic_publication :: proc(t: ^testing.T) {
 	fbx_put_u32(pose[4:], 2)
 	testing.expect(t, !fbx_apply_pose(view, pose[:]))
 }
+
+@(test)
+fbx_layered_metadata :: proc(t: ^testing.T) {
+	plain := fbx_test_metadata()
+	defer delete(plain)
+	layered :: proc(plain: []u8, count: int, blend: u32, alpha: f32) -> []u8 {
+		data := make([dynamic]u8)
+		append(&data, ..plain[:274])
+		fbx_put_u32(data[211:], 2)
+		for i in 0 ..< count {
+			head: [8]u8
+			fbx_put_u32(head[:], blend)
+			fbx_put_u32(head[4:], transmute(u32)alpha)
+			append(&data, ..head[:])
+			at := len(data)
+			append(&data, ..plain[211:274])
+			fbx_put_u32(data[at:], i + 1 < count ? 2 : 1)
+		}
+		append(&data, ..plain[274:])
+		return data[:]
+	}
+	for tc in ([]struct {
+			count: int,
+			blend: u32,
+			alpha: f32,
+			ok:    bool,
+		}{{1, 4, 0.5, true}, {7, 2, 1, true}, {8, 4, 1, false}, {1, 6, 1, false}, {1, 0xffffffff, 1, false}, {1, 4, 2, false}, {0, 4, 1, false}}) {
+		data := layered(plain, tc.count, tc.blend, tc.alpha)
+		defer delete(data)
+		view, ok := fbx_decode_metadata(data)
+		testing.expect_value(t, ok, tc.ok)
+		if !ok {continue}
+		defer stl_view_free(view)
+		texture := view.insp.textures[0][.Base_Color]
+		testing.expect_value(t, texture.reference, i32(1))
+		testing.expect_value(t, len(texture.layers), tc.count)
+		testing.expect_value(t, texture.layers[0].info.path, "tex.png")
+		testing.expect_value(t, texture.layers[0].alpha, tc.alpha)
+	}
+}
+
+@(private = "file")
+FBX_SCALED_BONE :: `; FBX 7.5.0 project file
+FBXHeaderExtension:  {
+	FBXVersion: 7500
+}
+GlobalSettings:  {
+	Version: 1000
+	Properties70:  {
+		P: "UpAxis", "int", "Integer", "",1
+		P: "UpAxisSign", "int", "Integer", "",1
+		P: "FrontAxis", "int", "Integer", "",2
+		P: "FrontAxisSign", "int", "Integer", "",1
+		P: "CoordAxis", "int", "Integer", "",0
+		P: "CoordAxisSign", "int", "Integer", "",1
+		P: "UnitScaleFactor", "double", "Number", "",100
+	}
+}
+Objects:  {
+	Geometry: 1, "Geometry::Tri", "Mesh" {
+		Vertices: *9 { a: 0,1,0,1,0,0,0,1,1 }
+		PolygonVertexIndex: *3 { a: 0,1,-3 }
+		GeometryVersion: 124
+		LayerElementNormal: 0 {
+			Version: 101
+			Name: ""
+			MappingInformationType: "ByPolygonVertex"
+			ReferenceInformationType: "Direct"
+			Normals: *9 { a: 1,1,0,1,1,0,1,1,0 }
+		}
+		Layer: 0 {
+			Version: 100
+			LayerElement:  {
+				Type: "LayerElementNormal"
+				TypedIndex: 0
+			}
+		}
+	}
+	Model: 2, "Model::Tri", "Mesh" {
+		Version: 232
+	}
+	Model: 3, "Model::Bone", "LimbNode" {
+		Version: 232
+		Properties70:  {
+			P: "Lcl Scaling", "Lcl Scaling", "", "A",2,1,1
+		}
+	}
+	Deformer: 4, "Deformer::Skin", "Skin" {
+		Version: 101
+	}
+	Deformer: 5, "SubDeformer::Cluster", "Cluster" {
+		Version: 100
+		Indexes: *3 { a: 0,1,2 }
+		Weights: *3 { a: 1,1,1 }
+		Transform: *16 { a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1 }
+		TransformLink: *16 { a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1 }
+	}
+	AnimationStack: 6, "AnimStack::Take", "" {
+	}
+	AnimationLayer: 7, "AnimLayer::Base", "" {
+	}
+}
+Connections:  {
+	C: "OO",2,0
+	C: "OO",3,0
+	C: "OO",1,2
+	C: "OO",4,1
+	C: "OO",5,4
+	C: "OO",3,5
+	C: "OO",7,6
+}
+`
+
+@(test)
+fbx_scaled_bone_normal :: proc(t: ^testing.T) {
+	source := FBX_SCALED_BONE
+	view, ok := parse_fbx(transmute([]u8)source)
+	testing.expect(t, ok)
+	if !ok {return}
+	defer stl_view_free(view)
+	testing.expect_value(t, view.insp.anim, 0)
+	width := abs(view.tris[3] - view.tris[0])
+	testing.expect(t, abs(width - 2 * abs(view.tris[4] - view.tris[1])) < 0.0001)
+	for k in 0 ..< 3 {
+		n := view.insp.vnrm[k * 3:k * 3 + 3]
+		testing.expect(t, abs(n[0] - 0.4472136) < 0.0001)
+		testing.expect(t, abs(n[1] - 0.8944272) < 0.0001)
+		testing.expect(t, abs(n[2]) < 0.0001)
+	}
+}

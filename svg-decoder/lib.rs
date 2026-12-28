@@ -4,7 +4,7 @@
 //! A document reaches nothing outside its own bytes. usvg runs no scripts
 //! and makes no network requests. `<image>` accepts only data: URLs; usvg
 //! would otherwise read file paths from disk. SVGZ is not compiled in, and
-//! text draws with the Liberation faces embedded below, never host fonts.
+//! text draws with the faces embedded below, never host fonts.
 
 use std::ffi::c_int;
 use std::ptr::null_mut;
@@ -15,15 +15,17 @@ use resvg::tiny_skia::{PixmapMut, Transform};
 use resvg::usvg::{fontdb, ImageHrefResolver, Options, Tree};
 
 // Staged by scripts/build.sh before wn-image builds.
-// ponytail: Liberation covers Latin, Greek and Cyrillic only; CJK, emoji and
-// other scripts in SVG text do not draw. Embed a Noto subset (or the bundled
-// symbol faces) here when drawings with such text turn up.
-const FONTS: [&[u8]; 5] = [
+// No bundled face covers CJK, Arabic, Thai, Bengali or emoji.
+const FONTS: [&[u8]; 9] = [
     include_bytes!("../vendor/fonts/LiberationSans-Regular.ttf"),
     include_bytes!("../vendor/fonts/LiberationSans-Bold.ttf"),
     include_bytes!("../vendor/fonts/LiberationSans-Italic.ttf"),
     include_bytes!("../vendor/fonts/LiberationSans-BoldItalic.ttf"),
     include_bytes!("../vendor/fonts/LiberationMono-Regular.ttf"),
+    include_bytes!("../vendor/fonts/NotoSansMath-Regular.ttf"),
+    include_bytes!("../vendor/fonts/NotoSansSymbols-Regular.ttf"),
+    include_bytes!("../vendor/fonts/NotoSansSymbols2-Regular.ttf"),
+    include_bytes!("../vendor/fonts/Kalam-Regular.ttf"),
 ];
 
 pub struct WnSvg(Tree);

@@ -336,8 +336,7 @@ jobs:
 
   # Apple's SDK is licensed for Apple hardware, so macOS packages build on a
   # Mac. One Apple silicon runner builds both architectures; the Intel bundle
-  # is smoke-tested under Rosetta. ponytail: GitHub-hosted until the
-  # self-hosted Mac mini runs these same scripts under ngit act.
+  # is smoke-tested under Rosetta.
   macos:
     name: Build ${{ matrix.target }} on macOS
     runs-on: macos-15

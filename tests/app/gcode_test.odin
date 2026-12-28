@@ -12,7 +12,7 @@ gcode_parse :: proc(t: ^testing.T) {
 	segs, ok := parse_gcode(transmute([]u8)src)
 	defer delete(segs)
 	testing.expect(t, ok)
-	testing.expect_value(t, len(segs) / 6, 4) // travel and retract excluded
+	testing.expect_value(t, len(segs) / 7, 4) // travel and retract excluded
 
 	// Normalized into the unit sphere.
 	for v in segs {
@@ -31,10 +31,10 @@ gcode_relative_axes :: proc(t: ^testing.T) {
 	defer delete(segments)
 	testing.expect(t, ok)
 	expected := [18]f32{-1, -1, -1, 1, -1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1, 1, 1}
-	testing.expect_value(t, len(segments), len(expected))
-	if len(segments) != len(expected) {return}
+	testing.expect_value(t, len(segments), 21)
+	if len(segments) != 21 {return}
 	scale := math.sqrt(f32(3))
-	for value, i in segments {
+	for value, i in segments[:18] {
 		testing.expect(t, abs(value - expected[i] / scale) < 0.00001)
 	}
 }
@@ -96,4 +96,46 @@ gcode_capsule_edges :: proc(t: ^testing.T) {
 	copy(want, view.pix)
 	gcode_raster_seg(&view, {4, 4, 2, 5, 5, 2}, 10, 2)
 	for value, i in want {testing.expect_value(t, view.pix[i], value)}
+}
+
+@(test)
+gcode_bead_width :: proc(t: ^testing.T) {
+	Case :: struct {
+		name, source: string,
+		want:         [2]f32,
+	}
+	filament := f32(math.PI / 4 * 1.75 * 1.75)
+	cases := []Case {
+		{
+			"PrusaSlicer",
+			"M83\nG1 Z0.2\n;WIDTH:0.45\nG1 X10 E1\n;WIDTH:0.6\nG1 Y10 E1\n",
+			{0.45, 0.6},
+		},
+		{"Bambu", "M83\nG1 Z0.2\n; LINE_WIDTH: 0.42\nG1 X10 E1\nG1 Y10 E1\n", {0.42, 0.42}},
+		{
+			"extrusion",
+			"M83\nG1 Z0.2\nG1 X10 E0.4\nG1 Z0.5\nG1 Y10 E0.4\n",
+			{0.4 * filament / (0.2 * 10), 0.4 * filament / (0.3 * 10)},
+		},
+		{"volumetric", "M200 D1.75\nM83\nG1 Z0.2\nG1 X10 E1\nG1 Y10 E0.8\n", {0.5, 0.4}},
+		{
+			"stated filament",
+			"M83\nG1 Z0.2\nG1 X10 E0.1\nG1 Y10 E0.1\n; filament_diameter = 2.85,2.85\n",
+			0.1 * f32(math.PI / 4 * 2.85 * 2.85) / 2,
+		},
+		{"unknown", "M83\nG1 X10 E1\n;WIDTH:nan\nG1 Y10 E1\n", {0, 0}},
+		{"implausible", "M83\nG1 Z0.2\n;WIDTH:-3\nG1 X10 E900\nG1 Y10 E900\n", {0, 0}},
+	}
+	for c in cases {
+		segs, ok := parse_gcode(transmute([]u8)c.source)
+		defer delete(segs)
+		testing.expect(t, ok, c.name)
+		testing.expect_value(t, len(segs), 14)
+		if len(segs) != 14 {continue}
+		units := segs[3] - segs[0]
+		for want, i in c.want {
+			got := segs[12 + i] * 10 / units
+			testing.expectf(t, abs(got - want) < 0.001, "%s: %v, want %v", c.name, got, want)
+		}
+	}
 }

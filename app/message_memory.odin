@@ -184,6 +184,7 @@ messages_collect :: proc() {
 // These IDs borrow row storage across frames. Rebind before retiring it.
 @(private)
 messages_rebind :: proc(ui: ^Ui_State) {
+	del_seen_collect(ui.messages[:])
 	reacting := ui.picker_target != ""
 	details := ui.reaction_details_id != ""
 	for targets in ([][2]^string{{&ui.picker_target, &ui.picker_target_group}, {&ui.reaction_details_id, &ui.reaction_details_group}}) {

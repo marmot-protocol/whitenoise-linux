@@ -177,6 +177,7 @@ test_save_staged_emoji_sanitization :: proc(t: ^testing.T) {
 		delete(custom_emoji_names)
 		emoji_sources_clear()
 		custom_emoji_names = saved_names
+		custom_emoji_index()
 		emoji_sources = saved_sources
 		custom_emoji_scanned = saved_scanned
 	}
@@ -561,8 +562,13 @@ test_inline_custom_emoji :: proc(t: ^testing.T) {
 test_emoji_codes_in :: proc(t: ^testing.T) {
 	sync.lock(&test_home_lock)
 	defer sync.unlock(&test_home_lock)
-	append(&custom_emoji_names, "party.png", "cat.gif")
-	defer clear(&custom_emoji_names)
+	append(&custom_emoji_names, "party.png", "cat.gif", "sets/a/party.gif")
+	custom_emoji_index()
+	defer {
+		clear(&custom_emoji_names)
+		delete(custom_emoji_slots)
+		custom_emoji_slots = nil
+	}
 
 	// custom_tex_by_code loads real files, so drive the pure half:
 	// emoji_file_for is what gates a code onto the wire.

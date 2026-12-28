@@ -321,13 +321,13 @@ PDFs:
 
 M4A files use the audio card and its Transcribe button, including attachments labeled `video/mp4` by another client.
 
-SVG attachments show as images in the album. Open one in the lightbox to see it larger or choose **Copy image** to copy it as a PNG. The drawing never runs scripts or loads anything outside the file: images embedded as `data:` URLs draw, while links to other files or addresses are left out. Text uses the bundled Liberation faces, so a font the drawing names falls back to them, and characters they lack (Chinese, Japanese or Korean, for example) do not draw.
+SVG attachments show as images in the album. Open one in the lightbox to see it larger or choose **Copy image** to copy it as a PNG. The drawing never runs scripts or loads anything outside the file: images embedded as `data:` URLs draw, while links to other files or addresses are left out. Text uses the bundled Liberation faces, with bundled Noto faces for symbols and math and Kalam for Devanagari. A font the drawing names falls back to them, and characters they lack (Chinese, Japanese, Korean, Arabic or Thai, for example) draw as empty boxes.
 
 GLB attachments open as static 3D scenes with orbit, zoom, and the model inspector:
 
 - The viewer reads node transforms, material factors, and embedded PNG/JPEG textures on UV0.
 - GLB animation, skinning, morph targets, vertex colors, and Draco/meshopt compression are not supported.
-- External resources are never fetched; translucent materials use alpha cutouts.
+- External resources are never fetched. Translucent materials blend over what is behind them.
 
 </details>
 
@@ -578,7 +578,7 @@ Theme gallery:
 - Selecting a Sidecar theme shows its source credit on the page and the selected tile.
 - On DinOS, **System** follows the current Din theme, including custom and
   profile colors. It appears at the top of both the Dark and Light galleries.
-  White Noise checks Din's native app palette once a second while open.
+  White Noise applies Din's native app palette as soon as Din writes it.
   The sidebar, chat cards, status bar, and tooltips use their matching
   text colors. White Noise keeps its own fonts, layout, and wallpaper.
   Until a palette arrives, System follows the desktop's light or dark

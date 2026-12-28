@@ -30,6 +30,7 @@ The **Restore last selected chat on launch** toggle under **Startup** in **Setti
 
 - **Add fields start empty.** Relay fields under **Connection** ask for a relay URL. Choosing Add with an empty or whitespace-only field focuses it and shows a correction without changing your relay lists.
 - **Event fetch relays need a `ws://` or `wss://` URL with a host.** Local addresses, IPv6, ports, paths, and query strings are supported.
+- **You can remove every event fetch relay.** The empty list is kept after a restart. Linked events then load only from relays named in their links.
 - **Malformed input stays put.** It remains in the field with a correction message and is not saved.
 
 ## Routing through a SOCKS5 proxy

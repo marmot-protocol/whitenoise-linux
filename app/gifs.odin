@@ -1045,7 +1045,6 @@ handle_gif_picker :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		   (nendo.pointer_over(nendo.id("GifTile", u32(i))) || ui.gif_focus == at) {hover = i}
 	}
 	if hover != ui.gif_hover {ui.gif_hover = hover; ui.gif_hover_at = rl.GetTime()}
-	// ponytail: animate one hovered GIF; a shared decoder can replace per-view mpv if simultaneous playback is needed.
 	if hover >= 0 &&
 	   ui.gif_error == "" &&
 	   !reduce_motion_enabled(&ui.prefs) &&

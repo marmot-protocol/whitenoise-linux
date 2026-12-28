@@ -83,6 +83,17 @@ anim_tick :: proc(dt: f32) {
 	for key in dead {
 		delete_key(&anim_cols, key)
 	}
+	clear(&dead)
+	for key, entry in bumps {
+		if anim_frame - entry.frame > ANIM_STALE {
+			append(&dead, key)
+		}
+	}
+	for key in dead {
+		_, entry := delete_key(&bumps, key)
+		delete(entry.token, bumps.allocator)
+		delete(entry.prev, bumps.allocator)
+	}
 }
 
 // Exponential approach toward target. The first sighting of a key
@@ -473,6 +484,7 @@ Bump :: struct {
 	token: string, // what the element showed last
 	prev:  string, // what it showed before that
 	at:    f64,
+	frame: u32,
 }
 
 bumps: map[u32]Bump
@@ -482,19 +494,19 @@ bumps: map[u32]Bump
 // how far the roll from old to new has come, for callers that show the
 // change as a digit roll. The first sighting never kicks: an element
 // appearing is not an element changing.
-// ponytail: one entry per element that ever bumped, never collected.
-// Bounded by the UI's own size, so nothing to do until it isn't.
 bump :: proc(key: u32, token: string) -> (v: f32, prev: string, t: f32) {
+	if bumps == nil {bumps = make(map[u32]Bump)}
 	entry, seen := bumps[key]
 	if !seen {
-		entry = {strings.clone(token), "", 0}
-		bumps[key] = entry
+		entry.token = strings.clone(token, bumps.allocator)
 	} else if entry.token != token {
-		delete(entry.prev)
-		entry = {strings.clone(token), entry.token, rl.GetTime()}
-		bumps[key] = entry
+		delete(entry.prev, bumps.allocator)
+		entry.token, entry.prev = strings.clone(token, bumps.allocator), entry.token
+		entry.at = rl.GetTime()
 		anim_kick(key, 9)
 	}
+	entry.frame = anim_frame
+	bumps[key] = entry
 	t = f32(clamp((rl.GetTime() - entry.at) / ROLL_SECS, 0, 1))
 	if t < 1 {
 		anim_moving += 1

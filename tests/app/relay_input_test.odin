@@ -274,4 +274,29 @@ relay_input_dispatch :: proc(t: ^testing.T) {
 		testing.expect(t, strings.contains(ui.toast, proxy.feedback), proxy.feedback)
 		testing.expect(t, nendo.element(nendo.id("Toast")).found, "relay advisory is visible")
 	}
+	ui.settings_anchor = "NetworkFetchGroup"
+	for len(ui.prefs.fetch_relays) > 0 {
+		remaining := len(ui.prefs.fetch_relays) - 1
+		ui.settings_scroll_pending = true
+		frame(&ui)
+		data := nendo.element(nendo.id("FetchRemove", 0))
+		if !testing.expect(t, data.found) {return}
+		nendo.set_pointer(
+			{data.rect.x + data.rect.width / 2, data.rect.y + data.rect.height / 2},
+			.Up,
+		)
+		forced_release = true
+		handle_settings(&ui, client)
+		forced_release = false
+		if !testing.expect_value(t, len(ui.prefs.fetch_relays), remaining) {return}
+	}
+	testing.expect(
+		t,
+		text_visible(frame(&ui), "No event fetch relays."),
+		"empty list is explained",
+	)
+	settings_stop(&ui)
+	reopened: Ui_State
+	load_settings(&reopened, .Preferences)
+	testing.expect_value(t, len(reopened.prefs.fetch_relays), 0)
 }

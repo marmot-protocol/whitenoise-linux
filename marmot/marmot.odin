@@ -1155,12 +1155,15 @@ Timeline_Reply_Preview :: struct {
 	retention_seconds:        u64,
 	has_retention_expires_at: bool,
 	retention_expires_at:     u64,
+	tags:                     [^]Message_Tag,
+	tags_len:                 uint,
 }
 
-#assert(size_of(Timeline_Reply_Preview) == 168)
+#assert(size_of(Timeline_Reply_Preview) == 184)
 #assert(offset_of(Timeline_Reply_Preview, media) == 88)
 #assert(offset_of(Timeline_Reply_Preview, thread) == 120)
 #assert(offset_of(Timeline_Reply_Preview, retention_expires_at) == 160)
+#assert(offset_of(Timeline_Reply_Preview, tags) == 168)
 
 Timeline_Reaction_Emoji :: struct {
 	emoji:       cstring,
@@ -1496,22 +1499,49 @@ Media_Download_Result :: struct {
 	verification:  Attachment_Verification,
 }
 
-// One attachment marmot parsed from a stored event's imeta, any kind.
-Media_Record :: struct {
-	message_id_hex:   cstring,
-	attachment_index: u32,
-	direction:        cstring,
-	group_id_hex:     cstring,
-	sender:           cstring,
-	reference:        Media_Attachment_Reference,
-	caption:          cstring,
-	recorded_at:      u64,
-	received_at:      u64,
+Attachment_Entry :: struct {
+	message_id_hex:           cstring,
+	source_message_id_hex:    cstring,
+	sender:                   cstring,
+	timeline_at:              u64,
+	received_at:              u64,
+	has_source_epoch:         bool,
+	source_epoch:             u64,
+	category:                 enum i32 {
+		IMAGE,
+		VIDEO,
+		AUDIO,
+		FILE,
+		REJECTED,
+	},
+	role:                     enum i32 {
+		SHARED,
+		INLINE_EMOJI,
+	},
+	attachment:               Media_Attachment_Outcome,
+	has_retention_expires_at: bool,
+	retention_expires_at:     u64,
 }
 
-Media_Record_List :: struct {
-	items: [^]Media_Record,
-	len:   uint,
+Attachment_History_Version :: struct {}
+Attachment_History_Cursor :: struct {}
+
+Attachment_Page :: struct {
+	entries:     [^]Attachment_Entry,
+	entries_len: uint,
+	version:     ^Attachment_History_Version,
+	next_cursor: ^Attachment_History_Cursor,
+	has_more:    bool,
+}
+
+Attachment_Page_Read :: struct {
+	tag:  enum i32 {
+		PAGE,
+		RESTART_REQUIRED,
+		CURSOR_MISMATCH,
+		INVALID_LIMIT,
+	},
+	page: Attachment_Page,
 }
 
 Timeline_Page :: struct {
@@ -1587,9 +1617,12 @@ Timeline_Page :: struct {
 #assert(offset_of(Attachment_Handoff, verification) == 40)
 #assert(size_of(Media_Download_Result) == 72)
 #assert(offset_of(Media_Download_Result, verification) == 40)
-#assert(size_of(Media_Record) == 168)
-#assert(offset_of(Media_Record, reference) == 40)
-#assert(offset_of(Media_Record, caption) == 144)
+#assert(size_of(Attachment_Entry) == 200)
+#assert(offset_of(Attachment_Entry, category) == 56)
+#assert(offset_of(Attachment_Entry, attachment) == 64)
+#assert(offset_of(Attachment_Entry, retention_expires_at) == 192)
+#assert(size_of(Attachment_Page_Read) == 48)
+#assert(offset_of(Attachment_Page_Read, page) == 8)
 
 String_List :: struct {
 	items: [^]cstring,
@@ -2176,6 +2209,7 @@ foreign lib {
 	local_signer_disconnect :: proc(config: ^Local_Signer_Config, public_key: cstring) -> Status ---
 	// Ends every local signer request in flight in this process.
 	local_signer_cancel_all :: proc() ---
+	local_signer_set_secret_callback :: proc(callback: proc "c" (socket_path, secret: cstring)) ---
 
 	// Thread-local detail for the most recent failure; free with string_free.
 	last_error_message :: proc() -> cstring ---
@@ -2435,9 +2469,10 @@ foreign lib {
 	media_download_result_free :: proc(ptr: ^Media_Download_Result) ---
 	attachment_local_assets :: proc(client: ^Client, account_ref, group_id_hex: cstring, targets: ^Attachment_Local_Target, targets_len: uint, out: ^^Attachment_Local_Asset_List) -> Status ---
 	attachment_local_asset_list_free :: proc(ptr: ^Attachment_Local_Asset_List) ---
-	// Every stored imeta attachment in the group; has_limit 0 = all.
-	list_media :: proc(client: ^Client, account_ref, group_id_hex: cstring, has_limit: u8, limit: u32, out: ^^Media_Record_List) -> Status ---
-	media_record_list_free :: proc(ptr: ^Media_Record_List) ---
+	attachment_history_page :: proc(client: ^Client, account_ref, group_id_hex: cstring, limit: u32, cursor: ^Attachment_History_Cursor, out: ^^Attachment_Page_Read) -> Status ---
+	attachment_page_read_free :: proc(ptr: ^Attachment_Page_Read) ---
+	reaction_attachment :: proc(client: ^Client, account_ref, group_id_hex, reaction_message_id_hex: cstring, out: ^^Attachment_Entry) -> Status ---
+	attachment_entry_free :: proc(ptr: ^Attachment_Entry) ---
 
 	timeline_messages :: proc(client: ^Client, account_ref: cstring, query: ^Timeline_Message_Query, out: ^^Timeline_Page) -> Status ---
 	timeline_page_free :: proc(ptr: ^Timeline_Page) ---
@@ -2713,15 +2748,11 @@ App_Message_Record :: struct {
 	recorded_at, received_at:                                   u64,
 	invalidated:                                                bool,
 }
-App_Message_List :: struct {
-	items: [^]App_Message_Record,
-	len:   uint,
-}
 foreign lib {
-	@(link_name = "marmot_messages")
-	messages :: proc(client: ^Client, account, group: cstring, has_limit: u8, limit: u32, kinds: [^]u64, kinds_len: uint, out: ^^App_Message_List) -> Status ---
-	@(link_name = "marmot_app_message_record_list_free")
-	app_message_list_free :: proc(value: ^App_Message_List) ---
+	@(link_name = "marmot_message_by_id")
+	message_by_id :: proc(client: ^Client, account, group, message: cstring, out: ^^App_Message_Record) -> Status ---
+	@(link_name = "marmot_app_message_record_free")
+	app_message_free :: proc(value: ^App_Message_Record) ---
 }
 
 #assert(size_of(App_Message_Record) == 184)

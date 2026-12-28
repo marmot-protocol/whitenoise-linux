@@ -8,28 +8,24 @@
 // Signal links are recognized from the URL alone. A Jitsi room is any
 // one-segment https path, but only meet.jit.si is known to be Jitsi, so
 // another host gets one request for /external_api.js, the embed script
-// every Jitsi Meet deployment serves. That answer is cached per host for
-// the session, and the probe only runs while link previews are on.
+// every Jitsi Meet deployment serves. That answer is cached per host, and
+// the probe only runs while link previews are on.
 //
 // Clicking goes through the external-link guard like a text link. When
 // the app's desktop client handles its scheme (sgnl://, jitsi-meet://)
 // the guard opens the call there; otherwise the browser gets the https
 // link.
-//
-// ponytail: both caches live for the session, so a host that starts
-// serving Jitsi or a client installed mid-session needs a restart.
 package main
 
 import "core:fmt"
-import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:sys/windows"
 import "core:thread"
+import "core:time"
 
 import "nendo"
 
-_ :: os
 _ :: windows
 
 @(private)
@@ -50,7 +46,7 @@ Call_Link :: struct {
 // app that runs the call, the same on every pack.
 @(private = "file")
 Call_Brand :: struct {
-	name:    string, // also the macOS bundle name, "<name>.app"
+	name:    string,
 	scheme:  string, // the desktop client's URL scheme
 	glyph:   string,
 	color:   nendo.Color,
@@ -73,7 +69,7 @@ call_link :: proc(url: string) -> (link: Call_Link, ok: bool) {
 	}
 	host, room, shaped := jitsi_room(url)
 	if !shaped {return}
-	if !strings.equal_fold(host, JITSI_PUBLIC) && jitsi_hosts[host] != .Yes {return}
+	if !strings.equal_fold(host, JITSI_PUBLIC) && jitsi_hosts[host].answer != .Yes {return}
 	return {app = .Jitsi, host = host, room = room}, true
 }
 
@@ -152,9 +148,18 @@ Jitsi_Host :: enum u8 {
 	Yes,
 }
 
+@(private)
+Jitsi_Probe :: struct {
+	answer:   Jitsi_Host,
+	retry_at: i64,
+}
+
+@(private)
+JITSI_RETRY :: 15 * 60
+
 // host → what its /external_api.js said. Keys are owned.
 @(private)
-jitsi_hosts: map[string]Jitsi_Host
+jitsi_hosts: map[string]Jitsi_Probe
 @(private = "file")
 jitsi_mutex: sync.Mutex
 @(private = "file")
@@ -193,14 +198,17 @@ jitsi_room :: proc(url: string) -> (host, room: string, ok: bool) {
 	return host, room, true
 }
 
-// Ask a room link's host whether it runs Jitsi, once per session.
+// Ask a room link's host whether it runs Jitsi.
 @(private)
 jitsi_probe :: proc(url: string) {
 	host, _, ok := jitsi_room(url)
-	if !ok || strings.equal_fold(host, JITSI_PUBLIC) || host in jitsi_hosts {return}
-	owned := strings.clone(host)
-	jitsi_hosts[owned] = .Probing
-	append(&send_threads, thread.create_and_start_with_poly_data(owned, jitsi_worker))
+	if !ok || strings.equal_fold(host, JITSI_PUBLIC) {return}
+	owned, probe, inserted, _ := map_entry(&jitsi_hosts, host)
+	if inserted {owned^ = strings.clone(host)}
+	if probe.answer == .Probing || probe.answer == .Yes {return}
+	if probe.retry_at > time.time_to_unix(time.now()) {return}
+	probe.answer = .Probing
+	append(&send_threads, thread.create_and_start_with_poly_data(owned^, jitsi_worker))
 }
 
 @(private = "file")
@@ -227,7 +235,10 @@ drain_jitsi :: proc() {
 	sync.lock(&jitsi_mutex)
 	defer sync.unlock(&jitsi_mutex)
 	for fresh in jitsi_fresh {
-		jitsi_hosts[fresh.host] = fresh.yes ? .Yes : .No
+		jitsi_hosts[fresh.host] = {
+			answer   = fresh.yes ? .Yes : .No,
+			retry_at = time.time_to_unix(time.now()) + JITSI_RETRY,
+		}
 		if fresh.yes {wrap_flush = true}
 	}
 	clear(&jitsi_fresh)
@@ -235,8 +246,8 @@ drain_jitsi :: proc() {
 
 // ---- Desktop clients ----
 
-// Whether each app's desktop client handles its scheme here, probed the
-// first time one of its cards is drawn. Until then clicks use https.
+// Whether each app's desktop client handles its scheme here, probed
+// when one of its cards is drawn. Until then clicks use https.
 @(private)
 Call_Client :: enum u8 {
 	Unknown,
@@ -247,10 +258,19 @@ Call_Client :: enum u8 {
 
 @(private)
 call_clients: [Call_App]Call_Client
+@(private)
+call_client_retry_at: [Call_App]i64
 
-@(private = "file")
+@(private)
+CALL_CLIENT_RETRY :: 60
+
+@(private)
 call_client_probe :: proc(app: Call_App) {
-	if sync.atomic_load(&call_clients[app]) != .Unknown {return}
+	state := sync.atomic_load(&call_clients[app])
+	if state == .Probing || state == .Installed {return}
+	now := time.time_to_unix(time.now())
+	if state == .Missing && call_client_retry_at[app] > now {return}
+	call_client_retry_at[app] = now + CALL_CLIENT_RETRY
 	sync.atomic_store(&call_clients[app], Call_Client.Probing)
 	when ODIN_OS == .OpenBSD {
 		// No exec promise: links are only ever copied.
@@ -264,17 +284,8 @@ call_client_probe :: proc(app: Call_App) {
 			0
 		if found {windows.RegCloseKey(key)}
 		sync.atomic_store(&call_clients[app], found ? Call_Client.Installed : .Missing)
-	} else when ODIN_OS == .Darwin {
-		// ponytail: only the two Applications folders; ask LaunchServices
-		// (LSCopyDefaultApplicationURLForURL) if that misses installs.
-		bundle := fmt.tprintf("Applications/%s.app", CALL_BRANDS[app].name)
-		home := os.get_env("HOME", context.temp_allocator)
-		found :=
-			os.exists(fmt.tprintf("/%s", bundle)) ||
-			(home != "" && os.exists(fmt.tprintf("%s/%s", home, bundle)))
-		sync.atomic_store(&call_clients[app], found ? Call_Client.Installed : .Missing)
 	} else {
-		// xdg-mime is a shell script; keep it off the UI thread.
+		// Handler lookups can block; keep them off the UI thread.
 		append(&send_threads, thread.create_and_start_with_poly_data(app, call_client_worker))
 	}
 }
@@ -286,15 +297,20 @@ call_client_probe :: proc(app: Call_App) {
 call_client_worker :: proc(app: Call_App) {
 	context.allocator = reload_allocator()
 	defer frame_wake()
-	mime := fmt.aprintf("x-scheme-handler/%s", CALL_BRANDS[app].scheme)
-	defer delete(mime)
-	state, out, errs, err := host_process_exec(
-		{command = {"xdg-mime", "query", "default", mime}},
-		context.allocator,
-	)
-	defer delete(out)
-	defer delete(errs)
-	found := err == nil && state.exit_code == 0 && strings.trim_space(string(out)) != ""
+	found: bool
+	when ODIN_OS == .Darwin {
+		found = call_scheme_handled(CALL_BRANDS[app].scheme)
+	} else {
+		mime := fmt.aprintf("x-scheme-handler/%s", CALL_BRANDS[app].scheme)
+		defer delete(mime)
+		state, out, errs, err := host_process_exec(
+			{command = {"xdg-mime", "query", "default", mime}},
+			context.allocator,
+		)
+		defer delete(out)
+		defer delete(errs)
+		found = err == nil && state.exit_code == 0 && strings.trim_space(string(out)) != ""
+	}
 	sync.atomic_store(&call_clients[app], found ? Call_Client.Installed : .Missing)
 }
 

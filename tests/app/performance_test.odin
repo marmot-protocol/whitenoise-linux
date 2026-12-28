@@ -83,6 +83,52 @@ wrapped_line_cache :: proc(t: ^testing.T) {
 }
 
 @(test)
+wrap_cache_keeps_hot_lines :: proc(t: ^testing.T) {
+	sync.lock(&nendo_test_mutex)
+	defer sync.unlock(&nendo_test_mutex)
+	wrap_clear()
+	defer wrap_clear()
+	saved_frame := anim_frame
+	defer anim_frame = saved_frame
+
+	hot := raw_data(wrapped_lines("hot", 0, 14, .Plain))
+	for i in 0 ..< WRAP_CACHE_ENTRIES + 50 {
+		anim_frame += 1
+		wrapped_lines(fmt.tprintf("cold %d", i), 0, 14, .Plain)
+		testing.expect(t, raw_data(wrapped_lines("hot", 0, 14, .Plain)) == hot)
+	}
+	testing.expect_value(t, len(wrap_cache), WRAP_CACHE_ENTRIES)
+	testing.expect(t, !wrap_flush, "a full cache keeps its entries")
+	cached :: proc(text: string) -> bool {
+		for key in wrap_cache {if key.text == text {return true}}
+		return false
+	}
+	testing.expect(t, !cached("cold 0"), "the oldest cold entry is evicted")
+	testing.expect(t, cached(fmt.tprintf("cold %d", WRAP_CACHE_ENTRIES + 49)))
+
+	wrap_clear()
+	body := strings.repeat("a", WRAP_CACHE_BYTES / 3, context.temp_allocator)
+	bodies: [4]string
+	for &text, i in bodies {text = fmt.tprintf("%d%s", i, body)}
+	anim_frame += 1
+	held := wrapped_lines(bodies[0], 0, 14, .Plain)
+	wrapped_lines(bodies[1], 0, 14, .Plain)
+	overflow := wrapped_lines(bodies[2], 0, 14, .Plain)
+	testing.expect_value(t, len(overflow), 1)
+	testing.expect(t, !cached(bodies[2]), "a full frame wraps into scratch space")
+	testing.expect(
+		t,
+		raw_data(wrapped_lines(bodies[0], 0, 14, .Plain)) == raw_data(held),
+		"lines read this frame are never freed",
+	)
+	anim_frame += 1
+	wrapped_lines(bodies[0], 0, 14, .Plain)
+	wrapped_lines(bodies[3], 0, 14, .Plain)
+	testing.expect(t, cached(bodies[0]) && !cached(bodies[1]) && cached(bodies[3]))
+	testing.expect(t, wrap_bytes <= WRAP_CACHE_BYTES)
+}
+
+@(test)
 message_reuse_guards :: proc(t: ^testing.T) {
 	record := marmot.Timeline_Message_Record {
 		kind        = 9,

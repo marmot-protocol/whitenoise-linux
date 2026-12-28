@@ -130,10 +130,10 @@ build_native() {
   local -a app_flags=()
   if [ "${WN_STAGING:-0}" = 1 ]; then app_flags+=(-define:WN_STAGING=true); fi
   prepare_odin
-  for source in helper_ipc decoder_ipc timestamp mesh_limits ws_shim; do
+  for source in helper_ipc sentence decoder_ipc timestamp mesh_limits ws_shim; do
     "$CC" "${CFLAGS[@]}" -c "$HERE/app/$source.c" -o "$OUT/$source.o"
   done
-  "$AR" rcs "$OUT/libwnipc.a" "$OUT/helper_ipc.o"
+  "$AR" rcs "$OUT/libwnipc.a" "$OUT/helper_ipc.o" "$OUT/sentence.o"
   "$AR" rcs "$OUT/libwndecoder.a" "$OUT/decoder_ipc.o"
   "$AR" rcs "$OUT/libwntimestamp.a" "$OUT/timestamp.o"
   "$AR" rcs "$OUT/libwnmesh.a" "$OUT/mesh_limits.o"

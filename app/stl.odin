@@ -113,6 +113,7 @@ Stl_View :: struct {
 	pass_time:   time.Duration, // synchronous cost of the last full-size pass start
 	pix:         []u8, // rw * rh RGBA
 	zbuf:        []f32,
+	blend:       [RASTER_THREADS_MAX]Blend_Queue,
 	raster_tex:  rl.Texture2D,
 	rw, rh:      i32,
 	over_built:  [5]f32, // (cx, cy, scale, yaw, pitch) the overlay has
@@ -140,12 +141,13 @@ is_model_name :: proc(lower: string) -> bool {
 
 // Decimated stand-in for a big model, drawn while the full mesh is
 // still rasterizing. All slices are per triangle, 9 floats each for
-// pos/nrm/rot. Built from the rest pose.
+// pos/nrm/rot.
 Mesh_Proxy :: struct {
-	pos: []f32, // model-space corners
-	nrm: []f32, // smooth model-space corner normals
-	rot: []f32, // pos in view space for the current pass
-	src: []i32, // the full triangle each one takes material colors from
+	pos:    []f32, // model-space corners
+	nrm:    []f32, // smooth model-space corner normals
+	rot:    []f32, // pos in view space for the current pass
+	src:    []i32, // the full triangle each one takes material colors from
+	corner: []i32,
 }
 
 // One entry point for the timeline and the preview modal: parse any
@@ -201,6 +203,7 @@ mesh_proxy :: proc(tris, norms: []f32) -> (proxy: Mesh_Proxy) {
 	count := make([dynamic]f32, context.temp_allocator)
 	faces := make([dynamic][3]i32, context.temp_allocator) // vertex triples
 	src := make([dynamic]i32, context.temp_allocator)
+	first := make([dynamic]i32, context.temp_allocator)
 	for grid := 160; grid >= 8; grid = grid * 7 / 8 {
 		cells := make([]i32, grid * grid * grid, context.temp_allocator)
 		slice.fill(cells, -1)
@@ -209,6 +212,7 @@ mesh_proxy :: proc(tris, norms: []f32) -> (proxy: Mesh_Proxy) {
 		clear(&count)
 		clear(&faces)
 		clear(&src)
+		clear(&first)
 
 		for tri in 0 ..< ntri {
 			n := [3]f32{norms[tri * 3], norms[tri * 3 + 1], norms[tri * 3 + 2]}
@@ -230,6 +234,7 @@ mesh_proxy :: proc(tris, norms: []f32) -> (proxy: Mesh_Proxy) {
 					append(&sum, [3]f32{})
 					append(&nrm, [3]f32{})
 					append(&count, 0)
+					append(&first, i32(tri * 3 + k))
 				}
 				v := cells[cell]
 				sum[v] += p
@@ -253,10 +258,11 @@ mesh_proxy :: proc(tris, norms: []f32) -> (proxy: Mesh_Proxy) {
 	}
 
 	proxy = {
-		pos = make([]f32, len(faces) * 9),
-		nrm = make([]f32, len(faces) * 9),
-		rot = make([]f32, len(faces) * 9),
-		src = slice.clone(src[:]),
+		pos    = make([]f32, len(faces) * 9),
+		nrm    = make([]f32, len(faces) * 9),
+		rot    = make([]f32, len(faces) * 9),
+		src    = slice.clone(src[:]),
+		corner = make([]i32, len(faces) * 3),
 	}
 	for face, i in faces {
 		for v, k in face {
@@ -265,9 +271,20 @@ mesh_proxy :: proc(tris, norms: []f32) -> (proxy: Mesh_Proxy) {
 			n := linalg.normalize0(nrm[v])
 			copy(proxy.pos[at:at + 3], p[:])
 			copy(proxy.nrm[at:at + 3], n[:])
+			proxy.corner[i * 3 + k] = first[v]
 		}
 	}
 	return
+}
+
+@(private)
+mesh_proxy_pose :: proc(view: ^Stl_View) {
+	proxy := &view.proxy
+	for corner, i in proxy.corner {
+		from, to := int(corner) * 3, i * 3
+		copy(proxy.pos[to:to + 3], view.tris[from:from + 3])
+		copy(proxy.nrm[to:to + 3], view.insp.vnrm[from:from + 3])
+	}
 }
 
 // Unit face normals from the current triangle positions; the raster
@@ -313,8 +330,7 @@ ORBIT_PASS_BUDGET :: 8 * time.Millisecond
 Raster_Mesh :: struct {
 	pos, rot: []f32, // model- and view-space corners, 9 floats per triangle
 	// Stand-in only: smooth corner normals, and the full triangle each
-	// takes material colors from. Stand-ins skip textures, since their
-	// corners have no UVs.
+	// takes material colors from.
 	nrm:      []f32,
 	src:      []i32,
 }
@@ -329,6 +345,30 @@ RASTER_THREADS_MAX :: 8
 @(private = "file")
 RASTER_STRIP :: 8
 
+@(private = "file")
+BLEND_BUCKETS :: 4096
+
+@(private = "file")
+ALPHA_OPAQUE :: 0.998
+
+@(private = "file")
+ALPHA_VISIBLE :: 0.002
+
+@(private = "file")
+Blend_Queue :: struct {
+	tris:         [dynamic][2]i32,
+	heads:        []i32,
+	bucket, node: int,
+}
+
+@(private = "file")
+blend_push :: proc(queue: ^Blend_Queue, tri: int, p: ^[9]f32) {
+	depth := clamp(((p[2] + p[5] + p[8]) / 3 + 2) / 4, 0, 1)
+	head := &queue.heads[int(depth * (BLEND_BUCKETS - 1))]
+	append(&queue.tris, [2]i32{i32(tri), head^})
+	head^ = i32(len(queue.tris) - 1)
+}
+
 // One thread's share of a pass: a triangle range to rotate, or a set of
 // strips to rasterize every triangle of the pass into.
 @(private = "file")
@@ -339,6 +379,7 @@ Raster_Job :: struct {
 	band:        int, // raster: rows whose strip % threads == band
 	threads:     int,
 	deadline:    time.Tick, // raster: stop here and resume next frame; {} = never
+	blend:       Blend_Queue,
 }
 
 // Probed once, not a syscall per pass.
@@ -367,6 +408,15 @@ raster_clear :: proc(view: ^Stl_View, w, h: i32) {
 	}
 	mem.zero_slice(view.pix)
 	slice.fill(view.zbuf, math.NEG_INF_F32)
+	for &queue in view.blend {
+		if queue.heads == nil {
+			queue.heads = make([]i32, BLEND_BUCKETS)
+			queue.tris = make([dynamic][2]i32)
+		}
+		slice.fill(queue.heads, -1)
+		clear(&queue.tris)
+		queue.bucket, queue.node = -1, -1
+	}
 }
 
 // View-space z of a triangle's face normal; negative faces away.
@@ -395,7 +445,7 @@ span_clip :: proc(span: ^[2]f32, a, b: f32) {
 // pix, with a depth test. Colors are looked up at the first pixel the
 // triangle wins: most triangles of a dense mesh win none.
 @(private = "file")
-raster_tri :: #force_inline proc(job: ^Raster_Job, i: int, p: ^[9]f32) {
+raster_tri :: #force_inline proc(job: ^Raster_Job, i: int, p: ^[9]f32, $blend: bool) {
 	view, mesh := job.view, job.mesh
 	w, h := view.rw, view.rh
 	cx, cy := f32(w) / 2, f32(h) / 2
@@ -439,10 +489,10 @@ raster_tri :: #force_inline proc(job: ^Raster_Job, i: int, p: ^[9]f32) {
 	}
 
 	full := mesh.src == nil
-	checker := full && view.insp.mode == .Uv_Checker && view.insp.uv != nil
-	textured := full && len(view.insp.images) > 0
+	checker := view.insp.mode == .Uv_Checker && view.insp.uv != nil
+	textured := len(view.insp.images) > 0
 	cell := f32(CHECKER_SQUARES)
-	shaded := false
+	shaded, translucent := false, false
 	colors: [3]rl.FColor
 	uvs: [3][2]f32
 	basis: [5][3]f32
@@ -488,13 +538,25 @@ raster_tri :: #force_inline proc(job: ^Raster_Job, i: int, p: ^[9]f32) {
 					}
 				}
 				colors = model_vert_colors(view, tri, normals)
+				when !blend {
+					if !textured && colors[0].a < ALPHA_OPAQUE {
+						if colors[0].a > ALPHA_VISIBLE {blend_push(&job.blend, i, p)}
+						return
+					}
+				}
 				if checker {
 					uvs = model_vert_uvs(view, tri)
 				} else if textured {
 					for k in 0 ..< 3 {
 						uvs[k] = {view.insp.uv[tri * 6 + k * 2], view.insp.uv[tri * 6 + k * 2 + 1]}
 					}
-					if view.insp.mode == .Final {basis = model_texture_basis(view, tri)}
+					if view.insp.mode == .Final {
+						if full {
+							basis = model_texture_basis(view, tri)
+						} else {
+							copy(basis[:3], normals[:])
+						}
+					}
 				}
 			}
 			r := w0 * colors[0].r + w1 * colors[1].r + w2 * colors[2].r
@@ -504,10 +566,9 @@ raster_tri :: #force_inline proc(job: ^Raster_Job, i: int, p: ^[9]f32) {
 			if checker {
 				u := w0 * uvs[0][0] + w1 * uvs[1][0] + w2 * uvs[2][0]
 				v := w0 * uvs[0][1] + w1 * uvs[1][1] + w2 * uvs[2][1]
-				// 16 squares across the unit UV square,
-				// clamped rather than tiled.
-				iu := int(clamp(u, 0, 0.9999) * cell)
-				iv := int(clamp(v, 0, 0.9999) * cell)
+				// 16 squares across the unit UV square.
+				iu := int((u - llvm.floor_f32(u)) * cell)
+				iv := int((v - llvm.floor_f32(v)) * cell)
 				tone := (iu + iv) % 2 == 0 ? f32(220.0 / 255.0) : f32(90.0 / 255.0)
 				r *= tone
 				g *= tone
@@ -517,15 +578,32 @@ raster_tri :: #force_inline proc(job: ^Raster_Job, i: int, p: ^[9]f32) {
 				color := model_texture_color(view, tri, uv, {w0, w1, w2}, basis, {r, g, b, alpha})
 				r, g, b, alpha = color.r, color.g, color.b, color.a
 			}
-			// ponytail: alpha cutouts; translucent surfaces need a sorted blend pass.
-			if alpha < 0.5 {continue}
-			view.zbuf[row + px] = z
 			out := (row + px) * 4
-			view.pix[out] = u8(clamp(r, 0, 1) * 255)
-			view.pix[out + 1] = u8(clamp(g, 0, 1) * 255)
-			view.pix[out + 2] = u8(clamp(b, 0, 1) * 255)
-			view.pix[out + 3] = 255
+			when blend {
+				if alpha >= ALPHA_OPAQUE || alpha <= ALPHA_VISIBLE {continue}
+				under := f32(view.pix[out + 3]) / 255 * (1 - alpha)
+				total := alpha + under
+				for value, k in ([3]f32{r, g, b}) {
+					mixed :=
+						(clamp(value, 0, 1) * 255 * alpha + f32(view.pix[out + k]) * under) / total
+					view.pix[out + k] = u8(mixed + 0.5)
+				}
+				view.pix[out + 3] = u8(total * 255 + 0.5)
+			} else {
+				if alpha < ALPHA_OPAQUE {
+					translucent ||= alpha > ALPHA_VISIBLE
+					continue
+				}
+				view.zbuf[row + px] = z
+				view.pix[out] = u8(clamp(r, 0, 1) * 255)
+				view.pix[out + 1] = u8(clamp(g, 0, 1) * 255)
+				view.pix[out + 2] = u8(clamp(b, 0, 1) * 255)
+				view.pix[out + 3] = 255
+			}
 		}
+	}
+	when !blend {
+		if translucent {blend_push(&job.blend, i, p)}
 	}
 }
 
@@ -561,15 +639,30 @@ strip_job :: proc(shared: ^Raster_Job) {
 	// `first` there per triangle bounced their cache lines between
 	// cores on every read of view and mesh.
 	job := shared^
-	defer shared.first = job.first
+	defer shared^ = job
 	tris := slice.reinterpret([][9]f32, job.mesh.rot)
 	timed := job.deadline != {}
 	for &p in tris[job.first:job.last] {
-		raster_tri(&job, job.first, &p)
+		raster_tri(&job, job.first, &p, false)
 		job.first += 1
 		// The clock is read every 4096 triangles; per triangle it
 		// would cost about as much as the triangle.
 		if timed && job.first % 4096 == 0 && time.tick_diff(job.deadline, time.tick_now()) > 0 {
+			return
+		}
+	}
+	queue := &job.blend
+	for drawn := 0; queue.bucket < BLEND_BUCKETS; {
+		if queue.node < 0 {
+			queue.bucket += 1
+			if queue.bucket < BLEND_BUCKETS {queue.node = int(queue.heads[queue.bucket])}
+			continue
+		}
+		entry := queue.tris[queue.node]
+		raster_tri(&job, int(entry[0]), &tris[entry[0]], true)
+		queue.node = int(entry[1])
+		drawn += 1
+		if timed && drawn % 256 == 0 && time.tick_diff(job.deadline, time.tick_now()) > 0 {
 			return
 		}
 	}
@@ -629,6 +722,7 @@ raster_strips :: proc(
 			band     = t,
 			threads  = n,
 			deadline = deadline,
+			blend    = view.blend[t],
 		}
 	}
 	fork_join(jobs[:n], strip_job)
@@ -636,7 +730,8 @@ raster_strips :: proc(
 	done = true
 	for job, t in jobs[:n] {
 		next[t] = job.first
-		done &&= job.first == count
+		view.blend[t] = job.blend
+		done &&= job.first == count && job.blend.bucket == BLEND_BUCKETS
 	}
 	return
 }
@@ -671,14 +766,11 @@ stl_draw :: proc(view: ^Stl_View, bounds: nendo.Rect) {
 
 	// A new key starts a pass. A big model puts its stand-in on screen
 	// in this frame and leaves the full mesh to later ones.
-	// ponytail: the stand-in is built from the rest pose, so a posed
-	// FBX skips it and rasterizes in full every change; re-cluster the
-	// posed tris if a big animated model shows up.
 	full := Raster_Mesh {
 		pos = view.tris,
 		rot = view.rot,
 	}
-	stand_in := len(view.proxy.src) > 0 && !view.insp.posed
+	stand_in := len(view.proxy.src) > 0
 	key := [5]f32{f32(w), f32(h), view.zoom, view.yaw, view.pitch}
 	started := view.built != key
 	pass_start := time.tick_now()
@@ -767,6 +859,11 @@ stl_view_free :: proc(view: ^Stl_View) {
 	delete(view.proxy.nrm)
 	delete(view.proxy.rot)
 	delete(view.proxy.src)
+	delete(view.proxy.corner)
+	for queue in view.blend {
+		delete(queue.tris)
+		delete(queue.heads)
+	}
 	delete(view.pix)
 	delete(view.zbuf)
 	rl.UnloadTexture(view.raster_tex)

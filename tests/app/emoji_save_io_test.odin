@@ -79,6 +79,7 @@ test_emoji_save_io_dispatch :: proc(t: ^testing.T) {
 		delete(custom_emoji_names); emoji_sources_clear()
 		custom_emoji_names, emoji_sources, custom_emoji_scanned =
 			saved_names, saved_sources, saved_scanned
+		custom_emoji_index()
 		forced_release, kb_focus = false, ""
 	}
 	settings_open(&ui, nil, .Chats, "CustomEmojiGroup")
@@ -112,6 +113,7 @@ test_emoji_save_io_dispatch :: proc(t: ^testing.T) {
 					nil,
 				) {return}
 				append(&custom_emoji_names, strings.clone("party.png"))
+				custom_emoji_index()
 				append(
 					&emoji_sources,
 					Emoji_Source {
@@ -195,7 +197,7 @@ test_emoji_save_io_dispatch :: proc(t: ^testing.T) {
 			testing.expect_value(t, ui.emoji_staged, "")
 			testing.expect_value(t, ui.focus, Focus.Compose)
 			for name in custom_emoji_names {delete(name)}
-			clear(&custom_emoji_names); emoji_sources_clear()
+			clear(&custom_emoji_names); custom_emoji_index(); emoji_sources_clear()
 		}
 	}
 	stage_emoji(&ui, source)

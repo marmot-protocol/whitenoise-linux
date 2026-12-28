@@ -261,13 +261,38 @@ static int download_models(const char *directory) {
     return result;
 }
 
+static int detect_only(const char *directory, int output) {
+    if (!valid_file((std::string(directory) + "/" + models[1].name).c_str(), &models[1])) {
+        return DOWNLOAD_ERROR;
+    }
+    char input[REGION];
+    const size_t size = fread(input, 1, sizeof(input), stdin);
+    if (ferror(stdin)) {
+        return INFERENCE_ERROR;
+    }
+    if (size == sizeof(input)) {
+        return LIMIT_ERROR;
+    }
+    if (memchr(input, 0, size) || !g_utf8_validate(input, (gssize)size, nullptr)) {
+        return SOURCE_ERROR;
+    }
+    const Language *source = detect(std::string(input, size), directory);
+    if (!source) {
+        return SOURCE_ERROR;
+    }
+    const size_t length = strlen(source->code);
+    return write(output, source->code, length) == (ssize_t)length ? 0 : INFERENCE_ERROR;
+}
+
 static int run(int argc, char **argv) {
-    if (argc != 7) {
+    const bool detecting = argc == 4 && !strcmp(argv[3], "detect");
+    if (argc != 7 && !detecting) {
         return INFERENCE_ERROR;
     }
     char *end = nullptr;
     errno = 0;
     unsigned long parent = strtoul(argv[2], &end, 10);
+    const int code_output = detecting ? dup(STDOUT_FILENO) : -1;
     if (errno || !*argv[2] || *end || !wn_helper_guard(parent) || !wn_helper_silence()) {
         return INFERENCE_ERROR;
     }
@@ -275,6 +300,9 @@ static int run(int argc, char **argv) {
     struct rlimit no_core = {0, 0};
     if (setrlimit(RLIMIT_CORE, &no_core) || prctl(PR_SET_DUMPABLE, 0)) {
         return INFERENCE_ERROR;
+    }
+    if (detecting) {
+        return detect_only(argv[1], code_output);
     }
     if (strcmp(argv[6], "131080") || !(speech_ipc = wn_ipc_open(argv[5], IPC_SIZE))) {
         return INFERENCE_ERROR;

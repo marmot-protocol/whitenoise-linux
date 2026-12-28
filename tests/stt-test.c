@@ -8,6 +8,44 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+static int check_windows(const float *samples, int count) {
+    int offset = 0, first = 0;
+    while (offset < count) {
+        int n = window_length(samples + offset, count - offset);
+        assert(n > 0 && n <= CHUNK_SAMPLES && n <= count - offset);
+        first = first ? first : n;
+        offset += n;
+    }
+    assert(offset == count);
+    return first;
+}
+
+static void test_windows(void) {
+    int count = SAMPLE_RATE * 40;
+    float *samples = g_new(float, MAX_AUDIO_SAMPLES);
+    for (int i = 0; i < MAX_AUDIO_SAMPLES; ++i) {
+        samples[i] = i & 1 ? 0.5f : -0.5f;
+    }
+    assert(check_windows(samples, count) == count / 2);
+    int lengths[] = {1,
+                     CHUNK_SAMPLES,
+                     CHUNK_SAMPLES + 1,
+                     MAX_SAMPLES,
+                     2 * CHUNK_SAMPLES,
+                     2 * CHUNK_SAMPLES + 1,
+                     MAX_AUDIO_SAMPLES};
+    for (size_t i = 0; i < G_N_ELEMENTS(lengths); ++i) {
+        check_windows(samples, lengths[i]);
+    }
+    int quiet = SAMPLE_RATE * 17;
+    for (int i = quiet; i < quiet + SAMPLE_RATE * 3 / 10; ++i) {
+        samples[i] *= 0.01f;
+    }
+    int cut = check_windows(samples, count);
+    assert(cut >= quiet && cut <= quiet + SAMPLE_RATE * 3 / 10);
+    g_free(samples);
+}
+
 int main(int argc, char **argv) {
     char path[] = "/tmp/wn-model-XXXXXX";
     int fd = mkstemp(path);
@@ -23,6 +61,7 @@ int main(int argc, char **argv) {
     assert(transcribe(NULL, NULL, MAX_AUDIO_SAMPLES + 1) == RECOGNIZE_ERROR);
     assert(!select_model("../../unknown"));
     assert(select_model("tiny"));
+    test_windows();
     if (argc == 1) {
         return 0;
     }

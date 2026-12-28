@@ -437,7 +437,7 @@ glb_unit_normal :: proc(v: [3]f64) -> [3]f32 {
 // Same bbox-centered unit sphere as normalize_tris, using f64 intermediate
 // sums and squares so finite, very large/small glTF coordinates remain safe.
 @(private)
-glb_normalize :: proc(tris: []f32) {
+glb_normalize :: proc(tris: []f32) -> f64 {
 	lo, hi := [3]f64{max(f64), max(f64), max(f64)}, [3]f64{min(f64), min(f64), min(f64)}
 	for i in 0 ..< len(tris) / 3 {
 		for a in 0 ..< 3 {
@@ -452,6 +452,7 @@ glb_normalize :: proc(tris: []f32) {
 	for i in 0 ..< len(tris) / 3 {
 		for a in 0 ..< 3 {tris[i * 3 + a] = f32((f64(tris[i * 3 + a]) - center[a]) / radius)}
 	}
+	return radius
 }
 
 @(private)

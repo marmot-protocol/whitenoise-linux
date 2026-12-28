@@ -38,6 +38,8 @@ workspace_load_boundaries :: proc(t: ^testing.T) {
 	} {
 		{`["wss://relay.ditto.pub","wss://relay.primal.net"]`, default_relays},
 		{`["wss://custom.example"]`, {"wss://custom.example"}},
+		{`[]`, {}},
+		{`null`, default_relays},
 	}
 	for seed in relay_seeds {
 		data := fmt.tprintf(`{{"prefs":{{"zoom_pct":100,"fetch_relays":%s}}}}`, seed.stored)
@@ -51,6 +53,22 @@ workspace_load_boundaries :: proc(t: ^testing.T) {
 		if !testing.expect_value(t, len(ui.prefs.fetch_relays), len(seed.expected)) {return}
 		for relay, i in seed.expected {testing.expect_value(t, ui.prefs.fetch_relays[i], relay)}
 	}
+	if !testing.expect_value(
+		t,
+		os.write_entire_file(settings_path(), `{"prefs":{"zoom_pct":100}}`),
+		nil,
+	) {return}
+	older: Ui_State
+	load_settings(&older, .Preferences)
+	if !testing.expect_value(t, len(older.prefs.fetch_relays), len(default_relays)) {return}
+	for relay, i in default_relays {testing.expect_value(t, older.prefs.fetch_relays[i], relay)}
+	for relay in older.prefs.fetch_relays {delete(relay)}
+	clear(&older.prefs.fetch_relays)
+	save_settings(&older)
+	settings_stop(&older)
+	emptied: Ui_State
+	load_settings(&emptied, .Preferences)
+	testing.expect_value(t, len(emptied.prefs.fetch_relays), 0)
 
 	seeds := []struct {
 		prefs:    string,

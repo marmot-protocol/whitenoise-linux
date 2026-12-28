@@ -1168,7 +1168,7 @@ after_login :: proc(
 ) {
 	// Discard the empty-pool snapshot taken while account setup was running.
 	ui.health_ok = false
-	health_refresh(ui, client)
+	health_refresh()
 	if ui.location_open {geo_picker_close(ui)}
 	poll_close(ui)
 	keys_forget(ui); close_export(ui)
@@ -1987,9 +1987,6 @@ boot_marmot :: proc(home: string, ui: ^Ui_State) -> ^marmot.Client {
 		}
 		account_land(ui, boot_active, &list)
 	}
-	ui.health_ok = false
-	health_refresh(ui, client)
-
 	return client
 }
 

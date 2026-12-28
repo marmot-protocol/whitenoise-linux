@@ -43,7 +43,6 @@ struct fbx_scene {
     // Per-eval scratch, sized once at open.
     ufbx_matrix *world; // one per scene node
     uint8_t *world_done;
-    ufbx_matrix *skin_mat; // one per cluster
 
     // Unit-sphere fit over the rest pose widened by sampled animation
     // poses (see fit_animation), reused by eval so a take can't make
@@ -58,6 +57,17 @@ static void fit_animation(fbx_scene *s, float *lo, float *hi);
 
 static float clampf(float v, float lo, float hi) {
     return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static void put_normal(float *out, const ufbx_matrix *matrix, ufbx_vec3 normal) {
+    ufbx_vec3 n = ufbx_transform_direction(matrix, normal);
+    double length = sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
+    if (!(length > 0.0)) {
+        length = 1.0;
+    }
+    out[0] = (float)(n.x / length);
+    out[1] = (float)(n.y / length);
+    out[2] = (float)(n.z / length);
 }
 
 // ---------------------------------------------------------------- load
@@ -132,7 +142,99 @@ const char *fbx_material_name(fbx_scene *s, int32_t material) {
     return s->scene->materials.data[material]->name.data;
 }
 
-int32_t fbx_texture_of(fbx_scene *s, int32_t material, int32_t channel, fbx_texture_info *out) {
+static const ufbx_texture *file_texture(const ufbx_texture *tex) {
+    for (int depth = 0; tex && depth < FBX_MAX_LAYERS; depth++) {
+        if (tex->type == UFBX_TEXTURE_FILE) {
+            return tex;
+        }
+        if (tex->type == UFBX_TEXTURE_LAYERED && tex->layers.count == 1) {
+            tex = tex->layers.data[0].texture;
+        } else if (tex->type == UFBX_TEXTURE_SHADER && tex->shader &&
+                   tex->shader->main_texture_output_index == 0) {
+            tex = tex->shader->main_texture;
+        } else {
+            return NULL;
+        }
+    }
+    return NULL;
+}
+
+static int blend_supported(ufbx_blend_mode mode) {
+    switch (mode) {
+    case UFBX_BLEND_TRANSLUCENT:
+    case UFBX_BLEND_ADDITIVE:
+    case UFBX_BLEND_MULTIPLY:
+    case UFBX_BLEND_MULTIPLY_2X:
+    case UFBX_BLEND_OVER:
+    case UFBX_BLEND_REPLACE:
+    case UFBX_BLEND_DARKEN:
+    case UFBX_BLEND_LINEAR_BURN:
+    case UFBX_BLEND_LIGHTEN:
+    case UFBX_BLEND_SCREEN:
+    case UFBX_BLEND_LINEAR_DODGE:
+    case UFBX_BLEND_HARD_LIGHT:
+    case UFBX_BLEND_DIFFERENCE:
+    case UFBX_BLEND_EXCLUSION:
+    case UFBX_BLEND_SUBTRACT:
+    case UFBX_BLEND_OVERLAY:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+static int fill_texture(fbx_texture_info *out, const ufbx_texture *source, ufbx_blend_mode blend,
+                        double alpha) {
+    const ufbx_texture *tex = file_texture(source);
+    if (!tex) {
+        return 0;
+    }
+    memset(out, 0, sizeof(*out));
+    out->path = tex->relative_filename.length ? tex->relative_filename.data : tex->filename.data;
+    out->uv[0] = (float)tex->uv_to_texture.m00;
+    out->uv[1] = (float)tex->uv_to_texture.m01;
+    out->uv[2] = (float)tex->uv_to_texture.m03;
+    out->uv[3] = (float)tex->uv_to_texture.m10;
+    out->uv[4] = (float)tex->uv_to_texture.m11;
+    out->uv[5] = (float)tex->uv_to_texture.m13;
+    out->clamp_u = tex->wrap_u == UFBX_WRAP_CLAMP;
+    out->clamp_v = tex->wrap_v == UFBX_WRAP_CLAMP;
+    out->blend = (int32_t)blend;
+    out->alpha = clampf((float)alpha, 0.0f, 1.0f);
+    for (int i = 0; i < 4; i++) {
+        out->tint[i] = 1.0f;
+    }
+    return out->path && out->path[0];
+}
+
+static int32_t fill_layers(fbx_texture_info *out, const ufbx_texture *tex) {
+    if (tex->type != UFBX_TEXTURE_LAYERED) {
+        return fill_texture(out, tex, UFBX_BLEND_REPLACE, 1.0) ? 1 : -1;
+    }
+    size_t first = 0;
+    for (size_t i = 0; i < tex->layers.count; i++) {
+        const ufbx_texture_layer *layer = &tex->layers.data[i];
+        if (layer->blend_mode == UFBX_BLEND_REPLACE && layer->alpha >= 1.0) {
+            first = i;
+        }
+    }
+    int32_t count = 0;
+    for (size_t i = first; i < tex->layers.count; i++) {
+        const ufbx_texture_layer *layer = &tex->layers.data[i];
+        if (layer->alpha <= 0.0) {
+            continue;
+        }
+        if (count == FBX_MAX_LAYERS || (count > 0 && !blend_supported(layer->blend_mode)) ||
+            !fill_texture(&out[count], layer->texture, layer->blend_mode, layer->alpha)) {
+            return -1;
+        }
+        count++;
+    }
+    return count ? count : -1;
+}
+
+int32_t fbx_texture_of(fbx_scene *s, int32_t material, int32_t channel,
+                       fbx_texture_info out[FBX_MAX_LAYERS]) {
     if (!s || material < 0 || material >= s->model.num_mats || channel < 0 ||
         channel >= FBX_CHANNEL_COUNT) {
         return 0;
@@ -154,23 +256,9 @@ int32_t fbx_texture_of(fbx_scene *s, int32_t material, int32_t channel, fbx_text
     if (!map->texture_enabled || map->feature_disabled) {
         return -1;
     }
-    const ufbx_texture *tex = map->texture;
-    // ponytail: one file per channel; layered/procedural shaders need a shader evaluator.
-    if (tex->type != UFBX_TEXTURE_FILE) {
+    int32_t count = fill_layers(out, map->texture);
+    if (count < 0) {
         return -1;
-    }
-    memset(out, 0, sizeof(*out));
-    out->path = tex->relative_filename.length ? tex->relative_filename.data : tex->filename.data;
-    out->uv[0] = (float)tex->uv_to_texture.m00;
-    out->uv[1] = (float)tex->uv_to_texture.m01;
-    out->uv[2] = (float)tex->uv_to_texture.m03;
-    out->uv[3] = (float)tex->uv_to_texture.m10;
-    out->uv[4] = (float)tex->uv_to_texture.m11;
-    out->uv[5] = (float)tex->uv_to_texture.m13;
-    out->clamp_u = tex->wrap_u == UFBX_WRAP_CLAMP;
-    out->clamp_v = tex->wrap_v == UFBX_WRAP_CLAMP;
-    for (int i = 0; i < 4; i++) {
-        out->tint[i] = 1.0f;
     }
     if (map->has_value && channel != FBX_NORMAL) {
         for (int i = 0; i < 3; i++) {
@@ -190,7 +278,7 @@ int32_t fbx_texture_of(fbx_scene *s, int32_t material, int32_t channel, fbx_text
             out->tint[i] *= (float)factor->value_real;
         }
     }
-    return out->path && out->path[0] ? 1 : -1;
+    return count;
 }
 
 static void fbx_free_arrays(fbx_scene *s) {
@@ -209,7 +297,6 @@ static void fbx_free_arrays(fbx_scene *s) {
     free(s->clusters);
     free(s->world);
     free(s->world_done);
-    free(s->skin_mat);
 }
 
 fbx_scene *fbx_open(const void *data, size_t len) {
@@ -310,9 +397,8 @@ fbx_scene *fbx_open(const void *data, size_t len) {
     s->tripart = (int32_t *)calloc(ntri, sizeof(int32_t));
     s->world = (ufbx_matrix *)calloc(scene->nodes.count + 1, sizeof(ufbx_matrix));
     s->world_done = (uint8_t *)calloc(scene->nodes.count + 1, 1);
-    s->skin_mat = (ufbx_matrix *)calloc((size_t)nclusters + 1, sizeof(ufbx_matrix));
     if (!m->pos || !m->nrm || !m->uv || !m->bone || !m->weight || !m->mat || !m->mats || !s->geo ||
-        !s->geo_nrm || !s->vidx || !s->tripart || !s->world || !s->world_done || !s->skin_mat) {
+        !s->geo_nrm || !s->vidx || !s->tripart || !s->world || !s->world_done) {
         fbx_free_arrays(s);
         ufbx_free_scene(scene);
         free(s);
@@ -328,7 +414,7 @@ fbx_scene *fbx_open(const void *data, size_t len) {
         fbx_part *part = &s->parts[pi];
         ufbx_mesh *mesh = part->mesh;
         ufbx_matrix geo_to_world = part->node->geometry_to_world;
-        ufbx_matrix nrm_matrix = ufbx_get_compatible_matrix_for_normals(part->node);
+        ufbx_matrix nrm_matrix = ufbx_matrix_for_normals(&geo_to_world);
 
         uint32_t *corners = (uint32_t *)malloc(mesh->max_face_triangles * 3 * sizeof(uint32_t));
         if (!corners) {
@@ -373,10 +459,7 @@ fbx_scene *fbx_open(const void *data, size_t len) {
                     s->geo_nrm[at] = (float)n.x;
                     s->geo_nrm[at + 1] = (float)n.y;
                     s->geo_nrm[at + 2] = (float)n.z;
-                    ufbx_vec3 wn = ufbx_transform_direction(&nrm_matrix, n);
-                    m->nrm[at] = (float)wn.x;
-                    m->nrm[at + 1] = (float)wn.y;
-                    m->nrm[at + 2] = (float)wn.z;
+                    put_normal(&m->nrm[at], &nrm_matrix, n);
 
                     size_t corner = tri * 3 + (size_t)k;
                     if (mesh->vertex_uv.exists) {
@@ -475,10 +558,6 @@ static ufbx_matrix node_world(fbx_scene *s, const ufbx_anim *anim, ufbx_node *no
 
 // Pose the skeleton at `time` and skin into caller-owned buffers,
 // each num_tris*9 floats. Returns 0 when the arguments don't fit.
-//
-// ponytail: linear blend skinning only, and normals ride the same
-// matrix (correct for rigid bones, off under non-uniform scale).
-// Dual-quaternion blending is the upgrade if a file needs it.
 int32_t fbx_eval(fbx_scene *s, int32_t anim_index, double time, float *out_pos, float *out_nrm) {
     if (!s || !out_pos || !out_nrm) {
         return 0;
@@ -511,48 +590,33 @@ static int32_t eval_raw(fbx_scene *s, int32_t anim_index, double time, float *ou
     for (int32_t c = 0; c < s->num_clusters; c++) {
         ufbx_skin_cluster *cluster = s->clusters[c];
         if (!cluster->bone_node) {
-            s->skin_mat[c] = ufbx_identity_matrix;
             continue;
         }
         ufbx_matrix bone = node_world(s, anim, cluster->bone_node, time);
-        s->skin_mat[c] = ufbx_matrix_mul(&bone, &cluster->geometry_to_bone);
+        cluster->geometry_to_world = ufbx_matrix_mul(&bone, &cluster->geometry_to_bone);
+        cluster->geometry_to_world_transform =
+            ufbx_matrix_to_transform(&cluster->geometry_to_world);
     }
 
+    const fbx_part *part = NULL;
+    ufbx_matrix static_matrix, static_normal;
     for (int32_t tri = 0; tri < s->model.num_tris; tri++) {
-        fbx_part *part = &s->parts[s->tripart[tri]];
-        ufbx_matrix node_matrix = node_world(s, anim, part->node, time);
-        ufbx_matrix static_matrix = ufbx_matrix_mul(&node_matrix, &part->node->geometry_to_node);
+        if (part != &s->parts[s->tripart[tri]]) {
+            part = &s->parts[s->tripart[tri]];
+            ufbx_matrix node_matrix = node_world(s, anim, part->node, time);
+            static_matrix = ufbx_matrix_mul(&node_matrix, &part->node->geometry_to_node);
+            static_normal = ufbx_matrix_for_normals(&static_matrix);
+        }
 
         for (int k = 0; k < 3; k++) {
             size_t at = (size_t)tri * 9 + (size_t)k * 3;
-            ufbx_matrix m = static_matrix;
+            ufbx_matrix m = static_matrix, normal_matrix = static_normal;
 
-            // Weighted blend of the influencing clusters; an
-            // unweighted vertex rides the mesh node itself.
             const ufbx_skin_deformer *skin = part->skin;
             size_t vertex = (size_t)s->vidx[(size_t)tri * 3 + (size_t)k];
-            if (skin && vertex < skin->vertices.count &&
-                skin->vertices.data[vertex].num_weights > 0) {
-                ufbx_skin_vertex sv = skin->vertices.data[vertex];
-                ufbx_matrix acc = {0};
-                double total = 0.0;
-                for (uint32_t w = 0; w < sv.num_weights; w++) {
-                    ufbx_skin_weight sw = skin->weights.data[sv.weight_begin + w];
-                    const ufbx_matrix *cm =
-                        &s->skin_mat[part->bone_base + (int32_t)sw.cluster_index];
-                    for (int col = 0; col < 4; col++) {
-                        for (int row = 0; row < 3; row++) {
-                            acc.v[col * 3 + row] += cm->v[col * 3 + row] * sw.weight;
-                        }
-                    }
-                    total += sw.weight;
-                }
-                if (total > 0.0) {
-                    for (int e = 0; e < 12; e++) {
-                        acc.v[e] /= total;
-                    }
-                    m = acc;
-                }
+            if (skin && vertex < skin->vertices.count) {
+                m = ufbx_get_skin_vertex_matrix(skin, vertex, &static_matrix);
+                normal_matrix = ufbx_matrix_for_normals(&m);
             }
 
             ufbx_vec3 p = {.x = s->geo[at], .y = s->geo[at + 1], .z = s->geo[at + 2]};
@@ -562,14 +626,7 @@ static int32_t eval_raw(fbx_scene *s, int32_t anim_index, double time, float *ou
             out_pos[at + 2] = (float)wp.z;
 
             ufbx_vec3 n = {.x = s->geo_nrm[at], .y = s->geo_nrm[at + 1], .z = s->geo_nrm[at + 2]};
-            ufbx_vec3 wn = ufbx_transform_direction(&m, n);
-            float length = sqrtf((float)(wn.x * wn.x + wn.y * wn.y + wn.z * wn.z));
-            if (!(length > 0.0f)) {
-                length = 1.0f;
-            }
-            out_nrm[at] = (float)wn.x / length;
-            out_nrm[at + 1] = (float)wn.y / length;
-            out_nrm[at + 2] = (float)wn.z / length;
+            put_normal(&out_nrm[at], &normal_matrix, n);
         }
     }
     return 1;

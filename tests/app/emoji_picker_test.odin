@@ -280,6 +280,7 @@ test_cold_custom_emoji :: proc(t: ^testing.T, ui: ^Ui_State) {
 		for name in custom_emoji_names {delete(name)}
 		delete(custom_emoji_names)
 		custom_emoji_names = nil
+		custom_emoji_index()
 	}
 	for i in 0 ..< 36 {
 		// These two names collide if their hashes are used as picker slots.
@@ -293,6 +294,7 @@ test_cold_custom_emoji :: proc(t: ^testing.T, ui: ^Ui_State) {
 			nil,
 		) {return}
 	}
+	custom_emoji_index()
 	rl.SetWindowSize(900, 760)
 	nendo.set_dimensions({900, 760})
 	ed_set(ui, &ui.picker_filter, "emoji_")

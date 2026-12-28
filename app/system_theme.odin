@@ -6,7 +6,9 @@ import "core:os"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
+import "core:sync"
 import "core:thread"
+import "core:time"
 import sdl "vendor:sdl3"
 
 @(private)
@@ -21,7 +23,17 @@ System_Appearance :: struct {
 }
 
 @(private = "file")
-system_appearance, pending_appearance: System_Appearance
+system_appearance: System_Appearance
+
+@(private)
+THEME_REFRESH :: time.Second
+
+@(private)
+Theme_Wake :: enum {
+	Refresh,
+	Changed,
+	Stopped,
+}
 
 @(private)
 reduce_motion_enabled :: proc(prefs: ^Prefs) -> bool {
@@ -45,13 +57,21 @@ system_theme_din: bool
 @(private = "file")
 system_theme_source: string
 @(private = "file")
-system_theme_pending: []u8
-@(private = "file")
 system_theme_worker: ^thread.Thread
 @(private = "file")
-system_theme_next: f64
+system_theme_mutex: sync.Mutex
+@(private = "file")
+system_theme_update: struct {
+	ready:      bool,
+	source:     []u8,
+	appearance: System_Appearance,
+}
+@(private = "file")
+system_theme_stopping: bool
 @(private = "file")
 system_theme_cancel: rawptr
+@(private = "file")
+system_theme_query: time.Tick
 
 @(private = "file")
 system_accent :: proc(b: ^strings.Builder, value: string) {
@@ -167,11 +187,11 @@ read_system_theme :: proc(path: string, allocator: mem.Allocator) -> []u8 {
 
 @(private)
 load_system_theme :: proc() {
+	stop_system_theme()
 	system_theme_index = -1
 	delete(system_theme_path)
 	delete(system_theme_source)
 	system_theme_path, system_theme_source = "", ""
-	system_theme_next = 0
 	system_theme_din = false
 	system_appearance = {}
 	cfg, cfg_err := os.user_config_dir(context.temp_allocator)
@@ -224,108 +244,138 @@ system_fallback_pack :: proc(tone: Theme_Tone) -> Theme_Pack {
 }
 
 @(private)
-poll_system_theme :: proc(ui: ^Ui_State, now: f64) {
-	if system_theme_worker != nil {
-		if !thread.is_done(system_theme_worker) {
-			when ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android {
-				if system_theme_cancel != nil && now >= system_theme_next + 1 {
-					g_cancellable_cancel(system_theme_cancel)
-				}
-			}
-			return
+poll_system_theme :: proc(ui: ^Ui_State) {
+	if system_theme_index < 0 {return}
+	if system_theme_worker == nil {
+		if !theme_stop_init() {return}
+		system_theme_worker = thread.create(system_theme_watch)
+		thread.start(system_theme_worker)
+		return
+	}
+	sync.lock(&system_theme_mutex)
+	when ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android {
+		if system_theme_cancel != nil && time.tick_since(system_theme_query) >= THEME_REFRESH {
+			g_cancellable_cancel(system_theme_cancel)
 		}
-		join_system_theme()
-		pending := system_theme_pending
-		system_theme_pending = nil
-		defer delete(pending)
-		source := string(pending)
-		live_theme := ui.theme_preview_active ? ui.theme_preview : ui.theme
-		reapply := false
-		if system_theme_din {
-			before := reduce_motion_enabled(&ui.prefs)
-			reapply = high_contrast_enabled(&ui.prefs)
-			if pending_appearance.motion_known {
-				system_appearance.reduce_motion = pending_appearance.reduce_motion
+	}
+	update := system_theme_update
+	system_theme_update = {}
+	sync.unlock(&system_theme_mutex)
+	if !update.ready {return}
+	defer delete(update.source)
+	source := string(update.source)
+	live_theme := ui.theme_preview_active ? ui.theme_preview : ui.theme
+	reapply := false
+	if system_theme_din {
+		before := reduce_motion_enabled(&ui.prefs)
+		reapply = high_contrast_enabled(&ui.prefs)
+		if update.appearance.motion_known {
+			system_appearance.reduce_motion = update.appearance.reduce_motion
+		}
+		if update.appearance.contrast_known {
+			system_appearance.high_contrast = update.appearance.high_contrast
+		}
+		if update.appearance.tone != .Unknown {
+			system_appearance.tone = update.appearance.tone
+		} else {
+			switch sdl.GetSystemTheme() {
+			case .UNKNOWN:
+			case .DARK:
+				system_appearance.tone = .Dark
+			case .LIGHT:
+				system_appearance.tone = .Light
 			}
-			if pending_appearance.contrast_known {
-				system_appearance.high_contrast = pending_appearance.high_contrast
-			}
-			if pending_appearance.tone != .Unknown {
-				system_appearance.tone = pending_appearance.tone
+		}
+		reapply = reapply != high_contrast_enabled(&ui.prefs)
+		if !before && reduce_motion_enabled(&ui.prefs) {anim_snap_all()}
+	}
+	current := &theme_packs[system_theme_index]
+	if system_theme_din && system_theme_source == "" && system_appearance.tone != .Unknown {
+		tone: Theme_Tone = system_appearance.tone == .Light ? .Light : .Dark
+		if current.tone != tone {
+			delete(current.source)
+			current^ = system_fallback_pack(tone)
+			reapply ||= live_theme == system_theme_index
+		}
+	}
+	if len(source) > 0 && source != system_theme_source {
+		parse := system_theme_din ? parse_din_theme : parse_system_theme
+		if pack, ok := parse(source); ok {
+			delete(system_theme_source)
+			system_theme_source = strings.clone(source)
+			if current.source == pack.source {
+				delete(pack.source)
 			} else {
-				switch sdl.GetSystemTheme() {
-				case .UNKNOWN:
-				case .DARK:
-					system_appearance.tone = .Dark
-				case .LIGHT:
-					system_appearance.tone = .Light
-				}
-			}
-			reapply = reapply != high_contrast_enabled(&ui.prefs)
-			if !before && reduce_motion_enabled(&ui.prefs) {anim_snap_all()}
-		}
-		current := &theme_packs[system_theme_index]
-		if system_theme_din && system_theme_source == "" && system_appearance.tone != .Unknown {
-			tone: Theme_Tone = system_appearance.tone == .Light ? .Light : .Dark
-			if current.tone != tone {
 				delete(current.source)
-				current^ = system_fallback_pack(tone)
+				current^ = pack
 				reapply ||= live_theme == system_theme_index
 			}
 		}
-		if len(source) > 0 && source != system_theme_source {
-			parse := system_theme_din ? parse_din_theme : parse_system_theme
-			if pack, ok := parse(source); ok {
-				delete(system_theme_source)
-				system_theme_source = strings.clone(source)
-				if current.source == pack.source {
-					delete(pack.source)
-				} else {
-					delete(current.source)
-					current^ = pack
-					reapply ||= live_theme == system_theme_index
-				}
-			}
-		}
-		if reapply {apply_theme(live_theme, ui.accent)}
 	}
-	if system_theme_index < 0 || now < system_theme_next {return}
-	// ponytail: one read per second. For subsecond updates, watch the
-	// directory so Din's atomic replacement of gtk.css is visible too.
-	system_theme_next = now + 1
-	when ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android {
-		if system_theme_din {system_theme_cancel = g_cancellable_new()}
-	}
-	system_theme_worker = thread.create(proc(t: ^thread.Thread) {
-		context.allocator = reload_allocator()
-		system_theme_pending = read_system_theme(system_theme_path, context.allocator)
-		when ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android {
-			if system_theme_din {pending_appearance = read_din_appearance(system_theme_cancel)}
-		}
-	})
-	thread.start(system_theme_worker)
+	if reapply {apply_theme(live_theme, ui.accent)}
 }
 
 @(private = "file")
-join_system_theme :: proc() {
-	thread.join(system_theme_worker)
-	thread.destroy(system_theme_worker)
-	system_theme_worker = nil
-	when ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android {
-		if system_theme_cancel != nil {
-			g_object_unref(system_theme_cancel)
-			system_theme_cancel = nil
+system_theme_watch :: proc(_: ^thread.Thread) {
+	context.allocator = reload_allocator()
+	watch := theme_watch_open(system_theme_path)
+	defer theme_watch_close(&watch)
+	wake: Theme_Wake
+	for wake != .Stopped {
+		source := read_system_theme(system_theme_path, context.allocator)
+		appearance: System_Appearance
+		if system_theme_din {appearance = query_din_appearance()}
+		sync.lock(&system_theme_mutex)
+		delete(system_theme_update.source)
+		system_theme_update = {true, source, appearance}
+		sync.unlock(&system_theme_mutex)
+		if wake == .Changed {frame_wake()}
+		free_all(context.temp_allocator)
+
+		wake = theme_watch_wait(&watch, system_theme_din)
+		if wake == .Changed {
+			theme_watch_close(&watch)
+			watch = theme_watch_open(system_theme_path)
 		}
 	}
+}
+
+@(private = "file")
+query_din_appearance :: proc() -> (appearance: System_Appearance) {
+	when ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android {
+		sync.lock(&system_theme_mutex)
+		if system_theme_stopping {
+			sync.unlock(&system_theme_mutex)
+			return
+		}
+		cancel := g_cancellable_new()
+		system_theme_cancel, system_theme_query = cancel, time.tick_now()
+		sync.unlock(&system_theme_mutex)
+
+		appearance = read_din_appearance(cancel)
+
+		sync.lock(&system_theme_mutex)
+		system_theme_cancel = nil
+		sync.unlock(&system_theme_mutex)
+		g_object_unref(cancel)
+	}
+	return
 }
 
 @(private)
 stop_system_theme :: proc() {
 	if system_theme_worker == nil {return}
+	sync.lock(&system_theme_mutex)
+	system_theme_stopping = true
 	when ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android {
 		if system_theme_cancel != nil {g_cancellable_cancel(system_theme_cancel)}
 	}
-	join_system_theme()
-	delete(system_theme_pending)
-	system_theme_pending = nil
+	sync.unlock(&system_theme_mutex)
+	theme_stop_signal()
+	thread.join(system_theme_worker)
+	thread.destroy(system_theme_worker)
+	theme_stop_destroy()
+	system_theme_worker, system_theme_stopping = nil, false
+	delete(system_theme_update.source)
+	system_theme_update = {}
 }

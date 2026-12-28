@@ -1599,11 +1599,9 @@ preview_modal :: proc(ui: ^Ui_State) {
 				) {
 					code_lines(
 						view,
-						0,
-						CODE_MODAL_LINES,
+						nendo.id("PvCodeRows"),
+						CODE_MAX_LINES,
 						fit_w(600, narrow ? 26 : 12) - 20,
-						nendo.id("PvScroll"),
-						10,
 						1,
 					)
 				}
