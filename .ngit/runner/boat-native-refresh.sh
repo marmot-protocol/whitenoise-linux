@@ -6,10 +6,14 @@ umask 077
 install_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 state=${STATE_DIRECTORY:?}
 origin=https://relay.ngit.dev/npub1ven4zk8xxw873876gx8y9g9l9fazkye9qnwnglcptgvfwxmygscqsxddfh/darkmatter-linux.git
-signer=7AB150CC2B60BE6907308A4BDB92669D1CAA4E76
-repo=$state/master.git
+# Danny's OpenPGP key and the SSH key that signs current merges.
+# The service account needs both: the first in gnupg/, the second in allowed_signers.
+signers='7AB150CC2B60BE6907308A4BDB92669D1CAA4E76 SHA256:LNXvYvIO6EvN6Ne2tIBAumtBIBHEkbNKGbVXkrAFWDE'
+# Daily PRs target develop, which pins a different MDK from master.
+branch=develop
+repo=$state/$branch.git
 current=$state/current.json
-master_ref=refs/heads/verified-master
+verified_ref=refs/heads/verified-$branch
 export GIT_TERMINAL_PROMPT=0 GNUPGHOME=$state/gnupg
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
@@ -19,26 +23,29 @@ snapshot_id() {
     .named[] | select(.name == $name and .status == "ready") | .snapshotId
   '
 }
+verified() { git -C "$repo" -c gpg.ssh.allowedSignersFile="$state/allowed_signers" "$@"; }
 trusted_revision() {
   timeout 120 git -C "$repo" fetch -q --no-tags "$origin" "$@"
   local sha signing_key
   sha=$(git -C "$repo" rev-parse FETCH_HEAD)
-  signing_key=$(git -C "$repo" log -1 --format=%GP "$sha")
-  [[ $signing_key == "$signer" ]] && git -C "$repo" verify-commit "$sha" >&2 ||
+  # %GP is empty for SSH signatures, where %GF names the key itself.
+  signing_key=$(verified log -1 --format='%GP %GF' "$sha" | awk '{print $1}')
+  [[ -n $signing_key && " $signers " == *" $signing_key "* ]] && verified verify-commit "$sha" >&2 ||
     fail "Untrusted ngit revision: $sha"
   printf '%s\n' "$sha"
 }
-master() {
+head_revision() {
   local prior sha
   local history=()
-  prior=$(git -C "$repo" rev-parse "$master_ref")
+  # Empty on the first run for this branch. The signature check still applies.
+  prior=$(git -C "$repo" for-each-ref --format='%(objectname)' "$verified_ref")
   if [[ $(git -C "$repo" rev-parse --is-shallow-repository) == true ]]; then
     history=(--unshallow)
   fi
-  sha=$(trusted_revision "${history[@]}" refs/heads/master)
-  git -C "$repo" merge-base --is-ancestor "$prior" "$sha" ||
-    fail "Verified master moved backward or diverged: $prior -> $sha"
-  git -C "$repo" update-ref "$master_ref" "$sha" "$prior"
+  sha=$(trusted_revision "${history[@]}" "refs/heads/$branch")
+  [[ -z $prior ]] || git -C "$repo" merge-base --is-ancestor "$prior" "$sha" ||
+    fail "Verified $branch moved backward or diverged: $prior -> $sha"
+  git -C "$repo" update-ref "$verified_ref" "$sha" "$prior"
   printf '%s\n' "$sha"
 }
 inputs() {
@@ -64,12 +71,12 @@ flock -n 9 || fail 'Native snapshot refresh already running'
 
 if [[ ${1:-} == --adopt && $# == 3 ]]; then
   [[ ! -e $current && $2 =~ ^wn-ngit-native-[a-z0-9-]+-pax$ && $3 =~ ^[a-f0-9]{40}$ ]] ||
-    fail 'Adopt requires an empty selector and a verified master snapshot'
+    fail 'Adopt requires an empty selector and a verified snapshot'
   sha=$(trusted_revision --depth=1 "$3")
   [[ $sha == "$3" ]]
   key=$(inputs "$sha")
   id=$(snapshot_id "$2")
-  git -C "$repo" update-ref "$master_ref" "$sha"
+  git -C "$repo" update-ref "$verified_ref" "$sha"
   jq -n --arg name "$2" --arg id "$id" --arg revision "$sha" --arg inputs "$key" \
     '{name:$name, snapshotId:$id, revision:$revision, inputs:$inputs}' > "$state/current.new"
   chmod 0644 "$state/current.new"
@@ -78,7 +85,7 @@ if [[ ${1:-} == --adopt && $# == 3 ]]; then
 fi
 [[ $# == 0 ]] || fail 'usage: boat-native-refresh.sh [--adopt SNAPSHOT REVISION]'
 active=$(jq -er '.name | select(test("^wn-ngit-native-[a-z0-9-]+-pax$"))' "$current")
-sha=$(master)
+sha=$(head_revision)
 key=$(inputs "$sha")
 if [[ $(jq -er .inputs "$current") == "$key" ]]; then
   echo "MDK inputs unchanged at $sha; keeping $active"
@@ -122,7 +129,7 @@ start_worker() {
   local dest=$1 from=$2 frames status=0 deadline
   shift 2
   frames=$(timeout 300 "$install_dir/boat" --no-update --json new --type large --from "$from" \
-    --ttl 5400 --no-env --name "wn-ngit-native-$dest-${sha:0:12}" "$@") || status=$?
+    --ttl 7200 --no-env --name "wn-ngit-native-$dest-${sha:0:12}" "$@") || status=$?
   local id
   id=$(jq -sr '[.[] | .id? | strings | select(test("^bx_[a-z0-9]+$"))][0] // ""' <<< "$frames")
   printf -v "$dest" '%s' "$id"
@@ -140,7 +147,8 @@ start_worker() {
 run_worker() {
   local id=$1 mode=$2 expected=${3:-} exits
   local status=(0 0 0 0)
-  timeout 3300 "$install_dir/boat" --no-update --json exec "$id" --stream --timeout 0 -- \
+  # Changed MDK inputs compile with one Cargo job. Such builds took up to 74 minutes.
+  timeout 6000 "$install_dir/boat" --no-update --json exec "$id" --stream --timeout 0 -- \
     sudo bash /home/user/wn-job.sh "$mode" "$origin" "$sha" "$expected" \
     | tee "$tmp/$mode.jsonl" | jq --unbuffered -rj '.data // empty' \
     | tee "$tmp/$mode.log" || status=("${PIPESTATUS[@]}")
@@ -173,7 +181,7 @@ id=$(snapshot_id "$candidate")
 start_worker verify "$candidate" --no-snapshots
 run_worker "$verify" verify "$archive"
 
-latest=$(master)
+latest=$(head_revision)
 if [[ $(inputs "$latest") != "$key" ]]; then
   fail "MDK inputs changed again at $latest; keeping $active"
 fi
