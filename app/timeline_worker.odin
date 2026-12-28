@@ -412,6 +412,7 @@ timeline_clear_content :: proc(ui: ^Ui_State) {
 
 @(private)
 timeline_start :: proc(client: ^marmot.Client, ui: ^Ui_State, search: string) {
+	if !timeline_scope(ui, search) {ui.jump_unread = 0}
 	group := ui.chats[ui.selected].group_id
 	sources := notes_sources(ui)
 	scope_changed :=

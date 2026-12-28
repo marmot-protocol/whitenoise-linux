@@ -228,6 +228,12 @@ timeline_scroll_apply :: proc(ui: ^Ui_State) {
 			}
 		}
 	}
+	if ui.jump_unread > 0 && !ui.tl_has_after && !ui.timeline_paging && !ui.timeline_loading {
+		data := nendo.scroll(nendo.id("Timeline"))
+		if data.found && data.position.y <= -max(data.content.height - data.viewport.height, 0) + 1 {
+			ui.jump_unread = 0
+		}
+	}
 }
 
 @(private = "file")

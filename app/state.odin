@@ -711,6 +711,7 @@ Ui_State :: struct {
 	profile_contact:                       Contact_Ui, // viewed profile outside the saved contacts list
 	add_account_open:                      bool, // show the login pane to add another account
 	scroll_pending:                        bool, // jump timeline scroll to newest after reload
+	jump_unread:                           int, // live messages since leaving the bottom
 	scroll_settle:                         int, // bounded passes while virtual rows acquire real heights
 	selected_contact:                      int, // index into contacts, -1 = none
 	name_input:                            [dynamic]u8, // profile display name draft

@@ -104,6 +104,7 @@ thread_push :: proc(ui: ^Ui_State, root_id, source_group: string) {
 	poll_close(ui)
 	timestamp_picker_close(ui)
 	append(&ui.thread_stack, Thread_Root{strings.clone(root_id), strings.clone(group)})
+	ui.jump_unread = 0
 	thread_check_placement(ui)
 	clear_reply(ui)
 	quick_react_new_route(ui)
@@ -120,6 +121,7 @@ thread_back :: proc(ui: ^Ui_State) {
 	poll_close(ui)
 	timestamp_picker_close(ui)
 	root := pop(&ui.thread_stack)
+	ui.jump_unread = 0
 	jump_set(ui, root.id, root.group)
 	gs_flash_jump(ui, root.id, root.group)
 	delete(root.id); delete(root.group)
@@ -140,6 +142,7 @@ thread_clear :: proc(ui: ^Ui_State) {
 		delete(root.id); delete(root.group)
 	}
 	clear(&ui.thread_stack)
+	ui.jump_unread = 0
 	clear_reply(ui)
 	quick_react_new_route(ui)
 	thread_check_placement(ui)

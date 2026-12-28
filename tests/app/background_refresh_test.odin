@@ -278,6 +278,32 @@ incoming_preserves_scroll :: proc(t: ^testing.T) {
 		testing.expect_value(t, ui.scroll_pending, i != 0)
 		testing.expect_value(t, data.position.y, offset)
 	}
+	ui.timeline_loading, ui.scroll_pending = false, false
+	rows := [?]marmot.Timeline_Message_Record {
+		{kind = 9, message_id_hex = "one", plaintext = "Hello"},
+		{kind = 9, message_id_hex = "two", plaintext = "World"},
+		{kind = 9, message_id_hex = "mine", direction = "sent", plaintext = "Hi"},
+		record,
+	}
+	page.messages, page.messages_len = raw_data(rows[:]), len(rows)
+	timeline_apply(nil, &ui, &page, live_at = time.tick_now())
+	testing.expect_value(t, ui.jump_unread, 2)
+	timeline_apply(nil, &ui, &page, live_at = time.tick_now())
+	testing.expect_value(t, ui.jump_unread, 2)
+	ui.scroll_pending = true
+	timeline_scroll_apply(&ui)
+	testing.expect_value(t, ui.jump_unread, 0)
+	rows[0].message_id_hex = "three"
+	timeline_apply(nil, &ui, &page, live_at = time.tick_now())
+	testing.expect_value(t, ui.jump_unread, 0)
+	ui.scroll_pending = false
+	data.position.y = -800
+	rows[0].message_id_hex = "four"
+	timeline_apply(nil, &ui, &page, live_at = time.tick_now())
+	testing.expect_value(t, ui.jump_unread, 1)
+	data.position.y = -2400
+	timeline_scroll_apply(&ui)
+	testing.expect_value(t, ui.jump_unread, 0)
 }
 
 // A commit row stamped when this device processed it arrives ahead of
