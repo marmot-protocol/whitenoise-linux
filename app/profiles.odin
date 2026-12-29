@@ -262,7 +262,11 @@ register_starter_pic :: proc(hex: string, name: string, url: string, image: rl.I
 // group://, blossom://): nothing to fetch, the texture lands in the cache
 // directly. Re-registering an URL replaces its texture.
 register_local_pic :: proc(url: string, image: rl.Image) {
-	tex := photo_install(photo_square(image))
+	register_photo_texture(url, photo_install(photo_square(image)))
+}
+
+@(private)
+register_photo_texture :: proc(url: string, tex: ^rl.Texture2D) {
 	if old, ok := pic_textures[url]; ok {
 		if old != nil {
 			forget_avatar(old)
@@ -543,12 +547,13 @@ profile_apply_labels :: proc(ui: ^Ui_State, hex: string, info: Profile_Info, nam
 
 // ── Picture fetch pipeline ──────────────────────────────────────────
 
-@(private = "file")
+@(private)
 Fetched_Pic :: struct {
 	url:    string,
 	kind:   Pic_Kind,
 	pixels: []u8, // .Generated/.Photo: side × side RGBA; nil = fetch or decode failed
 	side:   i32,
+	strip:  rl.Image, // optional GIF animation
 	thumb:  rl.Image, // .Thumbnail: decoded as is, libc-owned
 }
 
@@ -702,16 +707,17 @@ pic_worker :: proc(_: ^thread.Thread) {
 		// Decoding a full-size photo takes tens of milliseconds; keep it here,
 		// off the frame loop.
 		if data != nil {
-			image := rl.LoadImageFromMemory(".img", raw_data(data), i32(len(data)))
-			delete(data)
 			if pic.kind == .Photo {
-				if image.data != nil {pic.pixels, pic.side = photo_square(image)}
-				rl.UnloadImage(image)
-			} else if image.data != nil && image_blank(image) {
-				rl.UnloadImage(image)
+				decode_profile_photo(&pic, data)
 			} else {
-				pic.thumb = image
+				image := rl.LoadImageFromMemory(".img", raw_data(data), i32(len(data)))
+				if image.data != nil && image_blank(image) {
+					rl.UnloadImage(image)
+				} else {
+					pic.thumb = image
+				}
 			}
+			delete(data)
 		}
 		free_all(context.temp_allocator)
 
@@ -798,6 +804,7 @@ stop_pic_worker :: proc() {
 	for picture in pic_done {
 		delete(picture.url)
 		delete(picture.pixels)
+		avatar_strip_free(picture.strip)
 		if picture.thumb.data != nil {rl.UnloadImage(picture.thumb)}
 	}
 	delete(pic_done); pic_done = {}
@@ -805,6 +812,7 @@ stop_pic_worker :: proc() {
 }
 
 profile_session_clear :: proc() {
+	discard_profile_upload()
 	session_textures_clear(&pic_textures)
 	for key, info in profile_cache {
 		delete(key); profile_info_free(info)
@@ -815,6 +823,22 @@ profile_session_clear :: proc() {
 	delete(profile_aliases); profile_aliases = nil
 }
 
+@(private)
+decode_profile_photo :: proc(pic: ^Fetched_Pic, data: []u8) {
+	image := rl.LoadImageFromMemory(".img", raw_data(data), i32(len(data)))
+	if image.data == nil {return}
+	pic.pixels, pic.side = photo_square(image)
+	rl.UnloadImage(image)
+	pic.strip = avatar_strip_decode(data)
+}
+
+@(private)
+install_profile_photo :: proc(pic: Fetched_Pic) -> ^rl.Texture2D {
+	tex := photo_install(pic.pixels, pic.side)
+	avatar_loop_install(tex, pic.strip)
+	return tex
+}
+
 // Upload generated fingerprints and decode photos into round avatar textures.
 drain_pics :: proc() {
 	sync.lock(&pic_mutex)
@@ -823,6 +847,13 @@ drain_pics :: proc() {
 	sync.unlock(&pic_mutex)
 
 	for f in done {
+		// A local upload can register this URL while its fetch is still running.
+		if _, installed := pic_textures[f.url]; installed && f.kind == .Photo {
+			delete(f.url)
+			delete(f.pixels)
+			avatar_strip_free(f.strip)
+			continue
+		}
 		tex: ^rl.Texture2D
 		switch f.kind {
 		case .Generated:
@@ -830,7 +861,7 @@ drain_pics :: proc() {
 				tex = photo_install(f.pixels, f.side, "square")
 			}
 		case .Photo:
-			if f.pixels != nil {tex = photo_install(f.pixels, f.side)}
+			if f.pixels != nil {tex = install_profile_photo(f)}
 		case .Thumbnail:
 			if f.thumb.data != nil {
 				tex = new(rl.Texture2D)

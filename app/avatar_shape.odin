@@ -81,6 +81,7 @@ photo_install :: proc(pixels: []u8, n: i32, shape: string = "circle") -> ^rl.Tex
 
 @(private)
 forget_avatar :: proc(tex: ^rl.Texture2D) {
+	avatar_loop_forget(tex)
 	if image, found := avatar_sources[tex]; found {
 		mem.zero_slice(image.data[:image.width * image.height * 4])
 		delete(image.data[:image.width * image.height * 4])
@@ -96,7 +97,24 @@ forget_avatar :: proc(tex: ^rl.Texture2D) {
 }
 
 @(private)
+avatar_update :: proc(tex: ^rl.Texture2D, frame: []u8) {
+	image := avatar_sources[tex]
+	copy(image.data[:len(frame)], frame)
+	round := avatar_mask_pixels(image, "circle")
+	rl.UpdateTexturePixels(tex, raw_data(round))
+	delete(round)
+	for key, variant in avatar_masks {
+		if key.source != tex {continue}
+		pixels := avatar_mask_pixels(image, key.shape)
+		if key.material != .Natural {avatar_sketch_pixels(image, pixels, key.material)}
+		rl.UpdateTexturePixels(variant, raw_data(pixels))
+		delete(pixels)
+	}
+}
+
+@(private)
 shaped_avatar :: proc(tex: ^rl.Texture2D, shape: string) -> ^rl.Texture2D {
+	tex := avatar_frame(tex)
 	if tex == nil || shape == "" || (shape == "circle" && !CHALK_DRAWN) {return tex}
 	image, found := avatar_sources[tex]
 	if !found {return tex}

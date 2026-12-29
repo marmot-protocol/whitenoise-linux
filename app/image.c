@@ -153,14 +153,80 @@ static unsigned char *gif_still(const unsigned char *input, uint32_t size, int *
     return still;
 }
 
+/* Decode only complete loops inside the still scanner's pixel budget. Keep
+ * compositing at source resolution, but send only the centered avatar crop. */
+static unsigned char *gif_avatar(const unsigned char *input, uint32_t size, int *width,
+                                 int *height) {
+    int w = *width, h = *height;
+    int side = w < h ? w : h;
+    int n = side < (int)WN_AVATAR_SIDE ? side : (int)WN_AVATAR_SIDE;
+    size_t stride = (size_t)n * (n + 1) * 4;
+    size_t area = (size_t)w * h;
+    size_t limit = GIF_SCAN_PIXELS / area;
+    if (limit > WN_AVATAR_FRAMES) {
+        limit = WN_AVATAR_FRAMES;
+    }
+    if (limit < 2) {
+        return NULL;
+    }
+    unsigned char *strip = calloc(limit, stride);
+    unsigned char *history = malloc(area * 4);
+    unsigned char *saved = NULL;
+    stbi__context context;
+    stbi__gif gif = {0};
+    stbi__start_mem(&context, input, (int)size);
+    size_t count = 0;
+    int complete = 0;
+    int channels = 0;
+    while (strip && history && count < limit) {
+        unsigned char *frame = stbi__gif_load_next(&context, &gif, &channels, 4, saved);
+        if (frame == (unsigned char *)&context) {
+            complete = 1;
+            break;
+        }
+        if (!frame || gif.w != w || gif.h != h) {
+            break;
+        }
+        /* A restore-previous frame must not replace the saved canvas. */
+        if ((gif.eflags & 0x1c) != 0x0c) {
+            memcpy(history, frame, area * 4);
+            saved = history;
+        }
+        unsigned char *row = strip + count * stride;
+        wn_image_put(row, (uint32_t)gif.delay);
+        row += n * 4;
+        for (int y = 0; y < n; ++y) {
+            int sy = (h - side) / 2 + y * side / n;
+            for (int x = 0; x < n; ++x) {
+                int sx = (w - side) / 2 + x * side / n;
+                memcpy(row, frame + (sy * w + sx) * 4, 4);
+                row += 4;
+            }
+        }
+        ++count;
+    }
+    free(history);
+    STBI_FREE(gif.out);
+    if (count < 2 || (!complete && (count != limit || stbi__get8(&context) != 0x3b))) {
+        free(strip);
+        return NULL;
+    }
+    *width = n;
+    *height = (int)count * (n + 1);
+    return strip;
+}
+
 int main(int argc, char **argv) {
     (void)argv;
     if (argc != 1 || !image_restrict()) {
         return 1;
     }
     unsigned char request[WN_IMAGE_REQUEST_HEADER];
-    if (fread(request, 1, sizeof(request), stdin) != sizeof(request) ||
-        memcmp(request, "WNI2", 4)) {
+    if (fread(request, 1, sizeof(request), stdin) != sizeof(request)) {
+        return 1;
+    }
+    int avatar = !memcmp(request, "WNG1", 4);
+    if (!avatar && memcmp(request, "WNI2", 4)) {
         return 1;
     }
     uint32_t size = wn_image_u32(request + 4);
@@ -192,7 +258,8 @@ int main(int argc, char **argv) {
     int valid = svg    ? 1
                 : webp ? WebPGetInfo(input, size, &width, &height)
                        : stbi_info_from_memory(input, (int)size, &width, &height, &channels);
-    if (!valid || !image_bounds(width, height, dimension, cap)) {
+    if (!valid || (avatar ? !gif || !image_bounds(width, height, 4096, WN_IMAGE_OUTPUT_MAX)
+                          : !image_bounds(width, height, dimension, cap))) {
         if (svg) {
             wn_svg_free(svg);
         }
@@ -202,13 +269,14 @@ int main(int argc, char **argv) {
     int expected_width = width;
     int expected_height = height;
     unsigned char *pixels =
-        svg    ? svg_still(svg, width, height)
+        avatar ? gif_avatar(input, size, &width, &height)
+        : svg  ? svg_still(svg, width, height)
         : webp ? WebPDecodeRGBA(input, size, &width, &height)
         : gif  ? gif_still(input, size, &width, &height)
                : stbi_load_from_memory(input, (int)size, &width, &height, &channels, 4);
     free(input);
     int result = 1;
-    if (pixels && width == expected_width && height == expected_height &&
+    if (pixels && (avatar || (width == expected_width && height == expected_height)) &&
         image_bounds(width, height, dimension, cap)) {
         unsigned char header[WN_IMAGE_HEADER];
         uint32_t bytes = (uint32_t)((uint64_t)width * (uint64_t)height * 4);

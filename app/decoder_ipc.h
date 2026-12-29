@@ -62,6 +62,14 @@ unsigned char *wn_image_decode(const char *helper, const unsigned char *data, in
                                int max_dimension, unsigned int max_bytes, unsigned int vector_edge,
                                int *width, int *height);
 
+/* WNG1 uses the image framing for a vertical strip of square GIF frames.
+ * Each frame starts with one extra row: little-endian delay in ms, then zeros. */
+#define WN_AVATAR_SIDE 128u
+#define WN_AVATAR_FRAMES 128u
+#define WN_AVATAR_BYTES (WN_AVATAR_SIDE * (WN_AVATAR_SIDE + 1) * 4 * WN_AVATAR_FRAMES)
+unsigned char *wn_avatar_decode(const char *helper, const unsigned char *data, int size, int *width,
+                                int *height);
+
 /* MAI1,size,font-size bits,ARGB,side,bytes + source + EOF -> MAO1,width,height,bytes
  * + straight RGBA + EOF. Source must not contain NUL. Failure zeros dimensions. */
 unsigned char *wn_math_render(const char *helper, const unsigned char *data, int size,
