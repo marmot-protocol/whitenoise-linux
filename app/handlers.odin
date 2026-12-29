@@ -871,10 +871,15 @@ handle_chat :: proc(
 	}
 	// Voice recording swallows the composer keys while active.
 	if voice_active() {
-		if clicked("VoiceSend") || (!rl.HasTouch() && rl.IsKeyPressed(.ENTER)) {
-			voice_send(ui, client)
-		} else if clicked("VoiceCancel") || rl.IsKeyPressed(.ESCAPE) {
+		enter := !rl.HasTouch() && rl.IsKeyPressed(.ENTER)
+		if clicked("VoiceCancel") || rl.IsKeyPressed(.ESCAPE) {
 			voice_cancel()
+		} else if clicked("VoiceSend") {
+			voice_send(ui, client)
+		} else if clicked("VoiceStop") || (enter && !voice.review) {
+			voice_finish()
+		} else if clicked("VoicePlay") || enter {
+			voice_toggle_playback()
 		}
 		return
 	}
