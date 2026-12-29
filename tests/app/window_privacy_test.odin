@@ -19,6 +19,7 @@ window_privacy :: proc(t: ^testing.T) {
 	ui: Ui_State
 	load_settings(&ui, .Preferences)
 	testing.expect(t, !ui.prefs.hide_when_unfocused)
+	ui.settings_section = .Privacy
 	settings_flip(&ui, nil, "TgWindowPrivacy")
 	settings_stop(&ui)
 	loaded: Ui_State
@@ -28,17 +29,26 @@ window_privacy :: proc(t: ^testing.T) {
 	rl.InitWindow(64, 32, "Window privacy")
 	defer rl.CloseWindow()
 	path := fmt.ctprintf("%s/frame.png", home)
-	for focused, i in ([4]bool{true, false, true, false}) {
-		if i == 3 {settings_flip(&loaded, nil, "TgWindowPrivacy")}
+	loaded.settings_section = .Privacy
+	cases := [?]struct {focused, enabled, covered: bool} {
+		{true, true, false},
+		{false, true, true},
+		{true, true, false},
+		{false, false, false},
+	}
+	for frame, i in cases {
+		if frame.enabled != loaded.prefs.hide_when_unfocused {
+			settings_flip(&loaded, nil, "TgWindowPrivacy")
+		}
 		rl.BeginDrawing()
 		rl.DrawRectangleRec(0, 0, f32(rl.GetScreenWidth()), f32(rl.GetScreenHeight()), {255, 0, 0, 255})
-		cover_unfocused_window(&loaded, focused)
+		cover_unfocused_window(&loaded, frame.focused)
 		rl.TakeScreenshot(path)
 		rl.EndDrawing()
 		shot := rl.LoadImage(path)
 		if !testing.expect(t, shot.data != nil) {return}
 		defer rl.UnloadImage(shot)
-		red: u8 = i == 1 ? 0 : 255
+		red: u8 = frame.covered ? 0 : 255
 		for pixel in 0 ..< int(shot.width * shot.height) {
 			at := pixel * 4
 			if !testing.expectf(

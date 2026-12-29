@@ -2315,8 +2315,6 @@ settings_flip :: proc(ui: ^Ui_State, client: ^marmot.Client, id: string) {
 		}
 	case "TgAutoLoadGifs":
 		flip(ui, &ui.prefs.auto_load_gifs)
-	case "TgWindowPrivacy":
-		flip(ui, &ui.prefs.hide_when_unfocused)
 	case "TgMaps":
 		flip(ui, &ui.prefs.map_consent)
 	case "TgTelemetry":
