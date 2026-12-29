@@ -151,7 +151,9 @@ tts_auto_read :: proc(t: ^testing.T) {
 	defer delete(ui.prefs.tts_chats)
 	testing.expect(t, tts_auto(&ui, "room"))
 	testing.expect(t, !tts_auto(&ui, "other"))
-	ui.prefs.tts_auto = true
+	ui.settings_section = .Language
+	settings_flip(&ui, nil, "TgTtsAuto")
+	testing.expect(t, ui.settings_dirty && ui.prefs.tts_auto)
 	ui.account_ref = "b"
 	testing.expect(t, !tts_auto(&ui, "room"))
 	testing.expect(t, tts_auto(&ui, "other"))

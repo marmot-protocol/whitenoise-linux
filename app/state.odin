@@ -1018,8 +1018,8 @@ Ui_State :: struct {
 	agent_connector:                       int, // 0 = connector list; 1..5 = prompt review
 	prefs:                                 Prefs, // settings-page knobs (settings.odin)
 	tts:                                   Tts_State,
-	speech:                                Tts_Transport,
 	stt:                                   Stt_State,
+	speech:                                Tts_Transport,
 	translation:                           Translation_State,
 	lang_open:                             bool, // interface-language modal
 	shortcuts_open:                        bool, // keyboard-shortcuts modal

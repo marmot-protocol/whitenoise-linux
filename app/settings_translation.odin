@@ -259,8 +259,14 @@ settings_translation_language :: proc(ui: ^Ui_State, menu: int, row, id, title, 
 
 @(private)
 settings_translation_action :: proc(ui: ^Ui_State, id: string) -> bool {
-	when !TRANSLATION_AVAILABLE {return false}
 	if ui.settings_section != .Language {return false}
+	// The language page routes unhandled switches here, even without translation.
+	if id == "TgTtsAuto" && TTS_AVAILABLE && ui.prefs.tts_enabled {
+		ui.prefs.tts_auto = !ui.prefs.tts_auto
+		ui.settings_dirty = true
+		return true
+	}
+	when !TRANSLATION_AVAILABLE {return false}
 	switch id {
 	case "TgTranslation":
 		ui.prefs.translation_enabled = !ui.prefs.translation_enabled
