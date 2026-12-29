@@ -320,22 +320,11 @@ set_lines :: proc(ed: ^edit.State, multiline: bool, mode: Wrap_Mode = .Compose) 
 
 	// Match the rendered rows and horizontal position, including emoji.
 	// A shared wrap boundary belongs to the upper row, as in chat_pane.
-	lines := compose_lines(text, mode = mode)
-	for line, i in lines {
-		if head > line[1] {continue}
-		prefix := text[line[0]:head]
-		x :=
-			mode == .Plain ? rl.MeasureTextLine(FONT_BODY, BODY_FS, prefix, 0).x : compose_width(prefix)
-		if i > 0 {
-			prev := lines[i - 1]
-			ed.up_index = prev[0] + hit_compose_line(text[prev[0]:prev[1]], x, mode)
-		}
-		if i + 1 < len(lines) {
-			next := lines[i + 1]
-			ed.down_index = next[0] + hit_compose_line(text[next[0]:next[1]], x, mode)
-		}
-		break
-	}
+	layout := compose_layout(text, mode = mode, head = head, preedit = rl.Preedit())
+	row := editor_caret_row(layout, head)
+	x := editor_x(editor_row(layout, row), head)
+	if row > 0 {ed.up_index = editor_hit(layout, row - 1, x)}
+	if row + 1 < len(layout.lines) {ed.down_index = editor_hit(layout, row + 1, x)}
 }
 
 // Full keyboard editing for the focused field: typed runes and IME
@@ -672,16 +661,25 @@ field_mouse :: proc(
 	if !box.found {
 		return false
 	}
+	over := nendo.pointer_over(nendo.id(id_str))
+	touch := rl.TouchActive()
+	press := over && (touch ? mouse_released() : mouse_pressed())
+	drag := text_drag == buf && rl.IsMouseButtonDown(.LEFT) && ui.ed_target == buf
+	if !press && !drag && !(over && rl.IsMouseButtonPressed(.MIDDLE)) {return false}
+
 	text_box := nendo.element(nendo.id(id_str, 1))
 	origin := text_box.found ? text_box.rect.x : box.rect.x
-	mx := rl.GetMousePosition().x / UI_ZOOM
-	hit := hit_plain(string(buf[:]), mx - origin, font_size)
-	over := nendo.pointer_over(nendo.id(id_str))
+	x := rl.GetMousePosition().x / UI_ZOOM - origin
+	layout, found := field_hits[nendo.id(id_str).id]
+	if !found || layout.lines[0][1] != len(buf) {
+		// Some callers edit before dispatching the press.
+		size := found ? layout.size : font_size
+		layout = field_layout(string(buf[:]), size, -1, "", layout.masked)
+	}
+	hit := editor_hit(&layout, 0, x)
 
-	// A finger focuses on lift, so a swipe that starts on a field scrolls
-	// the page instead of focusing it and raising the keyboard.
-	touch := rl.TouchActive()
-	if over && (touch ? mouse_released() : mouse_pressed()) {
+	// A finger focuses on lift, so a swipe can scroll the page.
+	if press {
 		if touch {touch_field = nendo.id(id_str)}
 		when ODIN_PLATFORM_SUBTARGET == .Android {rl.ReopenTextInput()}
 		ed_begin(ui, buf)
@@ -705,7 +703,7 @@ field_mouse :: proc(
 		}
 		return true
 	}
-	if text_drag == buf && rl.IsMouseButtonDown(.LEFT) && ui.ed_target == buf {
+	if drag {
 		drag_text_selection(&ui.ed, string(buf[:]), hit)
 	}
 	if over && rl.IsMouseButtonPressed(.MIDDLE) {
@@ -719,54 +717,6 @@ field_mouse :: proc(
 		return true
 	}
 	return false
-}
-
-// Byte offset nearest to x in one composer line, mirroring the widths
-// compose_line draws: mention chips whole, emoji graphemes as 18px
-// tiles, text per glyph. A chip only yields its two edges.
-hit_compose_line :: proc(line: string, x: f32, mode: Wrap_Mode = .Compose) -> int {
-	if mode == .Plain {return hit_plain(line, x, BODY_FS)}
-	pen: f32 = 0
-	skip := 0
-	it := utf8.decode_grapheme_iterator_make(line)
-	for cluster, g in rl.grapheme_iterate(&it) {
-		if g.byte_index < skip {continue}
-		if end, width := compose_atom(line, g.byte_index); end > g.byte_index {
-			if x < pen + width / 2 {
-				return g.byte_index
-			}
-			pen += width
-			skip = end
-			continue
-		}
-		adv := rl.MeasureTextLine(FONT_BODY, BODY_FS, cluster, 0).x
-		if text_emoji(cluster) != nil {adv = 18}
-		if x < pen + adv / 2 {
-			return g.byte_index
-		}
-		pen += adv
-	}
-	return len(line)
-}
-
-// Pen advance across a composer line prefix, with hit_compose_line's
-// widths. Up/Down keep this x on the neighbouring line.
-@(private = "file")
-compose_width :: proc(line: string) -> f32 {
-	pen: f32 = 0
-	skip := 0
-	it := utf8.decode_grapheme_iterator_make(line)
-	for cluster, g in rl.grapheme_iterate(&it) {
-		if g.byte_index < skip {continue}
-		if end, width := compose_atom(line, g.byte_index); end > g.byte_index {
-			pen += width
-			skip = end
-			continue
-		}
-		pen +=
-			text_emoji(cluster) != nil ? 18 : rl.MeasureTextLine(FONT_BODY, BODY_FS, cluster, 0).x
-	}
-	return pen
 }
 
 // Composer mouse: press focuses and places the caret in the tapped
@@ -800,11 +750,14 @@ compose_mouse :: proc(ui: ^Ui_State, buf: ^[dynamic]u8 = nil, focus: Focus = .Co
 	// the hit; past the last row the caret lands in the last line.
 	mode := focus == .ContactNote ? Wrap_Mode.Plain : .Compose
 	hit := len(text)
-	for r, i in compose_lines(text, mode = mode) {
+	_, _, head := field_sel(ui, buf)
+	preedit := ui.focus == focus ? rl.Preedit() : ""
+	layout := compose_layout(text, mode = mode, head = head, preedit = preedit)
+	for _, i in layout.lines {
 		row := nendo.element(nendo.id("ComposeLine", u32(i)))
-		if !row.found || my < row.rect.y + row.rect.height || r[1] == len(text) {
+		if !row.found || my < row.rect.y + row.rect.height || i + 1 == len(layout.lines) {
 			origin := row.found ? row.rect.x : box.rect.x
-			hit = r[0] + hit_compose_line(text[r[0]:r[1]], mx - origin, mode)
+			hit = editor_hit(layout, i, mx - origin)
 			break
 		}
 	}

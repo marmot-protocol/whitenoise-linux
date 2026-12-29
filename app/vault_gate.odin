@@ -404,6 +404,7 @@ vault_gate :: proc(ui: ^Ui_State) -> bool {
 		// field here, and gate_input's edit_text sets the flag.
 		rl.SetTextInput(text_field_live)
 		if text_field_live {
+			caret_box := caret_bounds()
 			rl.SetTextInputArea(
 				i32(caret_box.x * UI_ZOOM),
 				i32(caret_box.y * UI_ZOOM),
@@ -594,28 +595,7 @@ gate_field :: proc(
 		if nendo.box(nendo.id(fmt.tprintf("%sTextClip", id_str)))(
 		{width = nendo.grow(), height = nendo.fixed(30), align = {y = .Center}, clip = {x = true}},
 		) {
-			if view == .Plain {
-				field_text(ui, id_str, buf, placeholder, focused, 15)
-			} else if len(buf) == 0 {
-				// Caret before the hint, where typing will start.
-				if focused {
-					caret(16)
-				}
-				nendo.text(placeholder, {font = FONT_BODY, size = 15, color = TEXT_DIM})
-			} else {
-				count := min(len(buf), 48)
-				if box := nendo.element(nendo.id(id_str)); box.found {
-					star_w := max(rl.MeasureTextLine(FONT_BODY, 15, "*", 0).x, 1)
-					count = min(count, max(1, int((box.rect.width - 40) / star_w)))
-				}
-				nendo.text(
-					strings.repeat("*", count, context.temp_allocator),
-					{font = FONT_BODY, size = 15, color = TEXT},
-				)
-				if focused {
-					caret(16)
-				}
-			}
+			field_text(ui, id_str, buf, placeholder, focused, 15, masked = view == .Masked)
 		}
 	}
 }

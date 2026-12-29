@@ -152,51 +152,26 @@ compose_atom :: proc(text: string, at: int) -> (end: int, width: f32) {
 	return end, chip_w(hx, BODY_FS)
 }
 
-// The chip [start, end) strictly containing pos. Tokens hold no
-// spaces, so the walk starts at the space before pos and consumes
-// chips left to right, as the line layout does.
-@(private)
-compose_atom_over :: proc(text: string, pos: int) -> (start, end: int, ok: bool) {
-	if pos <= 0 || pos >= len(text) {
-		return
-	}
-	i := pos
-	for i > 0 && text[i - 1] != ' ' && text[i - 1] != '\n' {
-		i -= 1
-	}
-	for i < pos {
-		next, _ := compose_atom(text, i)
-		if next <= i {
-			i += 1
-			continue
-		}
-		if next > pos {
-			return i, next, true
-		}
-		i = next
-	}
-	return
-}
-
-// Composer caret steps: one grapheme, or a whole chip. A step into a
-// chip lands on its far edge, so Backspace after "@npub1..." removes
-// the mention instead of leaving a broken token.
+// Physical newlines are the only source bytes outside the cell map.
 @(private)
 compose_prev :: proc(text: string, pos: int) -> int {
-	lo := prev_grapheme(text, pos)
-	if start, _, ok := compose_atom_over(text, lo); ok {
-		return start
+	if pos <= 0 {return 0}
+	if text[pos - 1] == '\n' {return pos - 1}
+	cells := compose_layout(text).cells[:]
+	for i := len(cells) - 1; i >= 0; i -= 1 {
+		if cells[i].start < pos {return cells[i].start}
 	}
-	return lo
+	return 0
 }
 
 @(private)
 compose_next :: proc(text: string, pos: int) -> int {
-	hi := next_grapheme(text, pos)
-	if _, end, ok := compose_atom_over(text, hi); ok {
-		return end
+	if pos >= len(text) {return len(text)}
+	if text[pos] == '\n' {return pos + 1}
+	for cell in compose_layout(text).cells {
+		if cell.end > pos {return cell.end}
 	}
-	return hi
+	return len(text)
 }
 
 // Find an active trigger token ("@name", ":smile") ending at the caret:

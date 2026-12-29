@@ -104,6 +104,12 @@ composer_mention_steps :: proc(t: ^testing.T) {
 	defer sync.unlock(&nendo_test_mutex)
 	context.allocator = runtime.default_context().allocator
 	defer profile_session_clear()
+	defer compose_cache_forget()
+	memory := make([]u8, int(nendo.min_memory_size()))
+	defer delete(memory)
+	previous := nendo.current_context()
+	defer nendo.set_context(previous)
+	nendo.init(memory, {600, 200}, {})
 	rl.SetPixelScale(1)
 	npub := hex_npub("66675158e6338fe89fda418e42a0bf2a7a2b132504dd347f015a18971b644430")
 	defer delete(npub)
@@ -119,8 +125,9 @@ composer_mention_steps :: proc(t: ^testing.T) {
 	for r in "hi " {lead += rl.MeasureTextLine(FONT_BODY, BODY_FS, fmt.tprint(r), 0).x}
 	atom_end, width := compose_atom(text, start)
 	testing.expect_value(t, atom_end, end)
-	testing.expect_value(t, hit_compose_line(text, lead + width * 0.25), start)
-	testing.expect_value(t, hit_compose_line(text, lead + width * 0.75), end)
+	layout := compose_layout(text, 2000)
+	testing.expect_value(t, editor_hit(layout, 0, lead + width * 0.25), start)
+	testing.expect_value(t, editor_hit(layout, 0, lead + width * 0.75), end)
 
 	// A token broken by typing stays plain text, stepped per grapheme.
 	broken := fmt.tprintf("hi @%sx", npub)

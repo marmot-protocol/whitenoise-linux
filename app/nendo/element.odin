@@ -605,7 +605,8 @@ close_element :: proc() {
 
 	// Clamp element min and max width to the values configured in the layout
 	if layout_config.width.kind != .Percent {
-		if layout_config.width.max <= 0 { 	// Set the max size if the user didn't specify, makes calculations easier
+		// A fixed zero is explicit: caret ink may overflow a zero-advance box.
+		if layout_config.width.max <= 0 && layout_config.width.kind != .Fixed {
 			layout_config.width.max = MAX_FLOAT
 		}
 		open_layout_element.dimensions.width = cmin(

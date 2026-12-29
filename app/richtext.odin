@@ -1,8 +1,6 @@
 package main
 
-import "base:runtime"
 import "core:fmt"
-import "core:mem"
 import "core:strings"
 import "core:time"
 import "core:unicode"
@@ -576,124 +574,6 @@ compose_wrap_w :: proc() -> f32 {
 		width = min(width, CHAT_WIDTH_MAX - 64 - CARET_W)
 	}
 	return max(width, 1)
-}
-
-@(private)
-compose_cache: struct {
-	text:         string,
-	width, scale: f32,
-	lines:        [dynamic][2]int,
-	mode:         Wrap_Mode,
-}
-
-@(private)
-compose_cache_forget :: proc() {
-	allocator := runtime.default_context().allocator
-	if compose_cache.mode == .Plain {mem.zero_slice(transmute([]u8)compose_cache.text)}
-	delete(compose_cache.text, allocator)
-	delete(compose_cache.lines)
-	compose_cache = {}
-}
-
-// Byte ranges of the composer's visual lines: each physical '\n' line
-// greedily wrapped to the pill's text width. Spaces stay in the ranges
-// so every byte keeps exactly one row and caret
-// hit-mapping stays byte-accurate.
-compose_lines :: proc(text: string, width: f32 = 0, mode: Wrap_Mode = .Compose) -> [][2]int {
-	// Only the wrap cache uses the process heap. Mention lookups inherit the
-	// caller's allocator so queued profile IDs stay owned by the UI heap.
-	allocator := runtime.default_context().allocator
-	compose_cache.lines.allocator = allocator
-	width := width > 0 ? width : compose_wrap_w()
-	keep := 0
-	start := 0
-	if compose_cache.width == width &&
-	   compose_cache.scale == UI_SCALE &&
-	   compose_cache.mode == mode &&
-	   len(compose_cache.lines) > 0 {
-		if compose_cache.text == text {return compose_cache.lines[:]}
-		prefix := 0
-		for prefix < min(len(text), len(compose_cache.text)) &&
-		    text[prefix] == compose_cache.text[prefix] {prefix += 1}
-		// Rewrap the preceding line too: deleting a space may pull the
-		// next word back onto it. Unchanged prefixes retain their breaks.
-		for line, i in compose_cache.lines {
-			if line[1] >= prefix {keep = max(i - 1, 0); break}
-		}
-		start = compose_cache.lines[keep][0]
-	}
-	resize(&compose_cache.lines, keep)
-	for {
-		end := len(text)
-		if nl := strings.index_byte(text[start:], '\n'); nl >= 0 {
-			end = start + nl
-		}
-		at := start
-		for {
-			cut := wrap_break(text, at, end, width, BODY_FS, mode)
-			append(&compose_cache.lines, [2]int{at, cut})
-			if cut >= end {
-				break
-			}
-			at = cut
-		}
-		if end == len(text) {
-			break
-		}
-		start = end + 1
-	}
-	if compose_cache.mode == .Plain {mem.zero_slice(transmute([]u8)compose_cache.text)}
-	delete(compose_cache.text, allocator)
-	compose_cache.text = strings.clone(text, allocator)
-	compose_cache.width, compose_cache.scale, compose_cache.mode = width, UI_SCALE, mode
-	return compose_cache.lines[:]
-}
-
-@(private = "file")
-compose_span :: proc(id: u32, text: string, ink: nendo.Color, mode: Wrap_Mode) {
-	if mode == .Plain {
-		nendo.text(text, {font = FONT_BODY, size = BODY_FS, color = ink, wrap = .None})
-		return
-	}
-	render_segs(id, inline_segs(text)[:], BODY_FS, ink, 18)
-}
-
-// One physical composer line [ls, le): up to three spans split at the
-// selection [lo, hi) (middle span highlighted), the caret at the
-// selection head, the IME preedit riding at the caret.
-compose_line :: proc(i: u32, text: string, ls, le, lo, hi, head: int, mode: Wrap_Mode = .Compose) {
-	if nendo.box(nendo.id("ComposeLine", i))(
-	{height = nendo.fit(min = 20), align = {y = .Center}},
-	) {
-		a := clamp(lo, ls, le)
-		b := clamp(hi, ls, le)
-		at_caret :: proc(head, pos, ls, le: int) -> bool {
-			return head == pos && head >= ls && head <= le
-		}
-
-		if a > ls {
-			compose_span(0xE00 + i * 8, text[ls:a], TEXT, mode)
-		}
-		if at_caret(head, a, ls, le) {
-			if preedit := rl.Preedit(); len(preedit) > 0 {
-				nendo.text(preedit, {font = FONT_BODY, size = BODY_FS, color = ACCENT})
-			}
-			caret()
-		}
-		if b > a {
-			if nendo.box(nendo.id("ComposeSel", i))(
-			{color = ACCENT, gap = 1, align = {y = .Center}},
-			) {
-				compose_span(0xE00 + i * 8 + 2, text[a:b], ON_ACCENT, mode)
-			}
-			if at_caret(head, b, ls, le) && head > a {
-				caret()
-			}
-		}
-		if b < le {
-			compose_span(0xE00 + i * 8 + 4, text[b:le], TEXT, mode)
-		}
-	}
 }
 
 // Render a pre-wrapped line with the body's measured emoji tile size.

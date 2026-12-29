@@ -766,11 +766,11 @@ compose_draft_height :: proc(chrome: f32) -> f32 {
 	return clamp(nendo.element(nendo.id("ComposeText")).rect.height, 20, max(20, limit))
 }
 
-@(private = "file")
+@(private)
 compose_view: struct {
 	head, length: int,
 	size:         nendo.Dimensions,
-	row:          u32,
+	row, revealed: u32,
 }
 
 @(private)
@@ -805,7 +805,8 @@ compose_scroll :: proc(ui: ^Ui_State) {
 	size := data.viewport
 	if compose_view.head == head &&
 	   compose_view.length == len(buf) &&
-	   compose_view.size == size {return}
+	   compose_view.size == size && compose_view.revealed == compose_view.row {return}
+	compose_view.revealed = compose_view.row
 	compose_view.head, compose_view.length, compose_view.size = head, len(buf), size
 	row := nendo.element(nendo.id("ComposeLine", compose_view.row)).rect
 	clip := nendo.element(nendo.id("ComposeClip")).rect
@@ -1712,14 +1713,19 @@ field_text :: proc(
 	focused: bool,
 	font_size: u16 = 13,
 	ph_color: nendo.Color = {},
+	masked := false,
 ) {
 	if focused && rl.HasTouch() {touch_field = nendo.id(id_str)}
-	// Clip inside the parent's padding; keep the selection head in view.
+	text := string(buf[:])
+	lo, hi, head := field_sel(ui, buf)
+	if !focused {head = -1}
+	preedit := focused ? rl.Preedit() : ""
+	layout := field_layout(text, font_size, head, preedit, masked)
+	if field_hits != nil {field_hits[nendo.id(id_str).id] = layout}
 	view := nendo.element(nendo.id(id_str, 3))
 	offset: f32
-	if focused && len(buf) > 0 && view.found {
-		_, _, head := field_sel(ui, buf)
-		x := rl.MeasureTextLine(FONT_BODY, font_size, string(buf[:head]), 0).x
+	if focused && view.found {
+		x := editor_x(layout.cells[:], head)
 		offset = max(0, x + CARET_W - view.rect.width)
 	}
 	if nendo.box(nendo.id(id_str, 3))(
@@ -1729,49 +1735,10 @@ field_text :: proc(
 			if nendo.hovered() {
 				cursor_raise(.Text)
 			}
-			caret_h := f32(font_size) + 1
-			if len(buf) == 0 {
-				// Caret first: typing starts at the left edge, not after the hint.
-				if focused {
-					caret(caret_h)
-				}
-				ph := ph_color
-				if ph.a == 0 {
-					ph = TEXT_DIM
-				}
-				nendo.text(
-					placeholder,
-					{font = FONT_BODY, size = font_size, color = ph, wrap = .None},
-				)
-			} else {
-				text := string(buf[:])
-				lo, hi, head := field_sel(ui, buf)
-				if lo > 0 {
-					nendo.text(
-						text[:lo],
-						{font = FONT_BODY, size = font_size, color = TEXT, wrap = .None},
-					)
-				}
-				if focused && head == lo {
-					caret(caret_h)
-				}
-				if hi > lo {
-					if nendo.box(nendo.id(id_str, 2))({color = ACCENT}) {
-						nendo.text(
-							text[lo:hi],
-							{font = FONT_BODY, size = font_size, color = ON_ACCENT, wrap = .None},
-						)
-					}
-					if focused && head == hi {
-						caret(caret_h)
-					}
-				}
-				if hi < len(text) {
-					nendo.text(
-						text[hi:],
-						{font = FONT_BODY, size = font_size, color = TEXT, wrap = .None},
-					)
-				}
+			editor_paint(&layout, 0, text, preedit, lo, hi, head, nendo.id(id_str, 2), f32(font_size) + 1)
+			if text == "" && preedit == "" {
+				ph := ph_color.a == 0 ? TEXT_DIM : ph_color
+				nendo.text(placeholder, {font = FONT_BODY, size = font_size, color = ph, wrap = .None})
 			}
 		}
 	}
@@ -2523,25 +2490,7 @@ multiline_field :: proc(
 			clip = {x = true, y = true, scroll = true},
 		},
 		) {
-			if len(buf) == 0 && len(rl.Preedit()) == 0 {
-				compose_view.row = 0
-				if nendo.box(nendo.id("ComposeLine", 0))({gap = 1, align = {y = .Center}}) {
-					if ui.focus == focus {
-						caret()
-					}
-					nendo.text(placeholder, {font = FONT_BODY, size = BODY_FS, color = TEXT_DIM})
-				}
-			} else {
-				text := string(buf[:])
-				lo, hi, head := field_sel(ui, buf)
-				if ui.focus != focus {head = -1}
-				for line, i in compose_lines(text, mode = mode) {
-					h := head
-					if head == line[0] && line[0] > 0 && text[line[0] - 1] != '\n' {h = -1}
-					compose_line(u32(i), text, line[0], line[1], lo, hi, h, mode)
-					if h >= line[0] && h <= line[1] {compose_view.row = u32(i)}
-				}
-			}
+			paint_draft(ui, buf, ui.focus == focus, placeholder, TEXT_DIM, 0, mode)
 		}
 		scrollbar(nendo.id("ComposeClip"))
 	}
@@ -2770,9 +2719,7 @@ composer_edit :: proc(ui: ^Ui_State, width: f32, can_send: bool) {
 		inline :=
 			plan.config.layout == .Automatic &&
 			inline_width >= COMPOSER_TEXT_MIN &&
-			wrap_break(text, 0, len(text), inline_width - CARET_W, BODY_FS, .Compose) ==
-				len(text) &&
-			strings.index_byte(text, '\n') < 0
+			draft_fits(ui, buf, active, width - CARET_W, inline_width - CARET_W)
 		if ui.page == .Chats && !ui.poll_open {
 			if open_now(nendo.id("MentionPop"), ui.mention_active) {mention_popover(ui)}
 			if open_now(nendo.id("ShortcodePop"), ui.shortcode_active) {shortcode_popover(ui)}
@@ -2853,7 +2800,6 @@ composer_draft :: proc(
 	placeholder: string,
 	width, height: f32,
 ) {
-	text := string(buf[:])
 	active := ui.focus == focus && ui.poll_ticket == 0
 	if nendo.box(nendo.id("ComposeClip"))(
 	{
@@ -2866,26 +2812,7 @@ composer_draft :: proc(
 		if nendo.box(nendo.id("ComposeText"))(
 		{width = nendo.grow(), direction = .Column, gap = 2},
 		) {
-			if text == "" && (!active || len(rl.Preedit()) == 0) {
-				compose_view.row = 0
-				if nendo.box(nendo.id("ComposeLine", 0))({gap = 1, align = {y = .Center}}) {
-					if active {caret()}
-					nendo.text(
-						placeholder,
-						{font = FONT_BODY, size = BODY_FS, color = TEXT_LO, wrap = .None},
-					)
-				}
-			} else {
-				lo, hi, head := field_sel(ui, buf)
-				if !active {head = -1}
-				for line, i in compose_lines(text, max(1, width - CARET_W)) {
-					h := head
-					// At a soft wrap, the caret belongs to the upper line.
-					if h == line[0] && line[0] > 0 && text[line[0] - 1] != '\n' {h = -1}
-					compose_line(u32(i), text, line[0], line[1], lo, hi, h)
-					if h >= line[0] && h <= line[1] {compose_view.row = u32(i)}
-				}
-			}
+			paint_draft(ui, buf, active, placeholder, TEXT_LO, max(1, width - CARET_W), .Compose)
 		}
 	}
 	scrollbar(nendo.id("ComposeClip"))
