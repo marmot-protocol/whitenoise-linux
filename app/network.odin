@@ -92,21 +92,16 @@ published_onion_warning :: proc() -> string {
 @(private = "file")
 relay_add_valid :: proc(ui: ^Ui_State, client: ^marmot.Client, value: []u8, focus: Focus) -> bool {
 	url := strings.trim_space(string(value))
-	host := relay_authority(url)
-	valid :=
-		host != "" &&
-		!strings.contains_any(url, " \t\r\n") &&
-		!strings.contains(host, "@") &&
-		host[0] != ':'
+	valid := relay_url_valid(url) && !strings.contains(relay_authority(url), "@")
 	if valid {
 		switch relay_onion_policy(client, url) {
 		case .Onion:
 			ui.focus = focus
 			set_status(ui, published_onion_warning(), .Error)
 			return false
-		case .Malformed:
+		case .Malformed, .Invalid:
 			valid = false
-		case .Other, .Invalid:
+		case .Other:
 		}
 	}
 	if !valid {

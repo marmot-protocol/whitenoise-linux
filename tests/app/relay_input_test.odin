@@ -135,11 +135,12 @@ relay_input_dispatch :: proc(t: ^testing.T) {
 			testing.expect(t, visible, "duplicate feedback is rendered on the next frame")
 		}
 		// Other-list membership and distinct endpoint spellings remain eligible.
-		for input in ([]string{inbox ? "wss://outbox.example" : "wss://inbox.example", "wss://new.example/archive.onion", strings.concatenate({relay, "/"}, context.temp_allocator), "WSS://OUTBOX.EXAMPLE"}) {
+		for input in ([]string{inbox ? "wss://outbox.example" : "wss://inbox.example", "wss://new.example/archive.onion", strings.concatenate({relay, "/"}, context.temp_allocator), "WSS://OUTBOX.EXAMPLE", "wss://[2001:db8::1]:443/ws"}) {
 			ed_set(&ui, field, input)
 			ui.client_status, ui.banner, ui.banner_seen = "", "", ""
 			frame(&ui)
 			if !click(t, &ui, client, button) {return}
+			testing.expect(t, ui.client_status != "", input)
 			testing.expect_value(t, ui.client_status_kind, Status_Kind.Info)
 			testing.expect_value(t, string(field[:]), input)
 			testing.expect_value(t, len(account_jobs), 1)
@@ -245,7 +246,17 @@ relay_input_dispatch :: proc(t: ^testing.T) {
 		}{{&ui.relay_input, "AddRelayBtn", "AddRelayRow"}, {&ui.inbox_input, "AddInboxBtn", "AddInboxRow"}}) {
 		ui.settings_anchor = add.anchor
 		ui.settings_scroll_pending = true
-		for attempt in ([][2]string{{"WSS://relay.ONION.:443/ws", "Onion relays aren't supported"}, {"wss://relay。onion:443/ws", "Onion relays aren't supported"}, {"wss://relay.onion:bad", "Enter a valid address"}, {"wss://%FF.onion/", "Enter a valid address"}}) {
+		for attempt in ([][2]string{
+			{"WSS://relay.ONION.:443/ws", "Onion relays aren't supported"},
+			{"wss://relay。onion:443/ws", "Onion relays aren't supported"},
+			{"wss://relay.onion:bad", "Enter a valid address"},
+			{"wss://%FF.onion/", "Enter a valid address"},
+			{"wss://%FF.example/", "Enter a valid address"},
+			{"wss://relay.example:bad", "Enter a valid address"},
+			{"wss://relay.example:65536", "Enter a valid address"},
+			{"wss://[not-ipv6]", "Enter a valid address"},
+			{"wss://relay.example:", "Enter a valid address"},
+		}) {
 			ed_set(&ui, add.field, attempt[0])
 			ui.focus = .Compose
 			ui.client_status, ui.banner, ui.banner_seen = "", "", ""
@@ -253,6 +264,9 @@ relay_input_dispatch :: proc(t: ^testing.T) {
 			if !click(t, &ui, client, add.button) {return}
 			testing.expect(t, text_visible(frame(&ui), attempt[1]), attempt[0])
 			testing.expect_value(t, string(add.field[:]), attempt[0])
+			if attempt[1] == "Enter a valid address" {
+				testing.expect_value(t, ui.client_status, "")
+			}
 		}
 	}
 	ui.settings_anchor = "AddFetchRow"
