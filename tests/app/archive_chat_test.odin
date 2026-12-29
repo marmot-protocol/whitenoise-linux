@@ -84,7 +84,7 @@ archive_chat_dispatch :: proc(t: ^testing.T) {
 	build_layout(&ui, 0)
 	forced_press = false
 	forced_release = true
-	handle_chat(&ui, client)
+	handle_row_menu(&ui, client)
 	forced_release = false
 	if !testing.expect_value(t, ui.confirm.kind, Confirm_Kind.Delete_Local_Copy) {return}
 	testing.expect_value(t, ui.confirm.arg, "menu-chat")
@@ -137,6 +137,9 @@ archive_chat_dispatch :: proc(t: ^testing.T) {
 	handle_confirm(&ui, client)
 	forced_release = false
 	if !testing.expect_value(t, len(account_jobs), 1) {return}
+	testing.expect_value(t, account_jobs[0].kind, Account_Operation.Delete_Conversation)
+	testing.expect(t, account_jobs[0].local_history_only)
+	testing.expect_value(t, account_jobs[0].group, "menu-chat")
 	account_job_drain(&ui)
 	thread.join(account_jobs[0].worker)
 	testing.expect(t, account_jobs[0].error != "")
