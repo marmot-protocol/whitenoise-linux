@@ -57,14 +57,15 @@ clear_jump_unread :: proc(ui: ^Ui_State) {
 
 // Ancestors stay parked at the thread root, even when the open view follows its tail.
 @(private)
-count_jump_arrival :: proc(ui: ^Ui_State, parent, group: string, follow: bool) {
+count_ancestor_arrival :: proc(ui: ^Ui_State, parent, group: string) {
+	if len(ui.thread_stack) == 0 {return}
 	if parent == "" {
-		if !follow || len(ui.thread_stack) > 0 {ui.jump_unread += 1}
+		ui.jump_unread += 1
 		return
 	}
-	for &root, i in ui.thread_stack {
+	for &root in ui.thread_stack[:len(ui.thread_stack) - 1] {
 		if root.id == parent && root.group == group {
-			if !follow || i < len(ui.thread_stack) - 1 {root.jump_unread += 1}
+			root.jump_unread += 1
 			return
 		}
 	}

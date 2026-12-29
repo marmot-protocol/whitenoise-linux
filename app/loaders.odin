@@ -494,16 +494,7 @@ timeline_apply :: proc(
 	slice.stable_sort_by(ui.messages[:], proc(a, b: Msg_Ui) -> bool {return a.sort_at < b.sort_at})
 	arrived_at := rl.GetTime()
 	received := false
-	// Incoming messages follow the tail only while the reader is already there.
-	// Opening a chat and sending explicitly still reveal the newest message.
-	// A refresh over cached rows follows the reader's current position.
-	follow := true
-	if (!ui.timeline_loading || preserve_scroll) && nendo.current_context() != nil {
-		data := nendo.scroll(nendo.id("Timeline"))
-		if data.found {
-			follow = data.position.y <= -max(data.content.height - data.viewport.height, 0) + 1
-		}
-	}
+	arrivals := 0
 	for &msg, i in ui.messages {
 		old, found := previous_ids[{msg.group, msg.id}]
 		if found && previous[old].id != "" {
@@ -530,7 +521,11 @@ timeline_apply :: proc(
 				msg.attention = ui.account_ref != "" && text_mentions_me(cover, ui.account_ref)
 				msg.visible_since = live_at
 				received = true
-				count_jump_arrival(ui, msg.thread_of, msg.group, follow)
+				if thread_contains(ui, msg.thread_of, msg.group) {
+					arrivals += 1
+				} else {
+					count_ancestor_arrival(ui, msg.thread_of, msg.group)
+				}
 			}
 		}
 		if !found || old != i {
@@ -539,7 +534,19 @@ timeline_apply :: proc(
 	}
 
 	if received && rl.IsWindowFocused() {play_sound(.Receive)}
-	if follow && len(ui.messages) > 0 {
+	// Incoming messages follow the tail only while the reader is already there.
+	// Opening a chat and sending explicitly still reveal the newest message.
+	// A refresh over cached rows follows the reader's current position.
+	follow := true
+	if (!ui.timeline_loading || preserve_scroll) && nendo.current_context() != nil {
+		data := nendo.scroll(nendo.id("Timeline"))
+		if data.found {
+			follow = data.position.y <= -max(data.content.height - data.viewport.height, 0) + 1
+		}
+	}
+	if !follow {
+		current_jump_unread(ui)^ += arrivals
+	} else if len(ui.messages) > 0 {
 		tail := ui.messages[len(ui.messages) - 1]
 		ui.scroll_pending ||= !([2]string{tail.group, tail.id} in previous_ids)
 	}
