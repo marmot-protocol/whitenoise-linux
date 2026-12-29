@@ -672,7 +672,7 @@ drain_gif_sends :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		if !pending_send_owner_available(ui, p^) {
 			free_pending(p); ordered_remove(&ui.pending, i); continue
 		}
-		p.group_read_only = pending_send_read_only(ui, p^)
+		p.group_read_only = pending_send_read_only(ui, p^, permanent_only = true)
 		if job.error != "" {
 			p.failed = true
 			if !p.group_read_only && p.account_ref == ui.account_ref {
@@ -700,7 +700,7 @@ drain_gif_sends :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		)
 		job.data = nil
 		gif_job_free(job); p.gif = nil
-		if p.group_read_only {
+		if pending_send_read_only(ui, p^) {
 			p.failed = true
 			offline_changed = true
 		} else {

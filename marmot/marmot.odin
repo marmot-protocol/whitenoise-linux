@@ -362,8 +362,12 @@ Chat_Conversation_Kind :: enum i32 {
 	GROUP,
 }
 
-// Opaque here: reached only through Chat_List_Row, freed by its deep-free.
-Disband_Request :: struct {}
+// Prefix of the repr(C) request. Chat-list and management rows own
+// their requests; only standalone command results need a separate free.
+Disband_Request :: struct {
+	tag: enum i32 {Pending, Failed},
+}
+
 // Exact kind-9 sticker reference, also borrowed by fetch_sticker_asset.
 Sticker_Ref :: struct {
 	pack_coordinate, shortcode, plaintext_sha256: cstring,
@@ -512,6 +516,35 @@ Chat_List_Row :: struct {
 	leave_requested_at_ms:       u64,
 	leave_blocked:               bool,
 }
+
+Group_Management_State :: struct {
+	my_account_id_hex:                 cstring,
+	is_self_admin:                     bool,
+	is_last_admin:                     bool,
+	can_invite:                        bool,
+	can_leave:                         bool,
+	requires_self_demote_before_leave: bool,
+	leave_request_pending:             bool,
+	has_leave_requested_at_ms:         bool,
+	leave_requested_at_ms:             u64,
+	lifecycle_state:                   Group_Lifecycle_State,
+	disbanding_enabled:                bool,
+	disbanding:                        bool,
+	can_enable_disbanding:             bool,
+	can_disband:                       bool,
+	disbanding_blockers:               [^]cstring,
+	disbanding_blockers_len:           uint,
+	disband_request:                   ^Disband_Request,
+	member_actions:                    rawptr,
+	member_actions_len:                uint,
+	leave_blocked:                     bool,
+	can_cancel_leave:                  bool,
+	has_disbanding_blockers:           bool,
+	own_account_blocks_disbanding:     bool,
+}
+
+#assert(size_of(Group_Management_State) == 80)
+#assert(offset_of(Group_Management_State, can_cancel_leave) == 73)
 
 // Full mirror of MarmotChatNotificationSettings: a conversation's mute,
 // which MDK syncs to the account's linked devices.
@@ -1692,6 +1725,9 @@ Group_Details :: struct {
 #assert(offset_of(Group_Record_Head, avatar_url) == 88)
 #assert(offset_of(Group_Record_Head, disappearing_message_secs) == 184)
 #assert(size_of(Group_Record_Head) == 280)
+#assert(offset_of(Group_Management_State, can_enable_disbanding) == 30)
+#assert(offset_of(Group_Management_State, can_disband) == 31)
+#assert(offset_of(Group_Management_State, disband_request) == 48)
 #assert(offset_of(Group_Details, members) == 280)
 #assert(offset_of(Group_Details, members_len) == 288)
 #assert(offset_of(Group_Details, mls_state) == 296)
@@ -2229,6 +2265,10 @@ foreign lib {
 
 	account_devices_activation :: proc(client: ^Client, account_ref, group_id_hex: cstring, out: ^^Account_Devices_Readiness) -> Status ---
 	account_devices_readiness_free :: proc(ptr: ^Account_Devices_Readiness) ---
+	enable_group_disbanding :: proc(client: ^Client, account_ref, group_id_hex: cstring, out: ^^Group_Mutation_Result) -> Status ---
+	disband_group :: proc(client: ^Client, account_ref, group_id_hex: cstring, out: ^^Disband_Request) -> Status ---
+	disband_request_free :: proc(ptr: ^Disband_Request) ---
+	acknowledge_disband_failure :: proc(client: ^Client, account_ref, group_id_hex: cstring, out: ^bool) -> Status ---
 	enable_account_devices :: proc(client: ^Client, account_ref, group_id_hex: cstring, out: ^^Group_Mutation_Result) -> Status ---
 	group_mutation_result_free :: proc(ptr: ^Group_Mutation_Result) ---
 	acknowledge_group_commit_undelivered :: proc(client: ^Client, account_ref, group_id_hex: cstring, out: ^bool) -> Status ---
@@ -2403,6 +2443,9 @@ foreign lib {
 	set_chat_muted :: proc(client: ^Client, account_ref, group_id_hex: cstring, has_muted_until_ms: u8, muted_until_ms: i64, out: ^^Chat_Notification_Settings) -> Status ---
 	clear_chat_muted :: proc(client: ^Client, account_ref, group_id_hex: cstring, out: ^^Chat_Notification_Settings) -> Status ---
 	chat_notification_settings_free :: proc(ptr: ^Chat_Notification_Settings) ---
+	group_management_state :: proc(client: ^Client, account_ref, group_id_hex: cstring, out: ^^Group_Management_State) -> Status ---
+	group_management_state_free :: proc(ptr: ^Group_Management_State) ---
+	cancel_leave :: proc(client: ^Client, account_ref, group_id_hex: cstring) -> Status ---
 	leave_group :: proc(client: ^Client, account_ref: cstring, group_id_hex: cstring, out: ^^Send_Summary) -> Status ---
 	forget_solo_group_local :: proc(client: ^Client, account_ref: cstring, group_id_hex: cstring, out_forgotten: ^bool) -> Status ---
 	accept_group_invite :: proc(client: ^Client, account_ref: cstring, group_id_hex: cstring, out: ^^App_Group_Record) -> Status ---

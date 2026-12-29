@@ -528,6 +528,7 @@ Members_Work :: struct {
 	worker:         ^thread.Thread,
 	client:         ^marmot.Client,
 	account, group: cstring,
+	disband:        Disband_Option,
 	details:        ^marmot.Group_Details,
 	err:            string,
 }
@@ -553,6 +554,14 @@ load_members :: proc(client: ^marmot.Client, ui: ^Ui_State) {
 		defer free_all(context.temp_allocator)
 		if marmot.group_details(job.client, job.account, job.group, &job.details) != .OK {
 			job.err = marmot.last_error()
+		} else if job.details != nil {
+			for i in 0 ..< job.details.members_len {
+				member := job.details.members[i]
+				if member.is_self && member.is_admin {
+					job.disband = disband_option_read(job.client, job.account, job.group)
+					break
+				}
+			}
 		}
 	})
 	job.worker.data = job
@@ -601,6 +610,7 @@ members_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		return
 	}
 	members_apply(ui, client, job.details)
+	ui.disband_option = job.disband
 	if ui.show_members {
 		record := &job.details.group
 		ui.group_relays = make([dynamic]string, 0, int(record.relays_len))
@@ -637,6 +647,7 @@ group_relays_clear :: proc(ui: ^Ui_State) {
 	for &url in ui.group_relays {session_string_forget(&url)}
 	delete(ui.group_relays)
 	ui.group_relays = {}
+	ui.disband_option = .None
 	ui.group_relays_status = .Loading
 }
 
@@ -981,7 +992,7 @@ send_group_read_only :: proc(job: ^Send_Job) -> bool {
 	if marmot.group_mls_state(job.client, job.account, job.group, &state) != .OK {return false}
 	defer marmot.app_group_mls_state_free(state)
 	return(
-		state.lifecycle_state == .REINITIALIZED ||
+		state.lifecycle_state == .REINITIALIZED || state.lifecycle_state == .DISBANDED ||
 		string(state.group_id_hex) != string(job.group) \
 	)
 }
@@ -1365,7 +1376,7 @@ drain_sends :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				// Transport-shaped failures queue for auto-retry until
 				// the attempt cap; definitive errors fail outright.
 				p.attempts += 1
-				p.group_read_only = pending_send_read_only(ui, p)
+				p.group_read_only = pending_send_read_only(ui, p, permanent_only = true)
 				if !p.group_read_only &&
 				   !p.thread_unavailable &&
 				   send_retryable(d.status) &&

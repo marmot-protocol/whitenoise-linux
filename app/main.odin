@@ -1964,6 +1964,11 @@ app_main :: proc() {
 			   !settings_modal(&ui) &&
 			   ((ctrl_down() && rl.IsKeyPressed(.K)) || clicked("GSearchBtn")) {
 				gs_open_modal(&ui, client)
+			} else if ui.page == .Chats && !ui.add_account_open && !modal_open(&ui) &&
+			   ui.selected >= 0 && ui.chats[ui.selected].disband == .Failed &&
+			   clicked("DismissDisbandFailure") {
+				account_job_start(account_job_new(&ui, client, .Acknowledge_Disband))
+				background_captured = true
 			} else if ui.account_ref != "" &&
 			   ui.page == .Chats &&
 			   !ui.add_account_open &&

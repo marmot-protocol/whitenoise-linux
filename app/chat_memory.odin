@@ -20,14 +20,18 @@ notes_group_reinitialized :: proc(ui: ^Ui_State, group: string) -> bool {
 }
 
 @(private)
-chat_group_reinitialized :: proc(ui: ^Ui_State, group: string) -> bool {
+chat_group_read_only :: proc(ui: ^Ui_State, group: string, permanent_only: bool) -> bool {
 	if group == "" {return false}
 	for &chat in ui.chats {
-		if chat.group_id == group {return chat.reinitialized}
+		if chat.group_id == group {
+			return chat.reinitialized || disband_read_only(chat, permanent_only)
+		}
 	}
 	if notes_group_reinitialized(ui, group) {return true}
 	for &chat in ui.archived {
-		if chat.group_id == group {return chat.reinitialized}
+		if chat.group_id == group {
+			return chat.reinitialized || disband_read_only(chat, permanent_only)
+		}
 	}
 	return false
 }
@@ -36,7 +40,7 @@ chat_group_reinitialized :: proc(ui: ^Ui_State, group: string) -> bool {
 message_group_reinitialized :: proc(ui: ^Ui_State, source := "") -> bool {
 	if ui == nil || ui.selected < 0 || ui.selected >= len(ui.chats) {return false}
 	chat := &ui.chats[ui.selected]
-	if source == "" || source == chat.group_id {return chat.reinitialized}
+	if source == "" || source == chat.group_id {return chat.reinitialized || disband_read_only(chat^)}
 	return chat.group_id == ui.notes_primary && notes_group_reinitialized(ui, source)
 }
 

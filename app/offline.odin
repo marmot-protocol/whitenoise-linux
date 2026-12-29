@@ -105,10 +105,12 @@ pending_send_owner_available :: proc(ui: ^Ui_State, p: Pending_Send) -> bool {
 }
 
 @(private)
-pending_send_read_only :: proc(ui: ^Ui_State, p: Pending_Send) -> bool {
+// Pending disbands pause retries, but must not permanently freeze a
+// queued message on disk if the request later fails.
+pending_send_read_only :: proc(ui: ^Ui_State, p: Pending_Send, permanent_only := false) -> bool {
 	return(
 		p.group_read_only ||
-		(p.account_ref == ui.account_ref && chat_group_reinitialized(ui, p.group_id)) \
+		(p.account_ref == ui.account_ref && chat_group_read_only(ui, p.group_id, permanent_only)) \
 	)
 }
 
