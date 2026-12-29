@@ -313,14 +313,20 @@ settings_nav_button :: proc(id, label: string, state: Settings_Control_State = .
 @(private)
 settings_nav_row :: proc(id, title, detail: string) {
 	settings_register(id)
-	row := settings_line()
-	row.color = nendo.pointer_over(nendo.id(id)) ? HOVER : {}
-	row.border = kb_focus == id ? kb_ring(ACCENT) : {}
-	row.radius = rr(5)
-	if nendo.box(nendo.id(id))(row) {
-		row_labels(title, detail)
-		nendo.text("›", {font = FONT_TITLE, size = 18, color = TEXT_DIM})
+	width: f32
+	if g_ui != nil {
+		group := settings_box()
+		width = settings_body_width(g_ui) - f32(group.padding.left + group.padding.right)
 	}
+	scene := prepare_navigation(
+		{id, title, detail},
+		active_navigation,
+		nendo.pointer_over(nendo.id(id)),
+		kb_focus == id,
+		settings_tap_size(0),
+		width,
+	)
+	present_navigation(scene)
 }
 
 @(private)

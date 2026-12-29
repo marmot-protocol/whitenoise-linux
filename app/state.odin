@@ -123,6 +123,7 @@ apply_theme :: proc(theme: int, accent: int) {
 	ACCENT_HI = pack.accent_hi[slot]
 	ACCENT_GLOW = pack.accent_glow[slot]
 	contrast := high_contrast_enabled(g_prefs)
+	active_navigation = compile_navigation(pack, slot, contrast)
 	if contrast {
 		TEXT = readable_ink(TEXT, BG, 7)
 		TEXT_DIM, TEXT_LO, TEXT_VLO = TEXT, TEXT, TEXT
