@@ -75,6 +75,8 @@ timeline_apply :: proc(
 	account := strings.clone_to_cstring(ui.account_ref, context.temp_allocator)
 	ui.tl_has_more = page.has_more_before
 	ui.tl_has_after = page.has_more_after
+	// A window without the tail misses live arrivals. Never restore a stale count.
+	if ui.tl_has_after {clear_jump_unread(ui)}
 
 	// Message textures are owned by the media_textures session cache
 	// now (shared across reloads), so rows never free them.
@@ -492,6 +494,7 @@ timeline_apply :: proc(
 	slice.stable_sort_by(ui.messages[:], proc(a, b: Msg_Ui) -> bool {return a.sort_at < b.sort_at})
 	arrived_at := rl.GetTime()
 	received := false
+	arrivals := 0
 	for &msg, i in ui.messages {
 		old, found := previous_ids[{msg.group, msg.id}]
 		if live_at != {} && !found && msg.id != "" {ui.exhausted_pin = {}}
@@ -519,6 +522,11 @@ timeline_apply :: proc(
 				msg.attention = ui.account_ref != "" && text_mentions_me(cover, ui.account_ref)
 				msg.visible_since = live_at
 				received = true
+				if thread_contains(ui, msg.thread_of, msg.group) {
+					arrivals += 1
+				} else {
+					count_ancestor_arrival(ui, msg.thread_of, msg.group)
+				}
 			}
 		}
 		if !found || old != i {
@@ -537,7 +545,9 @@ timeline_apply :: proc(
 			follow = data.position.y <= -max(data.content.height - data.viewport.height, 0) + 1
 		}
 	}
-	if follow && len(ui.messages) > 0 {
+	if !follow {
+		current_jump_unread(ui)^ += arrivals
+	} else if len(ui.messages) > 0 {
 		tail := ui.messages[len(ui.messages) - 1]
 		ui.scroll_pending ||= !([2]string{tail.group, tail.id} in previous_ids)
 	}

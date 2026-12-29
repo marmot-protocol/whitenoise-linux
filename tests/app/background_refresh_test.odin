@@ -228,6 +228,7 @@ pending_invite_holds_timeline_media :: proc(t: ^testing.T) {
 
 @(test)
 incoming_preserves_scroll :: proc(t: ^testing.T) {
+	if !test_isolated() {return}
 	sync.lock(&nendo_test_mutex)
 	defer sync.unlock(&nendo_test_mutex)
 	context.allocator = runtime.default_context().allocator
@@ -278,6 +279,81 @@ incoming_preserves_scroll :: proc(t: ^testing.T) {
 		testing.expect_value(t, ui.scroll_pending, i != 0)
 		testing.expect_value(t, data.position.y, offset)
 	}
+	ui.timeline_loading, ui.scroll_pending = false, false
+	rows := [?]marmot.Timeline_Message_Record {
+		{kind = 9, message_id_hex = "one", plaintext = "Hello"},
+		{kind = 9, message_id_hex = "two", plaintext = "World"},
+		{kind = 9, message_id_hex = "mine", direction = "sent", plaintext = "Hi"},
+		record,
+	}
+	page.messages, page.messages_len = raw_data(rows[:]), len(rows)
+	job := Timeline_Work {
+		account = "account",
+		group   = "group",
+		search  = strings.clone_to_cstring(""),
+		page    = &page,
+		at      = time.tick_now(),
+	}
+	old_job, old_page, old_prefs := timeline_job, timeline_page, g_prefs
+	timeline_job, timeline_page, g_prefs = &job, nil, &ui.prefs
+	ui.prefs.reduce_motion = true
+	defer {
+		timeline_job, timeline_page, g_prefs = old_job, old_page, old_prefs
+		delete(job.search); delete(job.thread_request.parent)
+		delete(job.read.read_latest); delete(job.read.read_request)
+		delete(ui.thread_stack); jump_clear(&ui)
+		delete(ui.gs_flash_id); delete(ui.gs_flash_group)
+	}
+	timeline_drain(&ui, nil)
+	timeline_page = nil // stack-owned fixture
+	testing.expect_value(t, ui.jump_unread, 2)
+	timeline_apply(nil, &ui, &page, live_at = time.tick_now())
+	testing.expect_value(t, ui.jump_unread, 2)
+
+	thread_push(&ui, "one", "group")
+	testing.expect_value(t, current_jump_unread(&ui)^, 0)
+	ref := marmot.Timeline_Thread_Ref{parent_message_id_hex = "one"}
+	rows[2] = {kind = 9, message_id_hex = "reply", plaintext = "Reply", thread = &ref}
+	timeline_apply(nil, &ui, &page, live_at = time.tick_now())
+	testing.expect_value(t, current_jump_unread(&ui)^, 1)
+	thread_push(&ui, "reply", "group")
+	data.position.y = -2400
+	rows[1].message_id_hex = "another"
+	rows[2].message_id_hex = "another-reply"
+	timeline_apply(nil, &ui, &page, live_at = time.tick_now())
+	timeline_scroll_apply(&ui)
+	testing.expect_value(t, current_jump_unread(&ui)^, 0)
+	thread_back(&ui)
+	testing.expect_value(t, current_jump_unread(&ui)^, 2)
+	thread_back(&ui)
+	testing.expect_value(t, current_jump_unread(&ui)^, 3)
+	jump_clear(&ui)
+	data.position.y = -800
+	ui.scroll_pending = true
+	timeline_scroll_apply(&ui)
+	testing.expect_value(t, ui.jump_unread, 0)
+	rows[0].message_id_hex = "three"
+	timeline_apply(nil, &ui, &page, live_at = time.tick_now())
+	testing.expect_value(t, ui.jump_unread, 0)
+	ui.scroll_pending = false
+	data.position.y = -800
+	rows[0].message_id_hex = "four"
+	timeline_apply(nil, &ui, &page, live_at = time.tick_now())
+	testing.expect_value(t, ui.jump_unread, 1)
+	data.position.y = -2400
+	timeline_scroll_apply(&ui)
+	testing.expect_value(t, ui.jump_unread, 0)
+
+	data.position.y = -800
+	rows[0].message_id_hex = "five"
+	timeline_apply(nil, &ui, &page, live_at = time.tick_now())
+	testing.expect_value(t, ui.jump_unread, 1)
+	page.has_more_after = true
+	timeline_apply(nil, &ui, &page)
+	testing.expect_value(t, ui.jump_unread, 0)
+	page.has_more_after = false
+	timeline_apply(nil, &ui, &page)
+	testing.expect_value(t, ui.jump_unread, 0)
 }
 
 // A commit row stamped when this device processed it arrives ahead of

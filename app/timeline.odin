@@ -567,7 +567,7 @@ blocked_run_row :: proc(index: u32, count: int, open: bool) {
 JUMP_SIZE :: f32(36)
 JUMP_DROP :: f32(14) // px it sinks toward the corner as it leaves
 
-jump_latest_button :: proc() {
+jump_latest_button :: proc(unread: int) {
 	data := nendo.scroll(nendo.id("Timeline"))
 	if !data.found {
 		return
@@ -584,11 +584,13 @@ jump_latest_button :: proc() {
 	t := open_t(nendo.id("JumpLatest"))
 	target_size := tap_size() ? f32(44) : JUMP_SIZE
 	size := target_size * t
+	extra := unread > 0 ? 32 * t : 0
 
 	if nendo.box(nendo.id("JumpLatest"))(
 	{
-		width = nendo.fixed(size),
+		width = nendo.fixed(size + extra),
 		height = nendo.fixed(size),
+		gap = 6,
 		align = {x = .Center, y = .Center},
 		floating = {
 			attach_to = .Element,
@@ -607,6 +609,12 @@ jump_latest_button :: proc() {
 			ICON_DOWN,
 			{font = FONT_ICON, size = 14, color = fade(hovered() ? ON_ACCENT : TEXT_DIM, t)},
 		)
+		if unread > 0 {
+			nendo.text(
+				unread > 99 ? "99+" : fmt.tprintf("%d", unread),
+				{font = FONT_MONO, size = COUNT_FS, color = fade(hovered() ? ON_ACCENT : TEXT, t)},
+			)
+		}
 	}
 }
 

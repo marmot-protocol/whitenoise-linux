@@ -419,7 +419,7 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 				}
 
 				scrollbar(nendo.id("Timeline"))
-				jump_latest_button()
+				jump_latest_button(current_jump_unread(ui)^)
 
 				if !hold_media {chat_composer(ui)}
 			}
