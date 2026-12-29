@@ -1056,6 +1056,7 @@ info_settings_page :: proc(ui: ^Ui_State, col_w: f32) {
 	}
 
 	shared_media_grid(ui, col_w - 32) // the card's side padding
+	shared_links_card(ui, col_w - 32)
 
 	kind := conversation_exit_kind(ui)
 	if kind == .None {return}
@@ -1517,6 +1518,85 @@ retention_text :: proc(secs: u64) -> string {
 		remaining %= unit.secs
 	}
 	return strings.join(parts[:count], ", ", context.temp_allocator)
+}
+
+Shared_Link :: struct {
+	msg:  ^Msg_Ui,
+	url:  string,
+	slot: int,
+}
+
+SHARED_LINK_CAP :: 60
+
+shared_links :: proc(ui: ^Ui_State) -> []Shared_Link {
+	if ui.messages_hold_media {return nil}
+	links := make([dynamic]Shared_Link, context.temp_allocator)
+	for i := len(ui.messages) - 1; i >= 0; i -= 1 {
+		msg := &ui.messages[i]
+		if msg.id == "" || msg.system || msg.deleted || msg.unsupported || msg.theme_name != "" ||
+		   msg_blocked(ui, msg^) || message_hidden(ui.hidden, msg.group, msg.id) {continue}
+		if !msg.shared_urls_ready {
+			message_link(msg^, &msg.shared_urls)
+			msg.shared_urls_ready = true
+		}
+		for url, slot in msg.shared_urls {
+			append(&links, Shared_Link{msg, url, slot})
+			if len(links) == SHARED_LINK_CAP {return links[:]}
+		}
+	}
+	return links[:]
+}
+
+shared_link_id :: proc(link: Shared_Link) -> nendo.Id {
+	seed := nendo.id("SharedLink", u32(link.slot)).id
+	return nendo.id(link.msg.id, nendo.id(link.msg.group, seed).id)
+}
+
+shared_link_jump :: proc(ui: ^Ui_State, msg: ^Msg_Ui) {
+	jump_set(ui, msg.id, msg.group)
+	ui.reading_pending = {}
+	ui.gs_jump_pending = true
+	ui.scroll_pending = false
+}
+
+shared_links_card :: proc(ui: ^Ui_State, width: f32) {
+	links := shared_links(ui)
+	if len(links) == 0 {return}
+	if nendo.box(nendo.id("InfoLinksCard"))(info_card()) {
+		hint := tr("Links from messages loaded in this chat. Select one to jump to its message.")
+		if len(links) == SHARED_LINK_CAP {
+			hint = fmt.tprintf(
+				tr("Showing %d links from messages loaded in this chat. Select one to jump to its message."),
+				SHARED_LINK_CAP,
+			)
+		}
+		row_labels(tr("Shared links"), hint)
+		for link in links {
+			if nendo.box(shared_link_id(link))(
+				{
+					width = nendo.grow(),
+					height = nendo.fit(min = tap_size() ? tap_min() : 0),
+					direction = .Column,
+					padding = nendo.pad(8),
+					gap = 4,
+					color = hovered() ? HOVER : ROW_BG,
+					radius = rr(8),
+				},
+			) {
+				room := max(1, width - 16)
+				nendo.text(
+					text_ellipsis(link.url, room, FONT_BODY, 13),
+					{font = FONT_BODY, size = 13, color = TEXT, wrap = .None},
+				)
+				label := fmt.tprintf("%s · %s", link.msg.sender, link.msg.at_full)
+				nendo.text(
+					text_ellipsis(label, room, FONT_BODY, 11),
+					{font = FONT_BODY, size = 11, color = TEXT_DIM, wrap = .None},
+				)
+				if hovered() {cursor_raise(.Pointer)}
+			}
+		}
+	}
 }
 
 SHARED_MEDIA_CAP :: 60

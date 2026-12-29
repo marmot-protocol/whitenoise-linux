@@ -516,6 +516,8 @@ Msg_Ui :: struct {
 	sender:              string, // display label: kind-0 name, else short hex / "you"
 	sender_id:           string, // account hex
 	pic_url:             string, // sender's kind-0 picture, "" = none
+	shared_urls:         [dynamic]string, // borrows destinations from body and blocks
+	shared_urls_ready:   bool,
 	body:                string, // plaintext fallback when blocks is empty
 	secrets:             [dynamic]Secret_Ui, // decoded layers, each revealed separately
 	blocks:              [dynamic]Md_Block_Ui,

@@ -2863,6 +2863,15 @@ handle_members :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	admin := !dm && self_is_admin(ui, require_current = true)
 	if dm && handle_dm_details(ui, client) {return}
 	if dm || ui.info_tab == .Settings {
+		if mouse_released() {
+			for link in shared_links(ui) {
+				if nendo.pointer_over(shared_link_id(link)) {
+					close_group_info(ui)
+					shared_link_jump(ui, link.msg)
+					return
+				}
+			}
+		}
 		if ui.group_relays_status == .Failed && clicked("InfoRelaysRetry") {
 			load_members(client, ui)
 			return
