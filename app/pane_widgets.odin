@@ -53,10 +53,15 @@ micro_button :: proc(id_str: string, label: string, color: nendo.Color = {}, ind
 	}
 }
 
+@(private)
+profile_qr_uri :: proc(npub: string) -> string {
+	return fmt.tprintf("marmot://profile/%s?from=qr", npub)
+}
+
 // marmot://profile deep link for an npub, rasterized to a texture.
 // nil when the link is too long for the encoder (qr.odin).
 qr_texture :: proc(npub: string) -> ^rl.Texture2D {
-	image, ok := qr_image(fmt.tprintf("marmot://profile/%s?from=qr", npub))
+	image, ok := qr_image(profile_qr_uri(npub))
 	if !ok {
 		return nil
 	}

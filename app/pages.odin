@@ -883,6 +883,14 @@ handle_profile :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		copy_text(ui, ui.profile.npub, tr("npub copied"))
 		return
 	}
+	if clicked("SaveProfileCard") && ui.profile.qr != nil {
+		save_profile_export(ui, .Profile)
+		return
+	}
+	if clicked("SaveAppInvite") {
+		save_profile_export(ui, .Invite)
+		return
+	}
 
 	if clicked("RevealNsec") && account_local(ui) {
 		nsec: cstring

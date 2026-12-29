@@ -543,7 +543,15 @@ profile_pane :: proc(ui: ^Ui_State) {
 					tr("Scan to add you as a contact."),
 					font = FONT_TITLE,
 				)
+				profile_export_row(
+					"ProfileExport", "SaveProfileCard",
+					tr("Save profile card"), tr("This PNG identifies you by your public key."),
+				)
 			}
+			profile_export_row(
+				"InviteExport", "SaveAppInvite",
+				tr("Save app invite QR"), tr("This PNG opens the White Noise download page without sharing your profile."),
+			)
 		}
 
 		// ── Profile fields, viewer rows ────────────────────────────
