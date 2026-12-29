@@ -74,6 +74,7 @@ Prefs :: struct {
 	rail_w:                int, // chat-list card width
 	panel_w:               int, // members/info panel width
 	rail_collapsed:        bool, // rail shrinks to the icon nav
+	message_pins:          map[string]Message_Pin, // account:chat → local timeline target
 	// Chat-list row actions (rowactions.odin). Pins, manual unread
 	// reminders and alert choices are local-only; mute is MDK's.
 	pinned:                map[string]bool, // sorts above the rest of the rail

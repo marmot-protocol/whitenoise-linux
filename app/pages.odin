@@ -2304,11 +2304,11 @@ chat_list_apply :: proc(ui: ^Ui_State, job: ^Chat_List_Work) {
 	if rows == nil {return}
 	notes_probes_free(&ui.notes_probes)
 	ui.notes_probes, job.notes_probes = job.notes_probes, nil
-	selected_group: string
+	selected_group, selected_last: string
 	search_only, held_media := false, false
 	if ui.selected >= 0 && ui.selected < len(ui.chats) {
 		selected := &ui.chats[ui.selected]
-		selected_group = selected.group_id
+		selected_group, selected_last = selected.group_id, selected.last_id
 		search_only, held_media = selected.search_only, chat_holds_media(selected^)
 	}
 	was_notes := len(notes_sources(ui)) > 0
@@ -2398,6 +2398,8 @@ chat_list_apply :: proc(ui: ^Ui_State, job: ^Chat_List_Work) {
 		gs_keep_open_chat(ui, selected_group)
 		if len(ui.chats) > count {ui.selected = count}
 	}
+	// New arrivals can be outside the timeline window after a seek.
+	if ui.selected < 0 || ui.chats[ui.selected].last_id != selected_last {ui.exhausted_pin = {}}
 	if ui.selected >= 0 {close_reinitialized_composer(ui)}
 	if ui.notes_open_pending {
 		ui.notes_open_pending = false

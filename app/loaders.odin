@@ -494,6 +494,7 @@ timeline_apply :: proc(
 	received := false
 	for &msg, i in ui.messages {
 		old, found := previous_ids[{msg.group, msg.id}]
+		if live_at != {} && !found && msg.id != "" {ui.exhausted_pin = {}}
 		if found && previous[old].id != "" {
 			// An omitted row has no box to seed its eventual deletion collapse.
 			msg.row_height = previous[old].row_height

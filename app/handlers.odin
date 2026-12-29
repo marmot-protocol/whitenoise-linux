@@ -775,6 +775,7 @@ handle_chat :: proc(
 		ui.focus = .Compose
 		return
 	}
+	if !ui.show_members && handle_message_pin(ui, client) {return}
 	if clicked("JumpLatest") {
 		ui.gs_jump_pending = false
 		ui.reading_pending = {}
@@ -1967,6 +1968,10 @@ activate_ctx_item :: proc(
 		start_reply(ui, msg)
 		return true
 	}
+	if item == nendo.id("CtxPin") {
+		message_pin_toggle(ui, msg)
+		return false
+	}
 	if item == nendo.id("CtxThread") &&
 	   (msg.id != thread_cur(ui) || msg.group != thread_source(ui)) {
 		thread_push(ui, msg.id, msg.group)
@@ -2225,6 +2230,7 @@ select_chat :: proc(ui: ^Ui_State, client: ^marmot.Client, requested_index: int)
 	close_msg_menu(ui)
 	switching := ui.selected != requested_index
 	if switching {
+		ui.exhausted_pin = {}
 		reading_remember(ui)
 		voice_cancel()
 		oota_cancel()

@@ -230,7 +230,7 @@ timeline_scroll_apply :: proc(ui: ^Ui_State) {
 	}
 }
 
-@(private = "file")
+@(private)
 timeline_has_jump :: proc(ui: ^Ui_State) -> bool {
 	for msg in ui.messages {if jump_matches(ui, msg) {return true}}
 	return false

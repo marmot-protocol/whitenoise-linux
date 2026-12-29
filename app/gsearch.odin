@@ -570,6 +570,10 @@ gs_seek_jump :: proc(ui: ^Ui_State) -> bool {
 			return false
 		}
 	}
+	if !ui.tl_has_more && ui.timeline_error == "" && ui.jump_id != "" {
+		pin := ui.prefs.message_pins[pin_chat_key(ui)]
+		if pin.id == ui.jump_id && pin.group == ui.jump_group {ui.exhausted_pin = pin}
+	}
 	if ui.jump_id == "" || !ui.tl_has_more || ui.timeline_error != "" || timeline_job == nil {
 		ui.gs_jump_pending = false
 		return false
