@@ -28,7 +28,7 @@ SETTINGS_TASKS := [?]Settings_Task {
 		"AgentConnectors",
 		"hermes openclaw opencode codex claude code installation setup npub",
 	},
-	{.Appearance, N_("Change the theme"), "RowTheme", "appearance colors look"},
+	{.Appearance, N_("Change the theme"), "RowTheme", "appearance colors look browse themes"},
 	{.Appearance, N_("Message text size"), "RowBodyFont", N_("font accessibility")},
 	{.Appearance, N_("Choose an emoji style"), "RowEmojiSet", "noto twemoji openmoji look"},
 	{.Appearance, N_("Interface zoom"), "RowZoom", N_("scale size accessibility")},
@@ -40,6 +40,8 @@ SETTINGS_TASKS := [?]Settings_Task {
 		"identity fingerprint avatar",
 	},
 	{.Appearance, N_("Change the scroll speed"), "RowScroll", "mouse wheel"},
+	{.Appearance, N_("Hand-drawn filter"), "RowHandDrawn", "sketched strokes"},
+	{.Appearance, N_("Theme font"), "RowThemeFont", "typeface"},
 	{.Appearance, N_("Reduce motion"), "RowMotion", "animation accessibility"},
 	{.Appearance, N_("Increase contrast"), "RowContrast", "accessibility text borders"},
 	{
@@ -240,6 +242,12 @@ settings_task_available :: proc(ui: ^Ui_State, task: Settings_Task) -> bool {
 	when !TRANSLATION_AVAILABLE {
 		if strings.has_prefix(task.anchor, "RowTranslation") {return false}
 	}
+	switch task.anchor {
+	case "RowHandDrawn":
+		if len(theme_packs) == 0 || !theme_packs[active_theme(ui)].chalk_drawn {return false}
+	case "RowThemeFont":
+		if len(theme_packs) == 0 || !pack_ships_face(&theme_packs[active_theme(ui)]) {return false}
+	}
 	when ODIN_OS == .OpenBSD || ODIN_PLATFORM_SUBTARGET == .Android {
 		if task.anchor == "RowLaunch" {return false}
 	}
@@ -277,6 +285,8 @@ settings_task_rank :: proc(
 		strings.write_string(&names, text)
 		strings.write_byte(&names, ' ')
 		strings.write_string(&names, tr("Color mode"))
+		strings.write_byte(&names, ' ')
+		strings.write_string(&names, tr("Browse themes"))
 		for pack in theme_packs {
 			strings.write_byte(&names, ' ')
 			strings.write_string(&names, pack.custom ? pack.name : tr(pack.name))
@@ -812,6 +822,10 @@ settings_open_result :: proc(ui: ^Ui_State, client: ^marmot.Client, index: int) 
 		ui.settings_target_focus = "TgDevMode"
 	case "RowCentered":
 		ui.settings_target_focus = "TgCentered"
+	case "RowHandDrawn":
+		ui.settings_target_focus = "TgHandDrawn"
+	case "RowThemeFont":
+		ui.settings_target_focus = "TgThemeFont"
 	case "RowEmojiSet":
 		ui.settings_target_focus = "EmojiSetChip0"
 	case "RowAvatarShape":
