@@ -37,10 +37,25 @@ stamp_fresh() { [ -e "$1" ] && [ "$(cat "$2" 2>/dev/null || true)" = "$3" ]; }
 # never host search paths inherited from the invoking developer shell.
 unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH
 source "$HERE/scripts/cross-toolchain.sh"
-# This mode fetches and patches sources and assets only, never host archives.
-bash "$HERE/scripts/build.sh" sources
-source "$HERE/scripts/cross-deps.sh"
 source "$HERE/scripts/build-cache.sh"
+CROSS_MDK_PIN="$(awk '$1 == "mdk-commit" && $2 == "=" {print $3}' "$HERE/DEPS_PIN")"
+CROSS_RUST_KEY=""
+CROSS_SKIP_MDK=0
+if [ "${WN_PREBUILT_DEPS:-0}" = 1 ] && [ -f "$OUT/prebuilt-rust.stamp" ] &&
+   [ -f "$HERE/vendor/fonts/LiberationSans-Regular.ttf" ]; then
+  CROSS_RUST_KEY="$(prebuilt_hash "$HERE" "cross rust $TARGET $RUST_TARGET $CROSS_MDK_PIN $TOOLCHAIN_STAMP" \
+    patches svg-decoder \
+    vendor/fonts/LiberationSans-Regular.ttf vendor/fonts/LiberationSans-Bold.ttf \
+    vendor/fonts/LiberationSans-Italic.ttf vendor/fonts/LiberationSans-BoldItalic.ttf \
+    vendor/fonts/LiberationMono-Regular.ttf)"
+  if prebuilt_stamp_fresh "$HERE" "$CROSS_RUST_KEY" "$OUT/prebuilt-rust.stamp" \
+    "build/cross/$TARGET/libmarmot_c.a" "build/cross/$TARGET/libwn_svg.a"; then
+    CROSS_SKIP_MDK=1
+  fi
+fi
+# This mode fetches and patches sources and assets only, never host archives.
+WN_SKIP_MDK_SOURCE="$CROSS_SKIP_MDK" bash "$HERE/scripts/build.sh" sources
+source "$HERE/scripts/cross-deps.sh"
 # SDK contents are identified by the existing toolchain/dependency stamps;
 # hash local sources and the actual pkg-config headers/libraries separately.
 C_ID="$(build_cache_key "$TOOLCHAIN_STAMP ${CFLAGS[*]} $CC $CXX $AR ${SDL_STAMP:-} ${VCPKG_STAMP:-} ${MPV_STAMP:-}" \
@@ -167,48 +182,66 @@ elif [ "$SYSTEM" = Linux ]; then
   fi
 fi
 
-# Always let Cargo check source/configuration changes, never trust a final
-# archive stamp. MDK pin/patch changes retain unchanged crates; compiler/SDK
-# changes use a separate tree because C build scripts may not detect them.
-RUST_ARGS=(-C "linker=$CC")
-if [ "$SYSTEM" = Linux ]; then RUST_ARGS+=(-C "link-arg=--sysroot=$SYSROOT"); fi
-export "CFLAGS_$RUST_KEY=${CFLAGS[*]}" "CXXFLAGS_$RUST_KEY=${CFLAGS[*]}"
-export "PKG_CONFIG_LIBDIR_$RUST_KEY=$PKG_CONFIG_LIBDIR"
-export "PKG_CONFIG_SYSROOT_DIR_$RUST_KEY=${PKG_CONFIG_SYSROOT_DIR:-}"
-export "CARGO_TARGET_${RUST_UPPER}_RUSTFLAGS=${RUST_ARGS[*]}"
-# rustup picks MDK's pinned toolchain from the working directory, never from
-# --manifest-path. Its llvm-tools-preview component supplies the opt, lld and
-# llvm-nm that MDK's Markdown build script runs on the Odin parser.
-MARMOT_STAMP="$({
-  printf '%s\n' "$TOOLCHAIN_STAMP" "${RUST_ARGS[*]}" "${RUSTFLAGS:-}" "${CARGO_ENCODED_RUSTFLAGS:-}" \
-    "${RUSTC:-}" "${RUSTC_WRAPPER:-}" "${RUSTC_WORKSPACE_WRAPPER:-}"
-  cd "$HERE/vendor/mdk"
-  rustc -vV
-  cargo -V
-} | sha256sum | cut -d' ' -f1)"
-# Each compiler/flags change starts a new multi-GB tree. A slot builds one
-# job at a time, so trees for other stamps are dead; remove them before they
-# fill the runner's disk.
-if [ -d "$OUT/cargo" ]; then
-  find "$OUT/cargo" -mindepth 1 -maxdepth 1 ! -name "$MARMOT_STAMP" -exec rm -rf {} +
-fi
-(
-  cd "$HERE/vendor/mdk"
-  if ! rustup target list --installed | grep -qx "$RUST_TARGET"; then
-    rustup target add "$RUST_TARGET"
+CROSS_RUST_KEY="$(prebuilt_hash "$HERE" "cross rust $TARGET $RUST_TARGET $CROSS_MDK_PIN $TOOLCHAIN_STAMP" \
+  patches svg-decoder \
+  vendor/fonts/LiberationSans-Regular.ttf vendor/fonts/LiberationSans-Bold.ttf \
+  vendor/fonts/LiberationSans-Italic.ttf vendor/fonts/LiberationSans-BoldItalic.ttf \
+  vendor/fonts/LiberationMono-Regular.ttf)"
+if [ "${WN_PREBUILT_DEPS:-0}" = 1 ] &&
+  prebuilt_stamp_fresh "$HERE" "$CROSS_RUST_KEY" "$OUT/prebuilt-rust.stamp" \
+    "build/cross/$TARGET/libmarmot_c.a" "build/cross/$TARGET/libwn_svg.a"; then
+  echo "==> prebuilt deps hit: $TARGET rust"
+  SVG_ARCHIVE="$OUT/libwn_svg.a"
+else
+  # Always let Cargo check source/configuration changes, never trust a final
+  # archive stamp. MDK pin/patch changes retain unchanged crates; compiler/SDK
+  # changes use a separate tree because C build scripts may not detect them.
+  RUST_ARGS=(-C "linker=$CC")
+  if [ "$SYSTEM" = Linux ]; then RUST_ARGS+=(-C "link-arg=--sysroot=$SYSROOT"); fi
+  export "CFLAGS_$RUST_KEY=${CFLAGS[*]}" "CXXFLAGS_$RUST_KEY=${CFLAGS[*]}"
+  export "PKG_CONFIG_LIBDIR_$RUST_KEY=$PKG_CONFIG_LIBDIR"
+  export "PKG_CONFIG_SYSROOT_DIR_$RUST_KEY=${PKG_CONFIG_SYSROOT_DIR:-}"
+  export "CARGO_TARGET_${RUST_UPPER}_RUSTFLAGS=${RUST_ARGS[*]}"
+  # rustup picks MDK's pinned toolchain from the working directory, never from
+  # --manifest-path. Its llvm-tools-preview component supplies the opt, lld and
+  # llvm-nm that MDK's Markdown build script runs on the Odin parser.
+  MARMOT_STAMP="$({
+    printf '%s\n' "$TOOLCHAIN_STAMP" "${RUST_ARGS[*]}" "${RUSTFLAGS:-}" "${CARGO_ENCODED_RUSTFLAGS:-}" \
+      "${RUSTC:-}" "${RUSTC_WRAPPER:-}" "${RUSTC_WORKSPACE_WRAPPER:-}"
+    cd "$HERE/vendor/mdk"
+    rustc -vV
+    cargo -V
+  } | sha256sum | cut -d' ' -f1)"
+  # Each compiler/flags change starts a new multi-GB tree. A slot builds one
+  # job at a time, so trees for other stamps are dead; remove them before they
+  # fill the runner's disk.
+  if [ -d "$OUT/cargo" ]; then
+    find "$OUT/cargo" -mindepth 1 -maxdepth 1 ! -name "$MARMOT_STAMP" -exec rm -rf {} +
   fi
-  # Rust host proc macros/build scripts use the host compiler, not target CC.
-  env -u CC -u CXX -u AR -u PKG_CONFIG_LIBDIR -u PKG_CONFIG_SYSROOT_DIR \
-    CARGO_TARGET_DIR="$OUT/cargo/$MARMOT_STAMP" cargo rustc \
-    --locked --release --target "$RUST_TARGET" -p marmot-c --lib --crate-type staticlib,lib --features otlp-export
-  # resvg for wn-image (svg-decoder/lib.rs), with the same toolchain.
-  env -u CC -u CXX -u AR -u PKG_CONFIG_LIBDIR -u PKG_CONFIG_SYSROOT_DIR \
-    CARGO_TARGET_DIR="$OUT/cargo/$MARMOT_STAMP" cargo build \
-    --locked --release --target "$RUST_TARGET" --manifest-path "$HERE/svg-decoder/Cargo.toml"
-)
-MARMOT_ARCHIVE="$OUT/cargo/$MARMOT_STAMP/$RUST_TARGET/release/libmarmot_c.a"
-if ! cmp -s "$MARMOT_ARCHIVE" "$OUT/libmarmot_c.a"; then cp "$MARMOT_ARCHIVE" "$OUT/libmarmot_c.a"; fi
-SVG_ARCHIVE="$OUT/cargo/$MARMOT_STAMP/$RUST_TARGET/release/libwn_svg.a"
+  (
+    cd "$HERE/vendor/mdk"
+    if ! rustup target list --installed | grep -qx "$RUST_TARGET"; then
+      rustup target add "$RUST_TARGET"
+    fi
+    # Rust host proc macros/build scripts use the host compiler, not target CC.
+    env -u CC -u CXX -u AR -u PKG_CONFIG_LIBDIR -u PKG_CONFIG_SYSROOT_DIR \
+      CARGO_TARGET_DIR="$OUT/cargo/$MARMOT_STAMP" cargo rustc \
+      --locked --release --target "$RUST_TARGET" -p marmot-c --lib --crate-type staticlib,lib --features otlp-export
+    # resvg for wn-image (svg-decoder/lib.rs), with the same toolchain.
+    env -u CC -u CXX -u AR -u PKG_CONFIG_LIBDIR -u PKG_CONFIG_SYSROOT_DIR \
+      CARGO_TARGET_DIR="$OUT/cargo/$MARMOT_STAMP" cargo build \
+      --locked --release --target "$RUST_TARGET" --manifest-path "$HERE/svg-decoder/Cargo.toml"
+  )
+  MARMOT_ARCHIVE="$OUT/cargo/$MARMOT_STAMP/$RUST_TARGET/release/libmarmot_c.a"
+  if ! cmp -s "$MARMOT_ARCHIVE" "$OUT/libmarmot_c.a"; then cp "$MARMOT_ARCHIVE" "$OUT/libmarmot_c.a"; fi
+  SVG_ARCHIVE="$OUT/cargo/$MARMOT_STAMP/$RUST_TARGET/release/libwn_svg.a"
+  if [ "${WN_WRITE_PREBUILT_STAMPS:-0}" = 1 ]; then
+    cp -f "$SVG_ARCHIVE" "$OUT/libwn_svg.a"
+    prebuilt_stamp_store "$HERE" "$CROSS_RUST_KEY" "$OUT/prebuilt-rust.stamp" \
+      "build/cross/$TARGET/libmarmot_c.a" "build/cross/$TARGET/libwn_svg.a"
+    SVG_ARCHIVE="$OUT/libwn_svg.a"
+  fi
+fi
 
 mkdir -p "$OUT/fbx" "$OUT/math" "$OUT/stb"
 KEY="$(cross_key ufbx "$HERE/vendor/ufbx/ufbx.c" "$HERE/vendor/ufbx/ufbx.h")"

@@ -278,127 +278,145 @@ MDK_PATCHES=(
   "$HERE/patches/mdk-hold-invite-media.patch"
   "$HERE/patches/mdk-openbsd-host-tools.patch"
 )
-
-if [ ! -d "$MDK" ]; then
-  git clone --filter=blob:none "$MDK_REPO" "$MDK"
+MDK_FEATURES=(otlp-export)
+case "${PRODUCT_ANALYTICS_EXPORT:-0}" in
+1 | true) MDK_FEATURES+=(product-analytics-export) ;;
+esac
+MDK_PATCHES_REL=("${MDK_PATCHES[@]#"$HERE/"}")
+MDK_PREBUILT_KEY="$(prebuilt_hash "$HERE" "mdk prebuilt $MDK_PIN ${MDK_FEATURES[*]} $(uname -sm)" "${MDK_PATCHES_REL[@]}")"
+MDK_PREBUILT_HIT=0
+if [ "${1:-}" != sources ] && [ "${WN_PREBUILT_DEPS:-0}" = 1 ] &&
+  prebuilt_stamp_fresh "$HERE" "$MDK_PREBUILT_KEY" "$HERE/build/prebuilt-mdk.stamp" \
+    vendor/mdk/crates/marmot-c/output/lib/libmarmot_c.a vendor/mdk/crates/marmot-c/output/include/marmot.h; then
+  echo "==> prebuilt deps hit: marmot-c"
+  MDK_PREBUILT_HIT=1
+  native_env
+elif [ "${1:-}" = sources ] && [ "${WN_PREBUILT_DEPS:-0}" = 1 ] && [ "${WN_SKIP_MDK_SOURCE:-0}" = 1 ]; then
+  MDK_PREBUILT_HIT=1
 fi
 
-if [ "$(git -C "$MDK" rev-parse HEAD)" != "$MDK_PIN" ]; then
-  # Drop applied patches wholesale. Reverse-applying them one by one also
-  # "unapplies" hunks upstream's default branch already carries, which
-  # dirties a fresh clone and blocks the checkout below.
-  git -C "$MDK" reset --hard -q
-  git -C "$MDK" clean -fdq
-  git -C "$MDK" fetch origin "$MDK_PIN"
-  git -C "$MDK" checkout --detach "$MDK_PIN"
-  rm -rf "$BUNDLE"
-fi
-
-PATCHES_HASH="$(sha256sum "${MDK_PATCHES[@]}")"
-# A dropped or edited patch cannot be recognized in a tree that has the old
-# one applied. CI trees hold no edits worth keeping, so start those clean.
-if [ -n "${CI:-}" ] && [ -f "$BUNDLE/.mdk-patches" ] && [ "$(cat "$BUNDLE/.mdk-patches")" != "$PATCHES_HASH" ]; then
-  git -C "$MDK" reset --hard -q
-  git -C "$MDK" clean -fdq
-fi
-# Apply Linux integration changes to a fresh or partially patched checkout.
-bash "$HERE/scripts/apply-mdk-patches.sh" "$MDK" "${MDK_PATCHES[@]}"
-mkdir -p "$BUNDLE"
-printf '%s\n' "$PATCHES_HASH" >"$BUNDLE/.mdk-patches"
-if [ "${1:-}" != sources ]; then
-  RUST_ENV=()
-  MDK_FEATURES=(otlp-export)
-  case "${PRODUCT_ANALYTICS_EXPORT:-0}" in
-  1 | true) MDK_FEATURES+=(product-analytics-export) ;;
-  esac
-  if [ "$(uname -s)" = OpenBSD ]; then
-    # ponytail: OpenBSD has no rustup, and its rust package (1.94) predates
-    # MDK's pinned toolchain. libsqlite3-sys's build script uses cfg_select!
-    # and marmot-observability uses AtomicU64::try_update, both still
-    # unstable there. Unlock those features on the stable compiler.
-    # Drop this once the package reaches vendor/mdk/rust-toolchain.toml.
-    RUST_ENV=(RUSTC_BOOTSTRAP=1 RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Zcrate-attr=feature(cfg_select) -Zcrate-attr=feature(atomic_try_update)"
-      LIBSQLITE3_FLAGS="${LIBSQLITE3_FLAGS:+$LIBSQLITE3_FLAGS }-DOMIT_MEMLOCK -Dmalloc=malloc_conceal -Dcalloc=calloc_conceal")
-  elif [ "$(uname -s)" = Darwin ]; then
-    # Keep Apple's LINKEDIT pool aligned (rust-lang/rust#157750).
-    RUST_ENV=(CARGO_PROFILE_RELEASE_STRIP=none)
+if [ "$MDK_PREBUILT_HIT" = 0 ]; then
+  if [ ! -d "$MDK" ]; then
+    git clone --filter=blob:none "$MDK_REPO" "$MDK"
   fi
-  # Keep artifacts outside vendor/mdk: changing its pin cleans that checkout.
-  # cc-rs does not fingerprint compiler upgrades at the same path, so isolate
-  # compiler/flags environments, but NOT MDK pins/patches. Cargo checks source
-  # changes on every invocation; a final-bundle stamp must never bypass it.
-  MDK_BUILD_ENV="$({
-    (cd "$MDK" && export PATH="$HOME/.cargo/bin:$PATH" && env "${RUST_ENV[@]}" rustc -vV && cargo -vV)
-    for tool in "${CC:-clang}" "${CXX:-c++}" "${AR:-ar}"; do
-      read -r -a tool_command <<<"$tool"
-      printf '%s\n' "$tool"
-      if ! "${tool_command[@]}" --version 2>&1; then
-        sha256sum "$(command -v "${tool_command[0]}")"
-      fi
-    done
-    printf '%s\n' "${RUST_ENV[@]}" 'OTLP_EXPORT=1'
-    env | LC_ALL=C sort | while IFS= read -r setting; do
-      case "$setting" in
-      CARGO_BUILD_JOBS=*) ;; # Scheduling only. Keep artifacts across runner sizes.
-      CC=* | CC_*=* | CXX=* | CXX_*=* | AR=* | AR_*=* | CFLAGS*=* | CXXFLAGS*=* | CPPFLAGS*=* | LDFLAGS*=* | RUSTFLAGS=* | CARGO_ENCODED_RUSTFLAGS=* | RUSTC*=* | RUSTUP_TOOLCHAIN=* | CARGO_BUILD_*=* | CARGO_TARGET_*=* | CARGO_PROFILE_*=* | PKG_CONFIG*=* | OPENSSL*=* | LIBSQLITE3*=* | SQLITE3*=* | SDKROOT=* | MACOSX_DEPLOYMENT_TARGET=* | PRODUCT_ANALYTICS_EXPORT=*)
-        printf '%s\n' "$setting"
-        ;;
-      esac
-    done
-  } | sha256sum | cut -d' ' -f1)"
-  # An explicit CARGO_TARGET_DIR supplies the root, with the same isolation.
-  MDK_CARGO_TARGET="${CARGO_TARGET_DIR:-$HERE/build/cargo/native}/$MDK_BUILD_ENV"
-  case "$MDK_CARGO_TARGET" in
-  /*) ;;
-  *) MDK_CARGO_TARGET="$PWD/$MDK_CARGO_TARGET" ;;
-  esac
-  (
-    cd "$MDK"
-    export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR="$MDK_CARGO_TARGET"
-    # GCC folds SQLCipher's TLS seed into overflowing relocations (sqlcipher#600).
-    export CC="${CC:-clang}"
-    # marmot-c is an rlib by default. Keep `lib` beside staticlib: without it
-    # Cargo applies thin LTO and the archive's bytes differ from MDK's release.
-    mkdir -p "$MDK_CARGO_TARGET"
-    messages="$MDK_CARGO_TARGET/marmot-c.jsonl"
-    env "${RUST_ENV[@]}" cargo rustc --release --locked -p marmot-c --lib --crate-type staticlib,lib \
-      --features "${MDK_FEATURES[*]}" --message-format=json-render-diagnostics >"$messages"
-    mkdir -p "$BUNDLE/lib"
-    archive="$MDK_CARGO_TARGET/release/libmarmot_c.a"
-    if ! cmp -s "$archive" "$BUNDLE/lib/libmarmot_c.a"; then cp "$archive" "$BUNDLE/lib/libmarmot_c.a"; fi
 
-    # The app does not ship MDK's SDK. Test its patched ABI against a header
-    # generated from this source, not the upstream release inventory.
-    if [ "${1:-}" = test ]; then
-      version=$(sed -n 's/^required=//p' crates/marmot-c/c-header.sh)
-      if [ "$(cbindgen --version 2>/dev/null || :)" = "cbindgen $version" ]; then
-        cbindgen=$(command -v cbindgen)
-      else
-        tools="$HERE/build/tools/cbindgen-$version"
-        cbindgen="$tools/bin/cbindgen"
-        if [ ! -x "$cbindgen" ]; then
-          cargo install --locked --version "=$version" --root "$tools" cbindgen
+  if [ "$(git -C "$MDK" rev-parse HEAD)" != "$MDK_PIN" ]; then
+    # Drop applied patches wholesale. Reverse-applying them one by one also
+    # "unapplies" hunks upstream's default branch already carries, which
+    # dirties a fresh clone and blocks the checkout below.
+    git -C "$MDK" reset --hard -q
+    git -C "$MDK" clean -fdq
+    git -C "$MDK" fetch origin "$MDK_PIN"
+    git -C "$MDK" checkout --detach "$MDK_PIN"
+    rm -rf "$BUNDLE"
+  fi
+
+  PATCHES_HASH="$(sha256sum "${MDK_PATCHES[@]}")"
+  # A dropped or edited patch cannot be recognized in a tree that has the old
+  # one applied. CI trees hold no edits worth keeping, so start those clean.
+  if [ -n "${CI:-}" ] && [ -f "$BUNDLE/.mdk-patches" ] && [ "$(cat "$BUNDLE/.mdk-patches")" != "$PATCHES_HASH" ]; then
+    git -C "$MDK" reset --hard -q
+    git -C "$MDK" clean -fdq
+  fi
+  # Apply Linux integration changes to a fresh or partially patched checkout.
+  bash "$HERE/scripts/apply-mdk-patches.sh" "$MDK" "${MDK_PATCHES[@]}"
+  mkdir -p "$BUNDLE"
+  printf '%s\n' "$PATCHES_HASH" >"$BUNDLE/.mdk-patches"
+  if [ "${1:-}" != sources ]; then
+    RUST_ENV=()
+    if [ "$(uname -s)" = OpenBSD ]; then
+      # ponytail: OpenBSD has no rustup, and its rust package (1.94) predates
+      # MDK's pinned toolchain. libsqlite3-sys's build script uses cfg_select!
+      # and marmot-observability uses AtomicU64::try_update, both still
+      # unstable there. Unlock those features on the stable compiler.
+      # Drop this once the package reaches vendor/mdk/rust-toolchain.toml.
+      RUST_ENV=(RUSTC_BOOTSTRAP=1 RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Zcrate-attr=feature(cfg_select) -Zcrate-attr=feature(atomic_try_update)"
+        LIBSQLITE3_FLAGS="${LIBSQLITE3_FLAGS:+$LIBSQLITE3_FLAGS }-DOMIT_MEMLOCK -Dmalloc=malloc_conceal -Dcalloc=calloc_conceal")
+    elif [ "$(uname -s)" = Darwin ]; then
+      # Keep Apple's LINKEDIT pool aligned (rust-lang/rust#157750).
+      RUST_ENV=(CARGO_PROFILE_RELEASE_STRIP=none)
+    fi
+    # Keep artifacts outside vendor/mdk: changing its pin cleans that checkout.
+    # cc-rs does not fingerprint compiler upgrades at the same path, so isolate
+    # compiler/flags environments, but NOT MDK pins/patches. Cargo checks source
+    # changes on every invocation; a final-bundle stamp must never bypass it.
+    MDK_BUILD_ENV="$({
+      (cd "$MDK" && export PATH="$HOME/.cargo/bin:$PATH" && env "${RUST_ENV[@]}" rustc -vV && cargo -vV)
+      for tool in "${CC:-clang}" "${CXX:-c++}" "${AR:-ar}"; do
+        read -r -a tool_command <<<"$tool"
+        printf '%s\n' "$tool"
+        if ! "${tool_command[@]}" --version 2>&1; then
+          sha256sum "$(command -v "${tool_command[0]}")"
         fi
-      fi
-      # c-header.sh does the same, but only with the cbindgen on PATH.
-      mkdir -p "$BUNDLE/include"
-      expanded="$MDK_CARGO_TARGET/marmot-c-expanded.rs"
-      # The build script above already generated these bindings. Without them
-      # the parity script compiles all of MDK again to extract the metadata.
-      generated="$(python3 -c '
+      done
+      printf '%s\n' "${RUST_ENV[@]}" 'OTLP_EXPORT=1'
+      env | LC_ALL=C sort | while IFS= read -r setting; do
+        case "$setting" in
+        CARGO_BUILD_JOBS=*) ;; # Scheduling only. Keep artifacts across runner sizes.
+        CC=* | CC_*=* | CXX=* | CXX_*=* | AR=* | AR_*=* | CFLAGS*=* | CXXFLAGS*=* | CPPFLAGS*=* | LDFLAGS*=* | RUSTFLAGS=* | CARGO_ENCODED_RUSTFLAGS=* | RUSTC*=* | RUSTUP_TOOLCHAIN=* | CARGO_BUILD_*=* | CARGO_TARGET_*=* | CARGO_PROFILE_*=* | PKG_CONFIG*=* | OPENSSL*=* | LIBSQLITE3*=* | SQLITE3*=* | SDKROOT=* | MACOSX_DEPLOYMENT_TARGET=* | PRODUCT_ANALYTICS_EXPORT=*)
+          printf '%s\n' "$setting"
+          ;;
+        esac
+      done
+    } | sha256sum | cut -d' ' -f1)"
+    # An explicit CARGO_TARGET_DIR supplies the root, with the same isolation.
+    MDK_CARGO_TARGET="${CARGO_TARGET_DIR:-$HERE/build/cargo/native}/$MDK_BUILD_ENV"
+    case "$MDK_CARGO_TARGET" in
+    /*) ;;
+    *) MDK_CARGO_TARGET="$PWD/$MDK_CARGO_TARGET" ;;
+    esac
+    (
+      cd "$MDK"
+      export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR="$MDK_CARGO_TARGET"
+      # GCC folds SQLCipher's TLS seed into overflowing relocations (sqlcipher#600).
+      export CC="${CC:-clang}"
+      # marmot-c is an rlib by default. Keep `lib` beside staticlib: without it
+      # Cargo applies thin LTO and the archive's bytes differ from MDK's release.
+      mkdir -p "$MDK_CARGO_TARGET"
+      messages="$MDK_CARGO_TARGET/marmot-c.jsonl"
+      env "${RUST_ENV[@]}" cargo rustc --release --locked -p marmot-c --lib --crate-type staticlib,lib \
+        --features "${MDK_FEATURES[*]}" --message-format=json-render-diagnostics >"$messages"
+      mkdir -p "$BUNDLE/lib"
+      archive="$MDK_CARGO_TARGET/release/libmarmot_c.a"
+      if ! cmp -s "$archive" "$BUNDLE/lib/libmarmot_c.a"; then cp "$archive" "$BUNDLE/lib/libmarmot_c.a"; fi
+
+      # The app does not ship MDK's SDK. Test its patched ABI against a header
+      # generated from this source, not the upstream release inventory.
+      if [ "${1:-}" = test ] || [ "${WN_WRITE_PREBUILT_STAMPS:-0}" = 1 ]; then
+        version=$(sed -n 's/^required=//p' crates/marmot-c/c-header.sh)
+        if [ "$(cbindgen --version 2>/dev/null || :)" = "cbindgen $version" ]; then
+          cbindgen=$(command -v cbindgen)
+        else
+          tools="$HERE/build/tools/cbindgen-$version"
+          cbindgen="$tools/bin/cbindgen"
+          if [ ! -x "$cbindgen" ]; then
+            cargo install --locked --version "=$version" --root "$tools" cbindgen
+          fi
+        fi
+        # c-header.sh does the same, but only with the cbindgen on PATH.
+        mkdir -p "$BUNDLE/include"
+        expanded="$MDK_CARGO_TARGET/marmot-c-expanded.rs"
+        # The build script above already generated these bindings. Without them
+        # the parity script compiles all of MDK again to extract the metadata.
+        generated="$(python3 -c '
 import json, sys
 for line in open(sys.argv[1]):
     message = json.loads(line)
     if message["reason"] == "build-script-executed" and "/crates/marmot-c#" in message["package_id"]:
         print(message["out_dir"] + "/src")
 ' "$messages")"
-      test -d "$generated"
-      env "${RUST_ENV[@]}" MARMOT_C_PREBUILT_GENERATED_DIR="$generated" python3 -B scripts/check_c_binding_parity.py --write-expanded "$expanded"
-      "$cbindgen" --config crates/marmot-c/cbindgen.toml \
-        --output "$BUNDLE/include/marmot.h" "$expanded"
+        test -d "$generated"
+        env "${RUST_ENV[@]}" MARMOT_C_PREBUILT_GENERATED_DIR="$generated" python3 -B scripts/check_c_binding_parity.py --write-expanded "$expanded"
+        "$cbindgen" --config crates/marmot-c/cbindgen.toml \
+          --output "$BUNDLE/include/marmot.h" "$expanded"
+      fi
+    )
+    if [ "${WN_WRITE_PREBUILT_STAMPS:-0}" = 1 ]; then
+      prebuilt_stamp_store "$HERE" "$MDK_PREBUILT_KEY" "$HERE/build/prebuilt-mdk.stamp" \
+        vendor/mdk/crates/marmot-c/output/lib/libmarmot_c.a vendor/mdk/crates/marmot-c/output/include/marmot.h
     fi
-  )
-  native_env
+    native_env
+  fi
 fi
 
 # OpenBSD pledge cannot permit SysV shared memory. Link the XPutImage-capable
@@ -630,10 +648,16 @@ bash "$HERE/scripts/build-emoji.sh" "$HERE/vendor"
 
 # Common passwords are compiled into the app, never fetched during a check.
 # Copied on every run, so a new pin always reaches the #load path.
-PASSWORDS="$(fetch seclists-passwords)"
-PASSWORDS_LICENSE="$(fetch seclists-license)"
-cp "$PASSWORDS" "$HERE/vendor/common-passwords.txt"
-cp "$PASSWORDS_LICENSE" "$HERE/vendor/common-passwords.LICENSE"
+PASSWORDS_SHA="$(awk '$1 == "seclists-passwords-file" && $2 == "=" {print $3}' "$HERE/DEPS_PIN")"
+PASSWORDS_LIC_SHA="$(awk '$1 == "seclists-license-file" && $2 == "=" {print $3}' "$HERE/DEPS_PIN")"
+if ! printf '%s  %s\n' "$PASSWORDS_SHA" "$HERE/vendor/common-passwords.txt" | sha256sum -c --status 2>/dev/null; then
+  PASSWORDS="$(fetch seclists-passwords)"
+  cp "$PASSWORDS" "$HERE/vendor/common-passwords.txt"
+fi
+if ! printf '%s  %s\n' "$PASSWORDS_LIC_SHA" "$HERE/vendor/common-passwords.LICENSE" | sha256sum -c --status 2>/dev/null; then
+  PASSWORDS_LICENSE="$(fetch seclists-license)"
+  cp "$PASSWORDS_LICENSE" "$HERE/vendor/common-passwords.LICENSE"
+fi
 
 # Bundled fonts, staged like the emoji tiles above so every package ships
 # byte-identical faces regardless of the build host's font packages.
@@ -726,9 +750,29 @@ fi
 # the Liberation faces staged above. Cargo runs from vendor/mdk so rustup
 # selects MDK's pinned toolchain; it shares MDK's compiler-isolated target
 # directory and checks freshness itself on every run.
-(cd "$MDK" && export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR="$MDK_CARGO_TARGET" &&
-  cargo build --release --locked --manifest-path "$HERE/svg-decoder/Cargo.toml")
-SVG_LIB="$MDK_CARGO_TARGET/release/libwn_svg.a"
+SVG_PREBUILT_KEY="$(prebuilt_hash "$HERE" "svg prebuilt $(uname -sm)" \
+  svg-decoder \
+  vendor/fonts/LiberationSans-Regular.ttf vendor/fonts/LiberationSans-Bold.ttf \
+  vendor/fonts/LiberationSans-Italic.ttf vendor/fonts/LiberationSans-BoldItalic.ttf \
+  vendor/fonts/LiberationMono-Regular.ttf)"
+if [ "${WN_PREBUILT_DEPS:-0}" = 1 ] &&
+  prebuilt_stamp_fresh "$HERE" "$SVG_PREBUILT_KEY" "$HERE/build/prebuilt-svg.stamp" build/libwn_svg.a; then
+  echo "==> prebuilt deps hit: svg-decoder"
+  SVG_LIB="$HERE/build/libwn_svg.a"
+else
+  if [ ! -d "$MDK" ]; then
+    git clone --filter=blob:none "$MDK_REPO" "$MDK"
+    git -C "$MDK" checkout --detach "$MDK_PIN"
+  fi
+  (cd "$MDK" && export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR="${MDK_CARGO_TARGET:-$HERE/build/cargo/native/svg}" &&
+    cargo build --release --locked --manifest-path "$HERE/svg-decoder/Cargo.toml")
+  SVG_LIB="${MDK_CARGO_TARGET:-$HERE/build/cargo/native/svg}/release/libwn_svg.a"
+  if [ "${WN_WRITE_PREBUILT_STAMPS:-0}" = 1 ]; then
+    cp "$SVG_LIB" "$HERE/build/libwn_svg.a"
+    prebuilt_stamp_store "$HERE" "$SVG_PREBUILT_KEY" "$HERE/build/prebuilt-svg.stamp" build/libwn_svg.a
+    SVG_LIB="$HERE/build/libwn_svg.a"
+  fi
+fi
 # What Rust's standard library needs beside libc.
 case "$(uname -s)" in
 Linux) SVG_LINK=(-pthread -ldl -lm) ;;
@@ -887,6 +931,7 @@ helper_tests() (
     waiting+=("$!:$1")
   }
   bash "$HERE/tests/build-cache-test.sh"
+  bash "$HERE/tests/ci-deps-test.sh"
   bash "$HERE/tests/odin-report-test.sh"
   bash "$HERE/tests/version-test.sh"
   bash "$HERE/tests/mdk-patches-test.sh"

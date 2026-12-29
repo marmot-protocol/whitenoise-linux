@@ -1,0 +1,67 @@
+# Prebuilt CI toolchain images published to GHCR by content hash.
+name: CI images
+
+on:
+  push:
+    branches: [develop, master]
+    paths:
+      - packaging/ci/Containerfile
+      - packaging/cross/Containerfile
+      - packaging/flatpak/Containerfile
+      - scripts/flatpak-xz.c
+      - .github/workflows/ci-images.yml
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Rebuild and overwrite images even if their tags exist in GHCR
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: wn-ci-images-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    name: Publish ci-${{ matrix.kind }}
+    if: github.repository == 'marmot-protocol/whitenoise-linux'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [native, cross, flatpak]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: bash scripts/ci-container.sh login
+
+      - name: Check whether image tag already exists
+        id: check
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          ref=$(bash scripts/ci-container.sh ref '${{ matrix.kind }}')
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          if [[ "$FORCE" != true ]] && podman manifest inspect "$ref" >/dev/null 2>&1; then
+            echo "Image $ref already exists in GHCR; skipping build."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build and push image
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          ref='${{ steps.check.outputs.ref }}'
+          bash scripts/ci-container.sh build '${{ matrix.kind }}'
+          podman push "$ref"
+          podman tag "$ref" "${ref%:*}:latest"
+          podman push "${ref%:*}:latest"

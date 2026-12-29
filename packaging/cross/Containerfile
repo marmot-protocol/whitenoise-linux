@@ -33,5 +33,10 @@ ARG JSIGN_VERSION=7.5
 ARG JSIGN_SHA256=602a51c3545a6dc4fb99bd2ea7152b26d1345916d0c93ddfbd5936cb735af91c
 RUN mkdir -p /opt/jsign && curl -fsSL "https://github.com/ebourg/jsign/releases/download/${JSIGN_VERSION}/jsign-${JSIGN_VERSION}.jar" -o /opt/jsign/jsign.jar \
     && echo "$JSIGN_SHA256  /opt/jsign/jsign.jar" | sha256sum -c -
+ARG ORAS_VERSION=1.5.0
+ARG ORAS_SHA256=a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6
+RUN curl -fsSL "https://github.com/oras-project/oras/releases/download/v${ORAS_VERSION}/oras_${ORAS_VERSION}_linux_amd64.tar.gz" -o /tmp/oras.tar.gz \
+    && echo "$ORAS_SHA256  /tmp/oras.tar.gz" | sha256sum -c - \
+    && tar xzf /tmp/oras.tar.gz -C /usr/local/bin oras && rm /tmp/oras.tar.gz
 ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 ENTRYPOINT ["bash", "scripts/cross-build.sh"]

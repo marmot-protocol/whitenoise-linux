@@ -52,6 +52,7 @@ jobs:
       CARGO_BUILD_JOBS: ${{ matrix.target == 'linux-arm64' && 2 || 6 }}
       WN_BUILD_JOBS: 6
       CMAKE_BUILD_PARALLEL_LEVEL: 6
+      WN_PREBUILT_DEPS: "1"
     strategy:
       fail-fast: false
       matrix:
@@ -66,37 +67,16 @@ jobs:
       - name: Identify package source
         shell: bash
         run: git rev-parse HEAD
-      - name: Enable Windows release packaging and cache
+      - name: Enable Windows release packaging
         if: matrix.target == 'windows-amd64' && env.WN_PACKAGE_VERSION != ''
         shell: bash
-        run: |
-          printf '%s\n' 'RELEASE=true' 'VCPKG_BINARY_SOURCES=clear;files,/work/build/ci-vcpkg,readwrite' >> "$GITHUB_ENV"
+        run: echo 'RELEASE=true' >> "$GITHUB_ENV"
       - name: Start cross build environment
         id: start
         shell: bash
         run: bash scripts/ci-boat.sh start cross large
-      - name: Identify Windows cross SDK
-        if: env.VCPKG_BINARY_SOURCES != ''
-        id: windows-sdk
-        continue-on-error: true
-        shell: bash
-        run: |
-          sdk=$(WN_BOAT_HOST_STEP=1 bash scripts/ci-boat.sh run <(echo 'bash scripts/ci-container.sh debian-sdk-key'))
-          [[ $sdk =~ ^[0-9a-f]{64}$ ]]
-          echo "fingerprint=$sdk" >> "$GITHUB_OUTPUT"
-      - name: Restore Windows vcpkg archives
-        if: steps.windows-sdk.outputs.fingerprint != ''
-        id: windows-cache
-        continue-on-error: true
-        uses: actions/cache/restore@v4
-        with:
-          path: build/ci-vcpkg
-          key: windows-vcpkg-v1-${{ steps.windows-sdk.outputs.fingerprint }}-${{ hashFiles('DEPS_PIN', 'packaging/cross/**', 'scripts/cross-toolchain.sh', 'scripts/cross-deps.sh') }}
-      - name: Send Windows vcpkg archives to Boat
-        if: steps.windows-cache.outputs.cache-hit == 'true'
-        continue-on-error: true
-        shell: bash
-        run: bash scripts/ci-boat.sh push build/ci-vcpkg
+      - name: Pull prebuilt dependencies
+        run: bash scripts/ci-deps.sh pull 'cross-${{ matrix.target }}' || true
       - name: Clear previous packages and smoke evidence
         run: rm -rf dist build/cross-smoke build/cross-evidence
       - name: Cross compile and package
@@ -180,19 +160,6 @@ jobs:
           name: smoke-${{ matrix.target }}
           path: build/cross-evidence/${{ matrix.target }}.png
           if-no-files-found: error
-      - name: Retrieve new Windows vcpkg archives
-        if: steps.windows-cache.outputs.cache-primary-key != '' && steps.windows-cache.outputs.cache-hit != 'true'
-        id: windows-cache-export
-        continue-on-error: true
-        shell: bash
-        run: bash scripts/ci-boat.sh pull build/ci-vcpkg
-      - name: Save Windows vcpkg archives
-        if: steps.windows-cache-export.outcome == 'success'
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: build/ci-vcpkg
-          key: ${{ steps.windows-cache.outputs.cache-primary-key }}
       - name: Stop cross build environment
         if: always()
         shell: bash
@@ -372,58 +339,11 @@ jobs:
         env:
           WN_SPARKLE_PRIVATE_KEY: ${{ secrets.WN_SPARKLE_PRIVATE_KEY }}
         run: test -n "$WN_SPARKLE_PRIVATE_KEY" || { echo 'Missing WN_SPARKLE_PRIVATE_KEY for macOS release' >&2; exit 1; }
-      - name: Identify compiler environment
-        id: toolchain
-        run: |
-          source "$RUNNER_TEMP/tools/env"
-          fingerprint=$({
-            rustc -vV
-            cargo -V
-            xcrun clang --version
-            xcrun --sdk macosx --show-sdk-version
-            xcrun --sdk macosx --show-sdk-path
-          } | sha256sum | cut -d' ' -f1)
-          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
-      - name: Restore vcpkg binary cache
-        id: vcpkg-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/vcpkg/archives
-          key: vcpkg-${{ matrix.target }}-${{ hashFiles('DEPS_PIN', 'packaging/cross/vcpkg.json', 'scripts/cross-toolchain.sh', 'scripts/cross-deps.sh') }}
-          restore-keys: vcpkg-${{ matrix.target }}-
-      # App-only commits reuse the same Cargo snapshot. Cargo still checks it.
-      - name: Restore Cargo state
-        id: cargo-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            build/cross/${{ matrix.target }}/cargo
-            ~/.cargo/registry
-            ~/.cargo/git
-            ~/.rustup/toolchains
-          key: cross-cargo-v2-${{ matrix.target }}-${{ steps.toolchain.outputs.fingerprint }}-${{ hashFiles('DEPS_PIN', 'patches/mdk-*.patch', 'packaging/cross/Containerfile', 'scripts/cross-build.sh', 'scripts/cross-toolchain.sh', 'scripts/macos-setup.sh') }}
-          restore-keys: |
-            cross-cargo-v2-${{ matrix.target }}-${{ steps.toolchain.outputs.fingerprint }}-${{ hashFiles('DEPS_PIN', 'patches/mdk-*.patch', 'scripts/cross-build.sh', 'scripts/cross-toolchain.sh') }}-
-            cross-cargo-v2-${{ matrix.target }}-${{ steps.toolchain.outputs.fingerprint }}-
-      - name: Restore C dependencies
-        id: cdeps-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            build/cross/${{ matrix.target }}/fbx/ufbx.o
-            build/cross/${{ matrix.target }}/ufbx.cache
-            build/cross/${{ matrix.target }}/mpv-stage
-            build/cross/${{ matrix.target }}/mpv.stamp
-            build/cross/${{ matrix.target }}/sherpa-onnx
-            build/cross/${{ matrix.target }}/vcpkg-installed
-            build/cross/${{ matrix.target }}/vcpkg.stamp
-            vendor/vcpkg
-            !vendor/vcpkg/buildtrees
-            !vendor/vcpkg/packages
-          key: cross-cdeps-v2-${{ matrix.target }}-${{ steps.toolchain.outputs.fingerprint }}-${{ hashFiles('DEPS_PIN', 'packaging/cross/vcpkg.json', 'scripts/cross-build.sh', 'scripts/cross-toolchain.sh', 'scripts/cross-deps.sh') }}
-          restore-keys: cross-cdeps-v2-${{ matrix.target }}-${{ steps.toolchain.outputs.fingerprint }}-
+      - name: Pull prebuilt dependencies
+        run: bash scripts/ci-deps.sh pull '${{ matrix.target }}' || true
       - name: Build and package
         env:
+          WN_PREBUILT_DEPS: "1"
           WN_SPARKLE_PRIVATE_KEY: ${{ steps.release-signing.outcome == 'success' && secrets.WN_SPARKLE_PRIVATE_KEY || '' }}
           WN_METRICS_WRITE_TOKEN: ${{ github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && secrets.WN_METRICS_WRITE_TOKEN || '' }}
           WN_AUDIT_WRITE_TOKEN: ${{ github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && secrets.WN_AUDIT_WRITE_TOKEN || '' }}
@@ -442,38 +362,6 @@ jobs:
             ${{ runner.temp }}/tools/bun.zip
             ~/Library/Caches/Homebrew
           key: ${{ steps.tools-cache.outputs.cache-primary-key }}
-      - name: Save Cargo state
-        if: success() && (env.WN_PACKAGE_VERSION != '' || github.event_name == 'workflow_dispatch') && steps.cargo-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            build/cross/${{ matrix.target }}/cargo
-            ~/.cargo/registry
-            ~/.cargo/git
-            ~/.rustup/toolchains
-          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
-      - name: Save C dependencies
-        if: success() && (env.WN_PACKAGE_VERSION != '' || github.event_name == 'workflow_dispatch') && steps.cdeps-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            build/cross/${{ matrix.target }}/fbx/ufbx.o
-            build/cross/${{ matrix.target }}/ufbx.cache
-            build/cross/${{ matrix.target }}/mpv-stage
-            build/cross/${{ matrix.target }}/mpv.stamp
-            build/cross/${{ matrix.target }}/sherpa-onnx
-            build/cross/${{ matrix.target }}/vcpkg-installed
-            build/cross/${{ matrix.target }}/vcpkg.stamp
-            vendor/vcpkg
-            !vendor/vcpkg/buildtrees
-            !vendor/vcpkg/packages
-          key: ${{ steps.cdeps-cache.outputs.cache-primary-key }}
-      - name: Save vcpkg binary cache
-        if: always() && (env.WN_PACKAGE_VERSION != '' || github.event_name == 'workflow_dispatch') && steps.vcpkg-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ~/.cache/vcpkg/archives
-          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
       # Apple clang has crashed (SIGABRT) on harfbuzz here. Keep its crash
       # report and preprocessed reproducer, which otherwise die with the runner.
       - name: Collect compiler crash reports

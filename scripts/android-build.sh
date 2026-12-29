@@ -72,9 +72,28 @@ unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH LIBRARY_PATH
 export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig:$PREFIX/share/pkgconfig"
 export PKG_CONFIG_PATH= PKG_CONFIG_SYSROOT_DIR=
 
+source "$HERE/scripts/build-cache.sh"
+
+android_rust_key() {
+  local mdk_pin
+  mdk_pin="$(awk '$1 == "mdk-commit" && $2 == "=" {print $3}' "$HERE/DEPS_PIN")"
+  prebuilt_hash "$HERE" "android rust $TARGET $mdk_pin $(cat "$NDK/source.properties")" \
+    patches svg-decoder \
+    vendor/fonts/LiberationSans-Regular.ttf vendor/fonts/LiberationSans-Bold.ttf \
+    vendor/fonts/LiberationSans-Italic.ttf vendor/fonts/LiberationSans-BoldItalic.ttf \
+    vendor/fonts/LiberationMono-Regular.ttf
+}
+
 build_backend() {
-  local key="${TRIPLE//-/_}" upper="${TRIPLE^^}"
+  local key="${TRIPLE//-/_}" upper="${TRIPLE^^}" rust_key
   upper="${upper//-/_}"
+  rust_key="$(android_rust_key)"
+  if [ "${WN_PREBUILT_DEPS:-0}" = 1 ] &&
+    prebuilt_stamp_fresh "$HERE" "$rust_key" "$OUT/prebuilt-rust.stamp" \
+      "build/cross/$TARGET/libmarmot_c.a" "build/cross/$TARGET/libwn_svg.a"; then
+    echo "==> prebuilt deps hit: $TARGET rust"
+    return 0
+  fi
   (
     cd "$HERE/vendor/mdk"
     rustup target add "$TRIPLE"
@@ -86,8 +105,15 @@ build_backend() {
     # resvg for wn-image (svg-decoder/lib.rs).
     "${cargo_env[@]}" cargo build --locked --release --target "$TRIPLE" --manifest-path "$HERE/svg-decoder/Cargo.toml" -j "${CARGO_BUILD_JOBS:-6}"
   )
-  ln -sf "$CARGO_TARGET_DIR/$TRIPLE/release/libmarmot_c.a" "$OUT/libmarmot_c.a"
-  ln -sf "$CARGO_TARGET_DIR/$TRIPLE/release/libwn_svg.a" "$OUT/libwn_svg.a"
+  if [ "${WN_WRITE_PREBUILT_STAMPS:-0}" = 1 ]; then
+    cp -f "$CARGO_TARGET_DIR/$TRIPLE/release/libmarmot_c.a" "$OUT/libmarmot_c.a"
+    cp -f "$CARGO_TARGET_DIR/$TRIPLE/release/libwn_svg.a" "$OUT/libwn_svg.a"
+    prebuilt_stamp_store "$HERE" "$rust_key" "$OUT/prebuilt-rust.stamp" \
+      "build/cross/$TARGET/libmarmot_c.a" "build/cross/$TARGET/libwn_svg.a"
+  else
+    ln -sf "$CARGO_TARGET_DIR/$TRIPLE/release/libmarmot_c.a" "$OUT/libmarmot_c.a"
+    ln -sf "$CARGO_TARGET_DIR/$TRIPLE/release/libwn_svg.a" "$OUT/libwn_svg.a"
+  fi
 }
 
 prepare_odin() {
@@ -275,7 +301,14 @@ if [ "$STAGE" = all ]; then
   bash "$HERE/scripts/android-deps.sh" "$TARGET"
 fi
 if [ "$STAGE" = all ] || [ "$STAGE" = backend ]; then
-  env -u WN_METRICS_WRITE_TOKEN -u WN_AUDIT_WRITE_TOKEN bash "$HERE/scripts/build.sh" sources
+  skip_mdk=0
+  if [ "${WN_PREBUILT_DEPS:-0}" = 1 ] && [ -f "$OUT/prebuilt-rust.stamp" ] &&
+     [ -f "$HERE/vendor/fonts/LiberationSans-Regular.ttf" ] &&
+     prebuilt_stamp_fresh "$HERE" "$(android_rust_key)" "$OUT/prebuilt-rust.stamp" \
+       "build/cross/$TARGET/libmarmot_c.a" "build/cross/$TARGET/libwn_svg.a"; then
+    skip_mdk=1
+  fi
+  env -u WN_METRICS_WRITE_TOKEN -u WN_AUDIT_WRITE_TOKEN WN_SKIP_MDK_SOURCE="$skip_mdk" bash "$HERE/scripts/build.sh" sources
   build_backend
 fi
 if [ "$STAGE" = all ] || [ "$STAGE" = app ]; then build_native; fi
