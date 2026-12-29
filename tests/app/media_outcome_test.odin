@@ -301,7 +301,7 @@ media_slots_mixed :: proc(t: ^testing.T) {
 	layout(msg^)
 	testing.expect(t, box("MsgAlbum", 1).found && box("ImageLoading", 2).found)
 	testing.expect_value(t, box("MsgImage", 2).rect.y, box("MsgImage", 1).rect.y)
-	testing.expect(t, box("MsgAlbum", 4).found && box("MediaLoading", 6).found)
+	testing.expect(t, !box("MsgAlbum", 4).found && box("MediaLoading", 6).found)
 	quote := box("MsgReplyPrev", 0)
 	testing.expect(t, quote.found)
 	testing.expect(t, quote.rect.y + quote.rect.height <= box("MsgFile", 0).rect.y)
@@ -319,8 +319,8 @@ media_slots_mixed :: proc(t: ^testing.T) {
 	testing.expect_value(t, msg.attachments[2].state, Att_State.Failed)
 	testing.expect_value(t, msg.attachments[7].state, Att_State.Loading)
 
-	// Slots 1-2 form one album, the rejection ends it, and slot 4 starts
-	// another. Every slot keeps its source position.
+	// Slots 1, 2, 4 and 7 form one album above the other attachments,
+	// which keep their source order.
 	layout(msg^)
 	testing.expect(t, !box("MsgAlbum", 2).found)
 	testing.expect_value(t, box("MsgImgFail", 2).rect.y, box("MsgImage", 1).rect.y)
@@ -330,7 +330,7 @@ media_slots_mixed :: proc(t: ^testing.T) {
 		name: string,
 		att:  u32,
 	}
-	for element in ([]Element{{"MsgFile", 0}, {"MsgImage", 1}, {"MediaRejected", 3}, {"MsgImage", 4}, {"MsgAudio", 5}, {"MsgTxt", 6}, {"MsgImage", 7}}) {
+	for element in ([]Element{{"MsgImage", 1}, {"MsgImage", 4}, {"MsgFile", 0}, {"MediaRejected", 3}, {"MsgAudio", 5}, {"MsgTxt", 6}}) {
 		data := box(element.name, element.att)
 		testing.expect(t, data.found, element.name)
 		testing.expect(t, data.rect.y >= last_bottom, element.name)

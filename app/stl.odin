@@ -67,7 +67,7 @@ Model_Kind :: enum u8 {
 	Check, // the delivery tick, drawn stroke by stroke
 	Glow, // an additive halo behind an element (glow.odin)
 	Shade, // a linear drop-shadow gradient beside a panel (threads.odin)
-	Image_Crop, // attachment thumbnails with extreme aspect ratios
+	Image_Crop, // a picture or video frame covering its rounded tile
 	Profile_Background, // cover or tile media confined to a profile
 	Hidden_Border, // rainbow outline around a zero-width message carrier
 	Avatar_Hinge, // a photo cover rotating around its top-center pivot

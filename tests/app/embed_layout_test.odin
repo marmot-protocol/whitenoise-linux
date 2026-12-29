@@ -7,6 +7,51 @@ import "core:testing"
 import "nendo"
 import rl "sdlrl"
 
+@(test)
+album_mosaic :: proc(t: ^testing.T) {
+	near :: proc(a, b: nendo.Rect) -> bool {
+		return(
+			abs(a.x - b.x) < 0.01 &&
+			abs(a.y - b.y) < 0.01 &&
+			abs(a.width - b.width) < 0.01 &&
+			abs(a.height - b.height) < 0.01 \
+		)
+	}
+	Case :: struct {
+		n, cell: int,
+		want:    nendo.Rect,
+	}
+	sizes: [10][2]f32
+	for &size in sizes {size = {1920, 1080}}
+	square := f32(542) / 3
+	for item in ([]Case{{1, 0, {0, 0, 550, 309.375}}, {2, 1, {277, 0, 273, 153.5625}}, {3, 0, {0, 0, 364, 350}}, {3, 2, {368, 177, 182, 173}}, {4, 3, {277, 177, 273, 173}}, {5, 2, {0, 157.5625, square, square}}, {7, 0, {0, 0, 550, 280}}, {9, 8, {2 * (square + 4), 2 * (square + 4), square, square}}, {10, 1, {0, 284, square, square}}}) {
+		got := album_layout(sizes[:item.n], 550)[item.cell]
+		testing.expectf(t, near(got, item.want), "%d images, cell %d: %v", item.n, item.cell, got)
+	}
+	sizes[1] = {1080, 1920}
+	testing.expect_value(t, album_layout(sizes[:2], 550)[0].height, 273)
+	for n in 1 ..= 10 {
+		for rect in album_layout(sizes[:n], 120) {
+			testing.expect(t, rect.x + rect.width <= 120.01 && rect.width > 0 && rect.height > 0)
+		}
+	}
+}
+
+@(test)
+gif_natural_size :: proc(t: ^testing.T) {
+	view := Video_View {
+		w       = 480,
+		h       = 240,
+		looping = true,
+	}
+	for size in ([][2]i64{{48, 32}, {1000, 500}, {300, 1400}}) {
+		view.dw, view.dh = size[0], size[1]
+		natural := [2]f32{f32(size[0]), f32(size[1])}
+		got := media_fit(media_size({kind = .Loop, view = &view}), ALBUM_MAX)
+		testing.expect_value(t, got, natural * min(1, 550 / natural.x, 350 / natural.y))
+	}
+}
+
 // SDL_VIDEODRIVER=dummy tests/odin.sh app -- -tests:embed_layout
 @(test)
 embed_layout :: proc(t: ^testing.T) {
@@ -23,7 +68,7 @@ embed_layout :: proc(t: ^testing.T) {
 	ui.prefs.message_lines = DEFAULT_MESSAGE_LINES
 	g_ui, g_prefs = &ui, &ui.prefs
 	defer {g_ui, g_prefs = nil, nil; wrap_clear(); preview_close()}
-	for dim, n in ([][2]int{{8000, 200}, {200, 8000}, {800, 600}}) {
+	for dim, n in ([][2]int{{8000, 200}, {200, 8000}, {800, 600}, {1041, 200}, {48, 32}}) {
 		pixels := make([]u8, dim[0] * dim[1] * 4)
 		for y in 0 ..< dim[1] {
 			for x in 0 ..< dim[0] {
@@ -56,7 +101,27 @@ embed_layout :: proc(t: ^testing.T) {
 				commands := nendo.end(0)
 				if frame < 2 {continue}
 				box := nendo.element(nendo.id("MsgImage", 0)).rect
-				testing.expect(t, box.height >= min(body_wrap_w(), 480) / 3 && box.height <= 320)
+				natural := [2]f32{f32(dim[0]), f32(dim[1])}
+				want := natural * min(1, min(body_wrap_w(), 550) / natural.x, 350 / natural.y)
+				testing.expectf(
+					t,
+					abs(box.width - want.x) < 0.1 && abs(box.height - want.y) < 0.1,
+					"%v at %v: got %v, want %v",
+					dim,
+					width,
+					box,
+					want,
+				)
+				loading := Att_Slot {
+					kind       = .Image,
+					state      = .Loading,
+					image_size = natural,
+				}
+				pending := media_fit(media_size(loading), {min(body_wrap_w(), 550), 350})
+				testing.expect(
+					t,
+					abs(pending.x - box.width) < 0.1 && abs(pending.y - box.height) < 0.1,
+				)
 				testing.expect(t, box.x + box.width <= width)
 				testing.expect(t, !nendo.scroll(nendo.id("MsgImage", 0)).found)
 				rl.BeginDrawing()

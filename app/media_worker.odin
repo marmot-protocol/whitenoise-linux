@@ -289,12 +289,15 @@ media_attach :: proc(
 		kind = kind,
 	}
 	view, seen := media_cached(kind, cache_key)
-	if kind == .Image {
+	if kind == .Image || kind == .Loop || kind == .Video {
 		dim := string(ref.dim)
 		if separator := strings.index_byte(dim, 'x'); separator >= 0 {
 			w, w_ok := strconv.parse_int(dim[:separator], 10)
 			h, h_ok := strconv.parse_int(dim[separator + 1:], 10)
-			if w_ok && h_ok && w > 0 && h > 0 {slot.image_aspect = f32(w) / f32(h)}
+			if w_ok && h_ok && w > 0 && h > 0 {
+				slot.image_size = {f32(w), f32(h)}
+				slot.image_aspect = f32(w) / f32(h)
+			}
 		}
 		if ref.thumbhash != nil && (!seen || slot.image_aspect == 0) {
 			hash := thumbhash_parse(string(ref.thumbhash))

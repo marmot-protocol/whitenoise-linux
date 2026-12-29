@@ -663,15 +663,15 @@ count_roll :: proc(slot: u32, count: string, was: string, t: f32) {
 	}
 }
 
-// Image cells: albums lay out as a justified mosaic. Each row gets one
-// height and cell widths follow each image's aspect
-// (h = row_width / sum(aspects)); extreme ratios are cropped so
-// screenshots cannot collapse into tiny strips. A leading landscape
-// image is promoted to a full-width hero and a greedy fill packs the
-// rest 2-3 per row, stopping once the row is tight enough. The shape
-// therefore varies with the aspect mix, like the telegram album
-// layouter. Loading and failed cells keep their place. `cells` is a
-// run of image slots starting at source index `first`.
+// Images, GIFs and videos lay out as a mosaic on a 550px column.
+// A lone one shows whole at its natural size, shrunk to fit
+// 550x350. In an album each fills its cell, cropped around its center:
+//
+//   2: [a][b]   3: [ a ][b]   4: [a][b]   5: [a][b]    7: [   a   ]
+//                  [   ][c]      [c][d]      [c][d][e]    [b][c][d]
+//                                                         [e][f][g]
+//
+// Loading and failed cells keep their place.
 @(private)
 Album_Source :: enum {
 	Attachments,
@@ -679,179 +679,362 @@ Album_Source :: enum {
 }
 
 @(private)
+ALBUM_MAX :: [2]f32{550, 350}
+@(private = "file")
+ALBUM_ROW_MAX :: f32(280)
+
+@(private)
+album_media :: proc(slot: Att_Slot) -> bool {
+	#partial switch slot.kind {
+	case .Image:
+		return slot.state != .Rejected
+	case .Loop, .Video:
+		return slot.state == .Loading || slot.state == .Ready
+	}
+	return false
+}
+
+@(private)
+media_size :: proc(cell: Att_Slot) -> [2]f32 {
+	if cell.image_size.x > 0 && cell.image_size.y > 0 {return cell.image_size}
+	#partial switch view in cell.view {
+	case ^rl.Texture2D:
+		if view != nil && view.width > 0 && view.height > 0 {
+			return {f32(view.width), f32(view.height)}
+		}
+	case ^Video_View:
+		if view.dw > 0 && view.dh > 0 {return {f32(view.dw), f32(view.dh)}}
+		if view.w > 0 && view.h > 0 {return {f32(view.w), f32(view.h)}}
+	}
+	aspect := cell.image_aspect > 0 ? cell.image_aspect : 4.0 / 3.0
+	return {ALBUM_MAX.y * aspect, ALBUM_MAX.y}
+}
+
+@(private)
+media_fit :: proc(size, bounds: [2]f32) -> [2]f32 {
+	fitted := size * min(1, bounds.x / size.x, bounds.y / size.y)
+	return {max(fitted.x, 1), max(fitted.y, 1)}
+}
+
+@(private)
+album_layout :: proc(sizes: [][2]f32, width: f32) -> []nendo.Rect {
+	n := len(sizes)
+	rects := make([]nendo.Rect, n, context.temp_allocator)
+	half, third := (width - ALBUM_GAP) / 2, (width - 2 * ALBUM_GAP) / 3
+	tall := min(ALBUM_MAX.y, width * ALBUM_MAX.y / ALBUM_MAX.x)
+	short := (tall - ALBUM_GAP) / 2
+	switch n {
+	case 0:
+	case 1:
+		size := media_fit(sizes[0], {width, ALBUM_MAX.y})
+		rects[0] = {0, 0, size.x, size.y}
+	case 3:
+		small := (width - ALBUM_GAP) / 3
+		rects[0] = {0, 0, small * 2, tall}
+		rects[1] = {small * 2 + ALBUM_GAP, 0, small, short}
+		rects[2] = {small * 2 + ALBUM_GAP, short + ALBUM_GAP, small, short}
+	case 4:
+		for &rect, i in rects {
+			rect = {f32(i % 2) * (half + ALBUM_GAP), f32(i / 2) * (short + ALBUM_GAP), half, short}
+		}
+	case:
+		lead := n % 3
+		top: f32
+		if lead == 1 {
+			top = min(width * sizes[0].y / sizes[0].x, ALBUM_ROW_MAX)
+			rects[0] = {0, 0, width, top}
+		} else if lead == 2 {
+			for size in sizes[:2] {top = max(top, media_fit(size, half).y)}
+			top = min(top, ALBUM_ROW_MAX)
+			rects[0] = {0, 0, half, top}
+			rects[1] = {half + ALBUM_GAP, 0, half, top}
+		}
+		if lead > 0 {top += ALBUM_GAP}
+		for &rect, i in rects[lead:] {
+			rect = {
+				f32(i % 3) * (third + ALBUM_GAP),
+				top + f32(i / 3) * (third + ALBUM_GAP),
+				third,
+				third,
+			}
+		}
+	}
+	return rects
+}
+
+@(private)
+image_crop :: proc(tex: ^rl.Texture2D) -> ^Image_Crop {
+	if tex == nil {return nil}
+	crop := new(Image_Crop, context.temp_allocator)
+	crop^ = {
+		kind = .Image_Crop,
+		tex  = tex,
+	}
+	return crop
+}
+
+@(private)
 image_album :: proc(
 	index: u32,
 	msg: Msg_Ui,
-	first: int,
+	atts: []int,
 	cells: []Att_Slot,
 	source := Album_Source.Attachments,
 	width: f32 = 0,
 ) {
-	if source == .Links {
-		for &cell in cells {
+	n := len(cells)
+	if n == 0 {return}
+	sizes := make([][2]f32, n, context.temp_allocator)
+	for &cell, i in cells {
+		if source == .Links {
 			if tex := nev_img(cell.key);
 			   tex != nil && tex.width > 0 && tex.height > 0 {cell.view = tex}
 		}
+		sizes[i] = media_size(cell)
 	}
-	aspect :: proc(cell: Att_Slot) -> f32 {
-		if cell.image_aspect > 0 {return clamp(cell.image_aspect, 0.5, 3)}
-		if tex, ok := cell.view.(^rl.Texture2D); ok && tex.height > 0 {
-			return clamp(f32(tex.width) / f32(tex.height), 0.5, 3)
-		}
-		return 4.0 / 3.0
-	}
-	Mosaic_Row :: struct {
-		start, count: int,
-		h:            f32,
-	}
-	n := len(cells)
-	album_w := att_w(n == 1 ? 480 : 400)
+	album_w := att_w(ALBUM_MAX.x)
 	if width > 0 {album_w = min(album_w, width)}
-	// Four portrait screenshots read as two pairs, not three tiny cells and an orphan.
-	paired := n == 4
-	if paired {
-		for cell in cells {if aspect(cell) >= 1 {paired = false; break}}
-	}
-	rows := make([dynamic]Mosaic_Row, context.temp_allocator)
-	i := 0
-	if n >= 3 && aspect(cells[0]) >= 1.15 {
-		append(&rows, Mosaic_Row{0, 1, 0})
-		i = 1
-	}
-	for i < n {
-		start := i
-		sum: f32
-		for i < n && i - start < (paired ? 2 : 3) {
-			sum += aspect(cells[i])
-			i += 1
-			// Tight enough: stop before the row gets short.
-			if !paired && (album_w - ALBUM_GAP * f32(i - start - 1)) / sum <= 120 {
-				break
-			}
-		}
-		append(&rows, Mosaic_Row{start, i - start, 0})
-	}
-	for &row in rows {
-		sum: f32
-		for c in cells[row.start:row.start + row.count] {
-			sum += aspect(c)
-		}
-		row.h = min((album_w - ALBUM_GAP * f32(row.count - 1)) / sum, 320)
+	rects := album_layout(sizes, album_w)
+	if n == 1 && cells[0].view == nil && (source == .Links || cells[0].state != .Loading) {
+		rects[0].width = max(rects[0].width, min(album_w, 180))
+		rects[0].height = max(rects[0].height, 56)
 	}
 
 	id_base := source == .Links ? index : msg_slot_id(index, 0)
-	if nendo.box(nendo.id(source == .Links ? "LinkAlbum" : "MsgAlbum", id_base + u32(first)))(
-	{direction = .Column, gap = ALBUM_GAP},
+	album_id := id_base + u32(source == .Links ? 0 : atts[0])
+	right := n == 1 ? rects[0].width : album_w
+	bottom := rects[n - 1].y + rects[n - 1].height
+	draw :: proc(
+		i: int,
+		id_base: u32,
+		msg: Msg_Ui,
+		atts: []int,
+		cells: []Att_Slot,
+		rects: []nendo.Rect,
+		right, bottom: f32,
+		source: Album_Source,
 	) {
-		for row in rows {
-			if nendo.box(
-				nendo.id(
-					source == .Links ? "LinkImgRow" : "MsgImgRow",
-					id_base + u32(first + row.start),
-				),
-			)(
-				{gap = ALBUM_GAP},
+		rect := rects[i]
+		corner :: proc(outer: bool) -> f32 {return outer ? 8 * R_SCALE : 2 * R_SCALE}
+		at_left, at_top := rect.x < 1, rect.y < 1
+		at_right := rect.x + rect.width > right - 1
+		at_bottom := rect.y + rect.height > bottom - 1
+		radius := nendo.Radius {
+			top_left     = corner(at_left && at_top),
+			top_right    = corner(at_right && at_top),
+			bottom_left  = corner(at_left && at_bottom),
+			bottom_right = corner(at_right && at_bottom),
+		}
+		att := source == .Links ? i : atts[i]
+		album_cell(id_base + u32(att), msg, att, cells, i, rect, radius, source)
+	}
+	if nendo.box(nendo.id(source == .Links ? "LinkAlbum" : "MsgAlbum", album_id))(
+	{direction = n == 3 ? .Row : .Column, gap = ALBUM_GAP},
+	) {
+		if n == 3 {
+			draw(0, id_base, msg, atts, cells, rects, right, bottom, source)
+			if nendo.box(nendo.id("AlbumStack", album_id))(
+			{direction = .Column, gap = ALBUM_GAP},
 			) {
-				for cell, k in cells[row.start:row.start + row.count] {
-					att := first + row.start + k
-					cell_id := id_base + u32(att)
-					cw := row.h * aspect(cell)
-					tex, ready := cell.view.(^rl.Texture2D)
-					loading := source == .Attachments && cell.state == .Loading
-					if loading {tex = thumbhash_texture(cell.thumb)}
-					if !ready && !loading {
-						if nendo.box(
-							nendo.id(source == .Links ? "LinkImgFallback" : "MsgImgFail", cell_id),
-						)(
-							{
-								width = nendo.fixed(cw),
-								height = nendo.fixed(row.h),
-								padding = nendo.pad(10),
-								align = {x = .Center, y = .Center},
-								color = hovered() ? HOVER : PLATE,
-								radius = rr(8),
-							},
-						) {
-							if source == .Links {
-								if hovered() {link_hover = cell.key; cursor_raise(.Pointer)}
-								nendo.text(
-									text_ellipsis(cell.key, max(1, cw - 20), FONT_BODY, 11),
-									{font = FONT_BODY, size = 11, color = ACCENT},
-								)
-								continue
-							}
-							if hovered() {
-								img_retry_hover = cell.key
-							}
-							nendo.text(
-								tr("Couldn't load image. Click to retry."),
-								{font = FONT_BODY, size = 11, color = TEXT_DIM},
-							)
-						}
-						continue
-					}
-					view: ^Image_Crop
-					if tex != nil {
-						view = new(Image_Crop, context.temp_allocator)
-						view^ = {
-							kind = .Image_Crop,
-							tex  = tex,
-						}
-					}
-					if nendo.box(nendo.id(source == .Links ? "LinkImage" : "MsgImage", cell_id))(
-					{
-						width = nendo.fixed(cw),
-						height = nendo.fixed(row.h),
-						custom = view,
-						align = {x = .Center, y = .Center},
-						color = loading && tex == nil ? PLATE : {},
-						radius = rr(8),
-					},
-					) {
-						if loading {
-							if nendo.box(nendo.id("ImageLoading", cell_id))(
-							{
-								padding = nendo.pad(6),
-								gap = 4,
-								direction = .Column,
-								color = BG,
-								radius = rr(5),
-							},
-							) {
-								nendo.text(
-									tr("Loading…"),
-									{font = FONT_BODY, size = 11, color = TEXT},
-								)
-								busy_bar(
-									"ImageLoadingBar",
-									min(48, max(1, cw - 12)),
-									index = cell_id,
-								)
-							}
-							continue
-						}
-						if source == .Links {
-							if hovered() {
-								img_link_hover, img_link_cells = cell.key, cells
-								cursor_raise(.Pointer)
-							}
-							continue
-						}
-						// Click opens the lightbox slideshow on this image
-						// (handle_img_click; dl chip wins via att_hover).
-						if hovered() {
-							img_hover = {
-								msg_id = msg.id,
-								group  = msg.group,
-								att    = att,
-							}
-						}
-						att_dl_button("DlImg", cell_id, msg.id, att, cell.name, msg.group)
+				draw(1, id_base, msg, atts, cells, rects, right, bottom, source)
+				draw(2, id_base, msg, atts, cells, rects, right, bottom, source)
+			}
+		} else {
+			for start := 0; start < n; {
+				end := start + 1
+				for end < n && rects[end].y == rects[start].y {end += 1}
+				if nendo.box(
+					nendo.id(source == .Links ? "LinkImgRow" : "MsgImgRow", album_id + u32(start)),
+				)(
+					{gap = ALBUM_GAP},
+				) {
+					for i in start ..< end {
+						draw(i, id_base, msg, atts, cells, rects, right, bottom, source)
 					}
 				}
+				start = end
 			}
 		}
 	}
+}
+
+@(private = "file")
+album_cell :: proc(
+	id: u32,
+	msg: Msg_Ui,
+	att: int,
+	cells: []Att_Slot,
+	i: int,
+	rect: nendo.Rect,
+	radius: nendo.Radius,
+	source: Album_Source,
+) {
+	cell := cells[i]
+	width, height := nendo.fixed(rect.width), nendo.fixed(rect.height)
+	if view, ok := cell.view.(^Video_View); ok {
+		if nendo.box(nendo.id("MsgVideo", id))(
+		{
+			width = width,
+			height = height,
+			align = {x = .Center, y = .Center},
+			custom = image_crop(&view.tex),
+			radius = radius,
+		},
+		) {video_controls(id, msg, att, cell.name, view, rect.width)}
+		return
+	}
+	tex, ready := cell.view.(^rl.Texture2D)
+	loading := source == .Attachments && cell.state == .Loading
+	if loading {tex = thumbhash_texture(cell.thumb)}
+	if !ready && !loading {
+		if nendo.box(nendo.id(source == .Links ? "LinkImgFallback" : "MsgImgFail", id))(
+		{
+			width = width,
+			height = height,
+			padding = nendo.pad(10),
+			align = {x = .Center, y = .Center},
+			color = hovered() ? HOVER : PLATE,
+			radius = radius,
+		},
+		) {
+			if source == .Links {
+				if hovered() {link_hover = cell.key; cursor_raise(.Pointer)}
+				nendo.text(
+					text_ellipsis(cell.key, max(1, rect.width - 20), FONT_BODY, 11),
+					{font = FONT_BODY, size = 11, color = ACCENT},
+				)
+				return
+			}
+			if hovered() {img_retry_hover = cell.key}
+			nendo.text(
+				tr("Couldn't load image. Click to retry."),
+				{font = FONT_BODY, size = 11, color = TEXT_DIM},
+			)
+		}
+		return
+	}
+	if nendo.box(nendo.id(source == .Links ? "LinkImage" : "MsgImage", id))(
+	{
+		width = width,
+		height = height,
+		custom = image_crop(tex),
+		align = {x = .Center, y = .Center},
+		color = loading && tex == nil ? PLATE : {},
+		radius = radius,
+	},
+	) {
+		if loading {
+			if nendo.box(nendo.id("ImageLoading", id))(
+			{padding = nendo.pad(6), gap = 4, direction = .Column, color = BG, radius = rr(5)},
+			) {
+				if rect.width >= 80 && rect.height >= 40 {
+					nendo.text(tr("Loading…"), {font = FONT_BODY, size = 11, color = TEXT})
+				}
+				busy_bar("ImageLoadingBar", min(48, max(1, rect.width - 12)), index = id)
+			}
+			return
+		}
+		if source == .Links {
+			if hovered() {
+				img_link_hover, img_link_cells = cell.key, cells
+				cursor_raise(.Pointer)
+			}
+			return
+		}
+		// Click opens the lightbox slideshow on this image
+		// (handle_img_click; dl chip wins via att_hover).
+		if hovered() {
+			img_hover = {
+				msg_id = msg.id,
+				group  = msg.group,
+				att    = att,
+			}
+		}
+		if rect.width >= 2 * (tap_size() ? tap_min() : 26) {
+			att_dl_button("DlImg", id, msg.id, att, cell.name, msg.group)
+		}
+	}
+}
+
+// The controls over a video or GIF tile, declared inside its box. A tile
+// too narrow for the corner buttons opens the player when clicked.
+@(private = "file")
+video_controls :: proc(
+	id: u32,
+	msg: Msg_Ui,
+	att: int,
+	name: string,
+	view: ^Video_View,
+	width: f32,
+) {
+	if width < (tap_size() ? 2 * tap_min() + 12 : 72) {
+		if hovered() {video_full_hover = {view, name}}
+		return
+	}
+	att_dl_button("DlVid", id, msg.id, att, name, msg.group)
+	if hovered() {
+		video_hover = view
+	}
+	if nendo.box(nendo.id("MsgVideoFull", id))(
+	{
+		width = nendo.fit(min = tap_size() ? tap_min() : 0),
+		height = nendo.fit(min = tap_size() ? tap_min() : 0),
+		padding = nendo.pad(8),
+		align = {x = .Center, y = .Center},
+		floating = {
+			attach_to = .Parent,
+			clip_to = .Parent,
+			z = 7,
+			offset = {6, 6},
+			attach = {element = .Left_Top, parent = .Left_Top},
+		},
+		color = {0, 0, 0, 150},
+		radius = rr(4),
+	},
+	) {
+		if hovered() {
+			video_full_hover = {view, name}
+			tooltip(tr("Fullscreen"))
+		}
+		nendo.text("\uf065", {font = FONT_ICON, size = 14, color = {255, 255, 255, 230}})
+	}
+	if view.paused {
+		if nendo.box(nendo.id("MsgVideoPlay", id))(
+		{
+			width = nendo.fixed(44),
+			height = nendo.fixed(44),
+			align = {x = .Center, y = .Center},
+			color = {0, 0, 0, 140},
+			radius = rr(22),
+		},
+		) {
+			nendo.text("", {font = FONT_ICON, size = 18, color = {255, 255, 255, 230}})
+		}
+	}
+	// Duration stamp, bottom-right.
+	if !view.looping && view.dur > 0 {
+		if nendo.box(nendo.id("MsgVideoDur", id))(
+		{
+			padding = {left = 6, right = 6, top = 2, bottom = 2},
+			floating = {
+				attach_to = .Parent,
+				clip_to = .Parent,
+				pointer = .Passthrough,
+				z = 6,
+				offset = {-6, -20},
+				attach = {element = .Right_Bottom, parent = .Right_Bottom},
+			},
+			color = {0, 0, 0, 150},
+			radius = rr(4),
+		},
+		) {
+			nendo.text(
+				fmt_clock(view.dur),
+				{font = FONT_BODY, size = 11, color = {255, 255, 255, 230}},
+			)
+		}
+	}
+	video_scrub_bar(nendo.id("MsgVideoBar", id), view, width)
 }
 
 // Discord-style grouping: a row continues the one above it when the same
@@ -1277,10 +1460,20 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 			// Seeds for the markdown and code-line id ranges, which share the
 			// row's index * 4096 band and so stay compact per kind.
 			text_seed, code_seed: u32
-			// Slots render in source order; rejected and loading slots keep
-			// their place between accepted siblings.
-			for att := 0; att < len(msg.attachments); att += 1 {
-				slot := msg.attachments[att]
+			// The album comes first; the other slots follow in
+			// source order. A lone video keeps its own tile.
+			album_atts := make([dynamic]int, context.temp_allocator)
+			album_cells := make([dynamic]Att_Slot, context.temp_allocator)
+			for slot, att in msg.attachments {
+				if !album_media(slot) {continue}
+				append(&album_atts, att)
+				append(&album_cells, slot)
+			}
+			in_album :=
+				len(album_cells) > 1 || len(album_cells) == 1 && album_cells[0].kind != .Video
+			if in_album {image_album(index, msg, album_atts[:], album_cells[:])}
+			for slot, att in msg.attachments {
+				if in_album && album_media(slot) {continue}
 				id := msg_slot_id(index, att)
 				// The sticker draws above; an emoji asset draws wherever its
 				// shortcode appears.
@@ -1298,7 +1491,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 					}
 					continue
 				}
-				if slot.state == .Loading && slot.kind != .Image {
+				if slot.state == .Loading {
 					if nendo.box(nendo.id("MediaLoading", id))(
 					{padding = nendo.pad(12), color = PLATE, radius = rr(6)},
 					) {
@@ -1307,15 +1500,6 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 							{font = FONT_BODY, size = 13, color = TEXT_DIM},
 						)
 					}
-					continue
-				}
-				if slot.kind == .Image {
-					end := att + 1
-					for end < len(msg.attachments) && msg.attachments[end].kind == .Image {
-						end += 1
-					}
-					image_album(index, msg, att, msg.attachments[att:end])
-					att = end - 1
 					continue
 				}
 				// Mesh, g-code, video and PDF failures share one retry banner
@@ -1348,78 +1532,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 						image = &view.tex,
 						radius = rr(8),
 					},
-					) {
-						att_dl_button("DlVid", id, msg.id, att, slot.name, msg.group)
-						if hovered() {
-							video_hover = view
-						}
-						if nendo.box(nendo.id("MsgVideoFull", id))(
-						{
-							width = nendo.fit(min = tap_size() ? tap_min() : 0),
-							height = nendo.fit(min = tap_size() ? tap_min() : 0),
-							padding = nendo.pad(8),
-							align = {x = .Center, y = .Center},
-							floating = {
-								attach_to = .Parent,
-								clip_to = .Parent,
-								z = 7,
-								offset = {6, 6},
-								attach = {element = .Left_Top, parent = .Left_Top},
-							},
-							color = {0, 0, 0, 150},
-							radius = rr(4),
-						},
-						) {
-							if hovered() {
-								video_full_hover = {view, slot.name}
-								tooltip(tr("Fullscreen"))
-							}
-							nendo.text(
-								"\uf065",
-								{font = FONT_ICON, size = 14, color = {255, 255, 255, 230}},
-							)
-						}
-						if view.paused {
-							if nendo.box(nendo.id("MsgVideoPlay", id))(
-							{
-								width = nendo.fixed(44),
-								height = nendo.fixed(44),
-								align = {x = .Center, y = .Center},
-								color = {0, 0, 0, 140},
-								radius = rr(22),
-							},
-							) {
-								nendo.text(
-									"",
-									{font = FONT_ICON, size = 18, color = {255, 255, 255, 230}},
-								)
-							}
-						}
-						// Duration stamp, bottom-right.
-						if !view.looping && view.dur > 0 {
-							if nendo.box(nendo.id("MsgVideoDur", id))(
-							{
-								padding = {left = 6, right = 6, top = 2, bottom = 2},
-								floating = {
-									attach_to = .Parent,
-									clip_to = .Parent,
-									pointer = .Passthrough,
-									z = 6,
-									offset = {-6, -20},
-									attach = {element = .Right_Bottom, parent = .Right_Bottom},
-								},
-								color = {0, 0, 0, 150},
-								radius = rr(4),
-							},
-							) {
-								nendo.text(
-									fmt_clock(view.dur),
-									{font = FONT_BODY, size = 11, color = {255, 255, 255, 230}},
-								)
-							}
-						}
-						video_scrub_bar(nendo.id("MsgVideoBar", id), view, tile_w)
-					}
+					) {video_controls(id, msg, att, slot.name, view, tile_w)}
 
 				// PDF tiles: one rendered page; prev/next chips when there
 				// are more.

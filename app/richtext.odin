@@ -1036,7 +1036,7 @@ md_blocks :: proc(
 		used := 1
 		available := wrap_w > 0 ? wrap_w : body_wrap_w()
 		if j == tail {
-			image_album(block_id, {}, 0, cells, .Links, available)
+			image_album(block_id, {}, nil, cells, .Links, available)
 			remaining -= 1
 			break
 		}

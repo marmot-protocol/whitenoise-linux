@@ -293,6 +293,8 @@ Attachments travel over Marmot's encrypted MIP-04 path. Profile pictures are the
 
 - **Drag files into the open chat to stage them.** Files prepare in the background, with image thumbnails when available.
 - **Most files open in place.** Image albums, inline video (libmpv), voice messages, and a preview modal cover the common formats.
+- **A single image or GIF shows whole.** It appears at its own size, scaled down to fit 550×350 when larger. Small ones are never enlarged.
+- **Several share an album.** Images, GIFs, and videos in one message fill a grid above its other attachments, each cropped around its center. Click an image to see all of it.
 - **Browse and preview from Group Files.** Scroll through the attachment grid, or narrow it by file type or sender at the top. Click a card to preview it, or use its download icon to save it. Files without a preview can still be saved.
 - **Stickers have their own guide.** [Personal stickers and Sonar sticker packs](stickers.md) come from MDK and sync across your devices, with pack previews from received stickers.
 - **Audio can be transcribed locally.** Enable **Speech to text** in **Settings > Language & speech**, then select **Transcribe** on an audio card.

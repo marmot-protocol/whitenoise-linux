@@ -105,7 +105,7 @@ thumbhash_image_handoff :: proc(t: ^testing.T) {
 			media_ready(&msg.attachments[0], &full)
 		}
 		nendo.begin()
-		image_album(0, msg, 0, msg.attachments[:])
+		image_album(0, msg, {0}, msg.attachments[:])
 		commands := nendo.end(0)
 		if !testing.expect(t, nendo.element(nendo.id("MsgImage")).found) {return}
 		current := nendo.element(nendo.id("MsgImage")).rect

@@ -258,7 +258,12 @@ A finished file save, export or backup toast offers "Show in folder", which
 opens the folder through `open_external`. The toast stays up longer and
 remains while the pointer is on it. OpenBSD and Android skip the button.
 
-Video tiles render at up to 480 pixels wide. The preview requests its displayed
+Images, GIFs and videos in a message lay out as a mosaic
+(`album_layout` in `app/timeline.odin`): an album above the other attachments,
+or one image or GIF at its natural size within 550x350. A lone video keeps its
+own tile.
+
+Video tiles render at up to 480 pixels wide, GIFs at up to 550. The preview requests its displayed
 physical width, including UI zoom and display density, capped at the source
 width. Resizing repaints paused frames too. Closing a shared fullscreen player
 returns its texture to the inline cap without restarting playback.

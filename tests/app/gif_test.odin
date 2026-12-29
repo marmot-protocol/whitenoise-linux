@@ -65,7 +65,7 @@ gif_ios_message :: proc(t: ^testing.T) {
 	commands := nendo.end(0)
 	drawn := false
 	for command in commands {
-		if command.kind == .Image && command.image.image == &view.tex {
+		if command_texture(command) == &view.tex {
 			drawn = true
 		}
 	}
@@ -78,7 +78,7 @@ gif_ios_message :: proc(t: ^testing.T) {
 	drawn = false
 	credited := false
 	for command in nendo.end(0) {
-		if command.kind == .Image && command.image.image == &view.tex {drawn = true}
+		if command_texture(command) == &view.tex {drawn = true}
 		if command.kind == .Text && command.text.text == credit {credited = true}
 	}
 	testing.expect(t, drawn && credited, "Android shares must show the GIF and creator")
@@ -91,9 +91,7 @@ gif_ios_message :: proc(t: ^testing.T) {
 		commands = nendo.end(0)
 		text := strings.builder_make(context.temp_allocator)
 		for command in commands {
-			if command.kind == .Image {
-				testing.expect(t, command.image.image != &view.tex)
-			}
+			testing.expect(t, command_texture(command) != &view.tex)
 			if command.kind == .Text {
 				part := command.text.text
 				strings.write_string(&text, part)
@@ -117,13 +115,11 @@ gif_ios_message :: proc(t: ^testing.T) {
 	message_row(0, msg)
 	commands = nendo.end(0)
 	for command in commands {
-		if command.kind == .Image {
-			testing.expect(
-				t,
-				command.image.image != &view.tex,
-				"deleted shares must not render GIFs",
-			)
-		}
+		testing.expect(
+			t,
+			command_texture(command) != &view.tex,
+			"deleted shares must not render GIFs",
+		)
 	}
 }
 
@@ -199,7 +195,7 @@ giphy_load_controls :: proc(t: ^testing.T) {
 	}
 	has_image :: proc(commands: []nendo.Render_Command, tex: ^rl.Texture2D) -> bool {
 		for command in commands {
-			if command.kind == .Image && command.image.image == tex {return true}
+			if command_texture(command) == tex {return true}
 		}
 		return false
 	}

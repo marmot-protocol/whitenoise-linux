@@ -23,6 +23,7 @@ import rl "sdlrl"
 
 // Inline texture cap; previews request their displayed physical width.
 VIDEO_MAX_TEX_W :: 480
+LOOP_MAX_TEX_W :: i32(ALBUM_MAX.x)
 VIDEO_SW_FORMAT: cstring : "rgb0" // R,G,B,X bytes; texture blend is off
 
 Video_View :: struct {
@@ -267,7 +268,7 @@ video_mark_drawn :: proc(commands: []nendo.Render_Command) {
 			continue
 		}
 		for command in commands {
-			if command.kind == .Image && command.image.image == &view.tex {
+			if command_texture(command) == &view.tex {
 				view.shown = true
 				break
 			}
@@ -285,7 +286,8 @@ adopt_size :: proc(view: ^Video_View) -> bool {
 	}
 	view.sized = true
 
-	limit := view.max_width > 0 ? view.max_width : VIDEO_MAX_TEX_W
+	limit := view.max_width
+	if limit <= 0 {limit = view.looping ? LOOP_MAX_TEX_W : VIDEO_MAX_TEX_W}
 	tw := min(i64(limit), w)
 	th := max(1, h * tw / w)
 	if i64(view.w) == tw && i64(view.h) == th {

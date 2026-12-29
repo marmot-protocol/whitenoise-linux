@@ -2007,6 +2007,109 @@ DrawRectangleRoundedPx :: proc(x, y, w, h, corner_radius: f32, color: Color) {
 	)
 }
 
+// Fills the rect with the texture's centered crop. `radii` run clockwise
+// from the top left. Bands cover the middle; each corner is a fan.
+DrawTextureCover :: proc(texture: ^Texture2D, x, y, w, h: f32, radii: [4]f32, tint: Color) {
+	if texture.tex == nil || texture.width <= 0 || texture.height <= 0 || w <= 0 || h <= 0 {return}
+	x, y, w, h := x, y, w, h
+	pixel: f32 = 1
+	if saturation.software {
+		// SDL's CPU renderer truncates each piece to whole pixels, which would open seams.
+		density: f32
+		sdl.GetRenderScale(state.renderer, &density, nil)
+		pixel = 1 / density
+		right, bottom := math.round((x + w) / pixel) * pixel, math.round((y + h) / pixel) * pixel
+		x, y = math.round(x / pixel) * pixel, math.round(y / pixel) * pixel
+		w, h = max(right - x, pixel), max(bottom - y, pixel)
+	}
+	tw, th := f32(texture.width), f32(texture.height)
+	scale := max(w / tw, h / th)
+	crop := [2]f32{(tw - w / scale) / 2, (th - h / scale) / 2}
+	limit := min(w, h) / 2
+	r := min(max(radii[0], radii[1], radii[2], radii[3], 0), limit)
+	if saturation.software {r = math.floor(r / pixel) * pixel}
+
+	blend: sdl.BlendMode
+	sdl.GetTextureBlendMode(texture.tex, &blend)
+	sdl.SetTextureBlendMode(texture.tex, {.BLEND})
+	defer sdl.SetTextureBlendMode(texture.tex, blend)
+	sdl.SetTextureColorMod(texture.tex, tint.r, tint.g, tint.b)
+	sdl.SetTextureAlphaMod(texture.tex, tint.a)
+
+	bands := [3]sdl.FRect{{r, 0, w - 2 * r, h}, {0, r, r, h - 2 * r}, {w - r, r, r, h - 2 * r}}
+	for band in bands {
+		if band.w <= 0 || band.h <= 0 {continue}
+		src := sdl.FRect {
+			crop.x + band.x / scale,
+			crop.y + band.y / scale,
+			band.w / scale,
+			band.h / scale,
+		}
+		dest := sdl.FRect{x + band.x, y + band.y, band.w, band.h}
+		sdl.RenderTexture(state.renderer, texture.tex, &src, &dest)
+	}
+	if r <= 0 {return}
+
+	ensure_curve_tables()
+	color := sdl.FColor{f32(tint.r) / 255, f32(tint.g) / 255, f32(tint.b) / 255, f32(tint.a) / 255}
+	clear := color
+	clear.a = 0
+	bucket, steps, half_fringe := curve_sampling(r, math.PI / 2)
+	lut := &curve_tables.sincos[bucket]
+	centers := [4][2]f32{{r, r}, {w - r, r}, {w - r, h - r}, {r, h - r}}
+	outward := [4][2]f32{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}
+	vertices: [1 + 2 * (CURVE_STEPS + 3)]sdl.Vertex = ---
+	indices: [9 * (CURVE_STEPS + 2)]c.int = ---
+	for center, corner in centers {
+		radius := clamp(radii[corner], 0, r)
+		arc := center + outward[corner] * (r - radius)
+		count := steps + 3
+		for i in 0 ..< count + 1 {
+			inner, outer := center, center
+			outer_color := color
+			if i > 0 {
+				step := clamp(i - 2, 0, steps)
+				sin, cos := lut[step][0], lut[step][1]
+				directions := [4][2]f32{{-cos, -sin}, {sin, -cos}, {cos, sin}, {-sin, cos}}
+				if i == 1 || i == count {
+					inner = center + directions[corner] * r
+					outer = inner
+				} else {
+					fringe := min(half_fringe, radius * min(sin, cos))
+					inner = arc + directions[corner] * (radius - fringe)
+					outer = arc + directions[corner] * (radius + fringe)
+					if fringe > 0 {outer_color = clear}
+				}
+			}
+			at := max(2 * i - 1, 0)
+			for p, side in ([2][2]f32{inner, outer}) {
+				if i == 0 && side == 1 {continue}
+				vertices[at + side] = {
+					position  = {x + p.x, y + p.y},
+					color     = side == 0 ? color : outer_color,
+					tex_coord = {
+						clamp((crop.x + p.x / scale) / tw, 0, 1),
+						clamp((crop.y + p.y / scale) / th, 0, 1),
+					},
+				}
+			}
+		}
+		for i in 0 ..< count - 1 {
+			a := c.int(1 + 2 * i)
+			triangles := [9]c.int{0, a, a + 2, a, a + 1, a + 2, a + 2, a + 1, a + 3}
+			copy(indices[9 * i:], triangles[:])
+		}
+		sdl.RenderGeometry(
+			state.renderer,
+			texture.tex,
+			&vertices[0],
+			c.int(1 + 2 * count),
+			&indices[0],
+			c.int(9 * (count - 1)),
+		)
+	}
+}
+
 // Border corner arc with coverage at both curved edges.
 DrawArc :: proc(cx, cy, radius, start_deg, end_deg, thickness: f32, color: Color) {
 	if ChalkDrawn {

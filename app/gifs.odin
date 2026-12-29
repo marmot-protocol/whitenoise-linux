@@ -240,12 +240,12 @@ giphy_message :: proc(index: u32, load_id: nendo.Id, url, credit: string) -> boo
 		}
 		return false
 	}
-	ratio := f32(view.w) / f32(view.h)
+	size := media_fit(media_size({view = view}), {att_w(ALBUM_MAX.x), ALBUM_MAX.y})
 	if nendo.box(nendo.id("MsgGiphy", index))(
 	{
-		width = nendo.fixed(min(att_w(), 320 * ratio)),
-		aspect = ratio,
-		image = &view.tex,
+		width = nendo.fixed(size.x),
+		height = nendo.fixed(size.y),
+		custom = image_crop(&view.tex),
 		radius = rr(8),
 	},
 	) {

@@ -32,6 +32,18 @@ Image_Crop :: struct {
 	tex:  ^rl.Texture2D,
 }
 
+@(private)
+command_texture :: proc(command: nendo.Render_Command) -> ^rl.Texture2D {
+	#partial switch command.kind {
+	case .Image:
+		return (^rl.Texture2D)(command.image.image)
+	case .Custom:
+		crop := (^Image_Crop)(command.custom.custom)
+		if crop != nil && crop.kind == .Image_Crop {return crop.tex}
+	}
+	return nil
+}
+
 // Latin faces are bundled. CJK uses each platform's installed fallback
 // fonts; Linux installations need the Noto CJK system package.
 CJK_CANDIDATES := []cstring {
@@ -1014,30 +1026,20 @@ render_range :: proc(
 				}
 				banner_draw((^Banner_View)(data), bounds, tint)
 			case .Image_Crop:
-				tex := (^Image_Crop)(data).tex
-				if tex.width <= 0 || tex.height <= 0 {continue}
-				scale := max(bounds.width / f32(tex.width), bounds.height / f32(tex.height))
 				tint := nendo.Color{255, 255, 255, 255}
 				if len(overlay_colors) > 0 &&
 				   overlay_colors[len(overlay_colors) - 1] !=
 					   0 {tint = overlay_colors[len(overlay_colors) - 1]}
-				// Crop from the top left to preserve the beginning of screenshots.
-				// Renderer clipping leaves wheel scrolling with the timeline.
-				rl.BeginScissorMode(
-					i32(bounds.x),
-					i32(bounds.y),
-					i32(bounds.width),
-					i32(bounds.height),
-				)
-				rl.DrawTextureRect(
-					tex,
+				radius := render_command.custom.radius
+				rl.DrawTextureCover(
+					(^Image_Crop)(data).tex,
 					bounds.x,
 					bounds.y,
-					f32(tex.width) * scale,
-					f32(tex.height) * scale,
+					bounds.width,
+					bounds.height,
+					{radius.top_left, radius.top_right, radius.bottom_right, radius.bottom_left},
 					nendo_color(tint),
 				)
-				rl.EndScissorMode()
 			}
 		}
 	}
