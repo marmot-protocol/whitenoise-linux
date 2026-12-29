@@ -79,6 +79,7 @@ disband_run :: proc(job: ^Account_Job, account, group: cstring) {
 disband_complete :: proc(ui: ^Ui_State, job: ^Account_Job) {
 	if ui.account_ref != job.account || account_revoked(ui, job.account) {return}
 	chat_list_request(ui)
+	if job.error != "" {set_status(ui, strings.clone(job.error), .Error)}
 	if ui.selected < 0 || ui.chats[ui.selected].group_id != job.group {return}
 	chat := &ui.chats[ui.selected]
 	// Acceptance is not completion. Only a runtime row can mark the
@@ -88,9 +89,7 @@ disband_complete :: proc(ui: ^Ui_State, job: ^Account_Job) {
 		close_reinitialized_composer(ui)
 	}
 	if ui.show_members {load_members(job.client, ui)}
-	if job.error != "" {
-		set_status(ui, strings.clone(job.error), .Error)
-	} else if job.kind == .Enable_Disbanding {
+	if job.kind == .Enable_Disbanding && job.error == "" {
 		set_status(ui, tr("Disbanding enabled. The group is still active."), .Info)
 	}
 }

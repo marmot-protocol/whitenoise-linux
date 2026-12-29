@@ -2445,7 +2445,6 @@ foreign lib {
 	chat_notification_settings_free :: proc(ptr: ^Chat_Notification_Settings) ---
 	group_management_state :: proc(client: ^Client, account_ref, group_id_hex: cstring, out: ^^Group_Management_State) -> Status ---
 	group_management_state_free :: proc(ptr: ^Group_Management_State) ---
-	cancel_leave :: proc(client: ^Client, account_ref, group_id_hex: cstring) -> Status ---
 	leave_group :: proc(client: ^Client, account_ref: cstring, group_id_hex: cstring, out: ^^Send_Summary) -> Status ---
 	forget_solo_group_local :: proc(client: ^Client, account_ref: cstring, group_id_hex: cstring, out_forgotten: ^bool) -> Status ---
 	accept_group_invite :: proc(client: ^Client, account_ref: cstring, group_id_hex: cstring, out: ^^App_Group_Record) -> Status ---

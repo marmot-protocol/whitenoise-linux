@@ -87,6 +87,26 @@ disband_confirmation_is_scoped :: proc(t: ^testing.T) {
 }
 
 @(test)
+disband_error_survives_chat_switch :: proc(t: ^testing.T) {
+	if !test_isolated() {return}
+	ui := Ui_State{page = .Chats, account_ref = "self"}
+	append(&ui.chats, Chat_Row_Ui{group_id = "other"})
+	defer delete(ui.chats)
+	for kind in ([]Account_Operation{.Enable_Disbanding, .Disband}) {
+		job := Account_Job{kind = kind, account = "self", group = "original", error = "Request failed"}
+		disband_complete(&ui, &job)
+		testing.expect_value(t, ui.client_status, job.error)
+		testing.expect_value(t, ui.client_status_kind, .Error)
+		delete(ui.client_status)
+		ui.client_status = ""
+		job.error = ""
+		disband_complete(&ui, &job)
+		testing.expect_value(t, ui.client_status, "")
+		testing.expect_value(t, ui.chats[0].disband, .None)
+	}
+}
+
+@(test)
 disband_uses_runtime_outcome_and_preserves_history :: proc(t: ^testing.T) {
 	if !test_isolated() {return}
 	context.allocator = runtime.default_context().allocator
