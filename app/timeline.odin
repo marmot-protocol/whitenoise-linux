@@ -69,10 +69,11 @@ pending_row :: proc(index: u32, ui: ^Ui_State, p: Pending_Send) {
 	case:
 		status = tr("Sending...")
 	}
+	pad := chat_padding(6)
 	if nendo.box(nendo.id("PendingRow", index))(
 	{
 		width = nendo.grow(),
-		padding = {left = 16, right = 16, top = 6, bottom = 6},
+		padding = {left = 16, right = 16, top = pad, bottom = pad},
 		gap = 10,
 		color = hovered() ? HOVER : {},
 	},
@@ -479,10 +480,11 @@ system_row :: proc(index: u32, msg: Msg_Ui) {
 	if level > 0 {
 		pill, border = impact_fill(pill, WARNING, level), impact_rule(WARNING, level)
 	}
+	pad := chat_padding(4)
 	if nendo.box(nendo.id("SysRow", index))(
 	{
 		width = nendo.grow(),
-		padding = {left = 16, right = 16, top = 4, bottom = 4},
+		padding = {left = 16, right = 16, top = pad, bottom = pad},
 		align = {y = .Center},
 	},
 	) {
@@ -541,10 +543,11 @@ blocked_run_len :: proc(ui: ^Ui_State, start: int) -> int {
 
 @(private)
 blocked_run_row :: proc(index: u32, count: int, open: bool) {
+	pad := chat_padding(4)
 	if nendo.box(nendo.id("BlockedRun", index))(
 	{
 		width = nendo.grow(),
-		padding = {left = 16, right = 16, top = 4, bottom = 4},
+		padding = {left = 16, right = 16, top = pad, bottom = pad},
 		gap = 8,
 		align = {y = .Center},
 	},
@@ -982,13 +985,12 @@ message_actions_button :: proc(ui: ^Ui_State, msg: Msg_Ui, reveal: bool, height:
 	}
 }
 
-MSG_PAD_Y :: u16(6) // a message row's vertical padding
-
 message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 	collapse_h, collapsing := f32(0), false
 	if msg.deleted {collapse_h, collapsing = delete_collapse(msg.id, msg.group, msg.row_height)}
 	// A continued row sits tight under the one above it.
-	pad_top := head == .Continued ? 0 : MSG_PAD_Y
+	pad := chat_padding(6)
+	pad_top := head == .Continued ? 0 : pad
 	// The row whose text is in the composer holds the selected fill and
 	// an accent rule, so it is clear which message the edit replaces.
 	editing :=
@@ -1038,7 +1040,7 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 	{
 		width = nendo.grow(),
 		height = collapsing ? nendo.fixed(collapse_h) : {},
-		padding = {left = 16, right = 16, top = pad_top, bottom = MSG_PAD_Y},
+		padding = {left = 16, right = 16, top = pad_top, bottom = pad},
 		gap = 10,
 		color = fill,
 		border = border,

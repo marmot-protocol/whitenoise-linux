@@ -20,6 +20,9 @@ APPEARANCE_CONTROLS := []struct {
 	{"ZoomMinus", "ZoomMinus", 0},
 	{"ZoomPlus", "ZoomPlus", 0},
 	{"ZoomReset", "ZoomReset", 0},
+	{"Density0", "Density", 0},
+	{"Density1", "Density", 1},
+	{"Density2", "Density", 2},
 	{"Motion0", "Motion", 0},
 	{"Motion1", "Motion", 1},
 	{"Motion2", "Motion", 2},
@@ -135,6 +138,12 @@ appearance_activate :: proc(ui: ^Ui_State, control: nendo.Id) {
 		return
 	}
 	for i in 0 ..< 3 {
+		if control == nendo.id("Density", u32(i)) {
+			ui.prefs.density = i - 1
+			for &msg in ui.messages {msg.row_measure = {}}
+			save_settings(ui)
+			return
+		}
 		if control == nendo.id("Motion", u32(i)) {
 			ui.prefs.motion_override, ui.prefs.reduce_motion = i != 0, i == 1
 			if reduce_motion_enabled(&ui.prefs) {anim_snap_all()}
@@ -381,6 +390,23 @@ settings_appearance_controls :: proc(ui: ^Ui_State) {
 					)
 				}
 				settings_button("ZoomReset", tr("Reset"))
+			}
+		}
+		settings_divider()
+		if nendo.box(nendo.id("RowDensity"))(appearance_row(wide)) {
+			row_labels(tr("Interface density"), tr("Changes spacing between chats and messages."))
+			group := choices
+			if available < 270 {group.direction = .Column}
+			if nendo.box(nendo.id("DensityChoices"))(group) {
+				for label, i in ([3]string{tr("Compact"), tr("Standard"), tr("Comfortable")}) {
+					appearance_segment(
+						nendo.id("Density", u32(i)),
+						label,
+						cell,
+						kb_focus == fmt.tprintf("Density%d", i),
+						ui.prefs.density == i - 1,
+					)
+				}
 			}
 		}
 	}

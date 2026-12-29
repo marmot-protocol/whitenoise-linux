@@ -102,13 +102,14 @@ settings_sample_bubble :: proc(
 	reply := "",
 ) {
 	if nendo.box()({width = nendo.grow(), align = {x = mine ? .Right : .Left}}) {
+		pad := chat_padding(6)
 		fill := mine ? mix_color(CARD, ACCENT, 0.2) : CARD
 		if nendo.box()(
 		{
 			width = nendo.fit(max = limit),
 			direction = .Column,
 			gap = 3,
-			padding = {left = 10, right = 10, top = 6, bottom = 6},
+			padding = {left = 10, right = 10, top = pad, bottom = pad},
 			color = fill,
 			radius = rr(BUBBLE_R),
 		},
