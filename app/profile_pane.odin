@@ -573,7 +573,7 @@ profile_pane :: proc(ui: ^Ui_State) {
 
 		if !single_pane() {
 			eyebrow(tr("ACCOUNT"))
-			profile_account_actions()
+			profile_account_actions(ui)
 		}
 		if open_now(nendo.id("QrModal"), ui.qr_open) && ui.qr_tex != nil {
 			qr_modal(
@@ -589,11 +589,32 @@ profile_pane :: proc(ui: ^Ui_State) {
 }
 
 @(private)
-profile_account_actions :: proc() {
+account_exit_summary :: proc(ui: ^Ui_State, wipe: bool) -> string {
+	if wipe {
+		return tr("Removal permanently deletes local keys and chats. This device may leave chats.")
+	}
+	if account_local(ui) {
+		return tr("Signing out keeps your key in the vault and your chats on this device.")
+	}
+	return tr("Signing out keeps your chats. Reconnect your signer to sign back in.")
+}
+
+@(private)
+profile_account_actions :: proc(ui: ^Ui_State) {
 	if nendo.box(nendo.id("ProfileAccountActions"))(
 	{width = nendo.grow(), direction = .Column, gap = 6},
 	) {
+		nendo.text(account_label(ui, ui.account_ref), {font = FONT_TITLE, size = 14, color = TEXT})
+		body := nendo.Text_Style {
+			font  = FONT_BODY,
+			size  = 12,
+			color = TEXT_DIM,
+		}
+		nendo.text(tr("Both actions delete your private contact notes and photos."), body)
+		nendo.text(account_exit_summary(ui, false), body)
 		login_button("SignOutBtn", tr("Sign out"))
+		nendo.text(account_exit_summary(ui, true), body)
+		if !account_local(ui) {nendo.text(tr("Your private key stays with your signer."), body)}
 		micro_button("SignOutWipeBtn", tr("Remove account from this device"), DANGER)
 	}
 }
