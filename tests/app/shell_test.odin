@@ -1049,6 +1049,7 @@ test_settings_escape :: proc(t: ^testing.T) {
 	ui.replying = "pending-reply"
 	pal_open_modal(&ui)
 	run_command(&ui, nil, .Goto_Settings)
+	testing.expect_value(t, ui.pal_recent[0], Cmd.Goto_Settings)
 	testing.expect_value(t, ui.page, Page.Settings)
 	testing.expect(t, !ui.pal_open)
 	settings_open(&ui, nil, .Appearance, "ZoomReset")

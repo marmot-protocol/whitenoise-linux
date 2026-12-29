@@ -116,31 +116,57 @@ pal_close :: proc(ui: ^Ui_State) {
 	// the next open refreshes them anyway.
 }
 
-// Rebuild the match list: a folded substring hit ranks above a folded
-// subsequence one, declaration order breaks ties.
+@(private)
+pal_remember :: proc(ui: ^Ui_State, cmd: Cmd) {
+	if cmd == .Sign_Out || cmd == .Wipe_Account {return}
+	for prev, i in ui.pal_recent {
+		if prev == cmd {
+			ordered_remove(&ui.pal_recent, i)
+			break
+		}
+	}
+	if len(ui.pal_recent) == cap(ui.pal_recent) {pop(&ui.pal_recent)}
+	inject_at(&ui.pal_recent, 0, cmd)
+}
+
+@(private = "file")
+pal_available :: proc(ui: ^Ui_State, cmd: Cmd) -> bool {
+	if single_pane() && (cmd == .Toggle_Rail || cmd == .Toggle_Centered) {return false}
+	if settings_workspace_visible(ui) && cmd == .Toggle_Rail {return false}
+	if cmd == .Toggle_Members &&
+	   (ui.selected < 0 || ui.page != .Chats || selected_chat_is_dm(ui)) {return false}
+	return cmd != .Wipe_Account || ui.account_ref != ""
+}
+
+// Empty queries promote recent commands. Otherwise a folded substring
+// ranks above a subsequence, with declaration order breaking ties.
 pal_refresh :: proc(ui: ^Ui_State) {
 	clear(&ui.pal_hits)
 	needle := gs_fold(strings.trim_space(string(ui.pal_input[:])))
 
+	if len(needle) == 0 {
+		recent: bit_set[Cmd]
+		for cmd in ui.pal_recent {
+			if !pal_available(ui, cmd) {continue}
+			append(&ui.pal_hits, int(cmd))
+			recent += {cmd}
+		}
+		for cmd in Cmd {
+			if cmd not_in recent && pal_available(ui, cmd) {append(&ui.pal_hits, int(cmd))}
+		}
+		ui.pal_sel = 0
+		return
+	}
+
 	for tier in 0 ..< 2 {
 		for cmd in Cmd {
-			if single_pane() && (cmd == .Toggle_Rail || cmd == .Toggle_Centered) {continue}
-			if settings_workspace_visible(ui) && cmd == .Toggle_Rail {continue}
-			if cmd == .Toggle_Members &&
-			   (ui.selected < 0 || ui.page != .Chats || selected_chat_is_dm(ui)) {continue}
-			if cmd == .Wipe_Account && ui.account_ref == "" {continue}
+			if !pal_available(ui, cmd) {continue}
 			hay := gs_fold(fmt.tprintf("%s %s", COMMANDS[cmd].label, COMMANDS[cmd].hint))
 			exact := strings.contains(hay, needle)
 			if cmd == .Wipe_Account && !exact {
 				exact =
 					strings.contains(WIPE_ACCOUNT_ALIASES, needle) ||
 					strings.contains(gs_fold(tr(WIPE_ACCOUNT_ALIASES)), needle)
-			}
-			if len(needle) == 0 {
-				if tier == 0 {
-					append(&ui.pal_hits, int(cmd))
-				}
-				continue
 			}
 			if tier == 0 && !exact {
 				continue
@@ -353,6 +379,7 @@ handle_palette :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 run_command :: proc(ui: ^Ui_State, client: ^marmot.Client, cmd: Cmd) {
 	source_focus := ui.focus
 	if ui.pal_open {
+		pal_remember(ui, cmd)
 		source_focus = ui.pal_source_focus
 		pal_close(ui)
 	}
