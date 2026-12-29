@@ -332,7 +332,7 @@ finish_starter :: proc(ui: ^Ui_State, job: ^Auth_Job) {
 		job.pic_url != "" ? job.pic_url : fmt.tprintf("starter://%s", job.hex),
 		job.starter_image,
 	)
-	finish_auth(ui, job.client, job.hex)
+	finish_auth(ui, job.client, job.hex, job.accounts, job.account_setup)
 }
 
 // Regenerate the local starter face at login. The face never leaves

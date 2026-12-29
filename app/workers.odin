@@ -2411,6 +2411,7 @@ Auth_Stage :: enum u32 {
 	Prepare_Code,
 	Connect_Signer,
 	Sign_In,
+	Check_Setup,
 	Save_Signer,
 	Create_Account,
 	Upload_Photo,
@@ -2422,6 +2423,9 @@ Auth_Job :: struct {
 	nsec:                      string,
 	method:                    Login_Method,
 	prior_accounts:            [dynamic]string,
+	accounts:                  ^marmot.Account_Summary_List,
+	account_setup:             []Account_Setup,
+	remove_on_cancel:          bool,
 	session:                   ^marmot.Nip46_Session,
 	grants:                    Nip46_Grants, // what the review step shows and approves
 	reviewing:                 bool, // the card waits for "Allow and connect"
@@ -2443,6 +2447,9 @@ Auth_Job :: struct {
 	pic_url:                   string,
 	profile_confirmed:         bool,
 	err:                       string, // "" = it worked
+	setup: ^marmot.Onboarding_Snapshot,
+	setup_waiting: bool,
+	setup_command: Import_Command,
 	first_import:              bool,
 	unlinked_target:           string,
 	refused_unlinked:          bool,
@@ -2481,6 +2488,9 @@ auth_stop :: proc() {
 }
 
 auth_job_free :: proc(job: ^Auth_Job) {
+	if job.accounts != nil {marmot.account_summary_list_free(job.accounts)}
+	delete(job.account_setup, reload_allocator())
+	if job.setup != nil {marmot.onboarding_snapshot_free(job.setup)}
 	if job.previous_session != nil {nip46_account_free(job.previous_session)}
 	if job.session != nil {marmot.nip46_free(job.session)}
 	nip46_state_free(&job.signer_state)
@@ -2521,6 +2531,13 @@ auth_mutex: sync.Mutex
 @(private = "file")
 auth_done: bool
 
+@(private)
+auth_read_accounts :: proc(job: ^Auth_Job) {
+	if marmot.list_accounts(job.client, &job.accounts) == .OK {
+		job.account_setup = account_setup_read(job.client, job.accounts)
+	}
+}
+
 @(private = "file")
 auth_worker :: proc(t: ^thread.Thread) {
 	context.allocator = reload_allocator()
@@ -2529,26 +2546,7 @@ auth_worker :: proc(t: ^thread.Thread) {
 	// marmot's last_error is thread-local, so the message is built here.
 	switch job.method {
 	case .Import:
-		before: ^marmot.Account_Summary_List
-		known := marmot.list_accounts(job.client, &before) == .OK
-		auth_stage_set(job, .Sign_In)
-		hex, status, detail := import_identity_blocking(job.client, job.nsec)
-		job.hex = hex
-		if status != .OK {
-			job.err = strings.clone(
-				tr("Couldn't sign in with that key. Double-check it and try again."),
-			)
-			auth_check_unlinked(job, status, detail)
-		} else if known {
-			job.first_import = true
-			if before != nil {
-				for row in before.items[:before.len] {
-					if string(row.account_id_hex) == hex {job.first_import = false; break}
-				}
-			}
-		}
-		delete(detail)
-		if before != nil {marmot.account_summary_list_free(before)}
+		import_setup_worker(job)
 	case .Create:
 		if job.starter_phase == .Prepare {
 			prepare_starter(job)
@@ -2605,6 +2603,12 @@ auth_worker :: proc(t: ^thread.Thread) {
 	case .Menu, .Existing:
 		job.err = strings.clone(tr("Choose a sign-in method."))
 	}
+	if job.err == "" && job.hex != "" && !job.cancel_cleanup &&
+	   (job.session == nil || job.remote_login) &&
+	   (job.method != .Create || job.starter_phase == .Create) &&
+	   (job.method != .Import || job.setup.ready) {
+		auth_read_accounts(job)
+	}
 	free_all(context.temp_allocator)
 
 	sync.lock(&auth_mutex)
@@ -2637,7 +2641,7 @@ auth_unlinked_target :: proc(
 	return match
 }
 
-@(private = "file")
+@(private)
 auth_check_unlinked :: proc(job: ^Auth_Job, status: marmot.Status, detail: string) {
 	if status != .ACCOUNT_UNLINKED {return}
 	job.refused_unlinked = true
@@ -2829,6 +2833,23 @@ start_auth :: proc(
 	thread.start(auth_thread)
 }
 
+@(private)
+import_resume :: proc(job: ^Auth_Job, command: Import_Command) {
+	job.setup_waiting = false
+	// Only an automatic rollback should carry the initial failure to the form.
+	if command != .Cancel || job.cancelled {
+		delete(job.err)
+		job.err = ""
+	}
+	job.setup_command = command
+	if command == .Cancel {job.cancelled = true}
+	job.consent_rect = {}
+	job.consent_pressed = false
+	auth_thread = thread.create(auth_worker)
+	auth_thread.data = job
+	thread.start(auth_thread)
+}
+
 // "Allow and connect" on the review step: approve and connect on the worker.
 auth_allow :: proc() {
 	if auth_job == nil || !auth_job.reviewing {
@@ -2899,6 +2920,24 @@ drain_auth :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if job.err != "" && job.previous_session != nil && local_signer_find(job.hex) == nil {
 		append(&nip46_accounts, job.previous_session)
 		job.previous_session = nil
+	}
+	if job.setup != nil && !job.setup.ready {
+		if job.setup_command == .Cancel {
+			ui.accounts_revision += 1
+			ui.devices.inventory_dirty = true
+			auth_job = nil
+			defer auth_job_free(job)
+			if job.err != "" {ui.login_error = strings.clone(job.err)}
+			return
+		}
+		if import_should_cancel(job) {
+			import_resume(job, .Cancel)
+			return
+		}
+		kb_focus = ""
+		job.setup_waiting = true
+		if scroll := nendo.scroll(nendo.id("LoginCard")); scroll.found {scroll.position.y = 0}
+		return
 	}
 	if job.cancelled && job.session == nil {
 		auth_job = nil
@@ -3008,7 +3047,7 @@ drain_auth :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		item.handle = job.session; job.session = nil
 	}
 	login_pair_clear(ui)
-	finish_auth(ui, client, job.hex)
+	finish_auth(ui, client, job.hex, job.accounts, job.account_setup)
 	if job.first_import && ui.account_ref == job.hex {devices_first_import(ui)}
 	if job.method == .Local && !job.local_saved {
 		set_status(

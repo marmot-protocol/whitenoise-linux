@@ -124,7 +124,7 @@ PAIR_QR_SIZE :: f32(190)
 login_progress :: proc(job: ^Auth_Job, stage: Auth_Stage, detail: string) {
 	if job.session == nil {
 		steps := [?]string{N_("Check saved accounts"), N_("Sign in")}
-		loading_stages("LoginImportSteps", stage == .Sign_In ? 1 : 0, steps[:])
+		loading_stages("LoginImportSteps", stage == .Check_Accounts ? 0 : 1, steps[:])
 		return
 	}
 	steps := [?]string{N_("Allow permissions"), N_("Connect signer"), N_("Sign in")}
@@ -406,6 +406,8 @@ login_pane :: proc(ui: ^Ui_State) {
 			busy_bar("LoginCancelBusy")
 		} else if starter {
 			login_starter(ui, auth_job)
+		} else if auth_job != nil && auth_job.setup_waiting {
+			import_review(auth_job.setup, auth_job.err)
 		} else if auth_job != nil && auth_job.reviewing {
 			// MDK refuses to pair or connect until these exact grants are approved.
 			nendo.text(
@@ -451,6 +453,8 @@ login_pane :: proc(ui: ^Ui_State) {
 			state, detail := auth_job.signer_state.state, auth_job.signer_state.detail
 			heading := tr("Signing you in")
 			#partial switch stage {
+			case .Check_Setup:
+				heading = tr("Checking your account and relay lists")
 			case .Check_Accounts:
 				heading = tr("Checking accounts on this device")
 			case .Approve_Remote:
