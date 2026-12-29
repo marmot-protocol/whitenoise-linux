@@ -73,6 +73,35 @@ modules:
         tag: release-3.4.14
         commit: 147a8ee32dbf9ac02f3794964490687b6bbda1bc
 
+  # SDL owns camera access. Only install the decoder used by key import.
+  - name: zbar
+    buildsystem: autotools
+    config-opts:
+      - --enable-codes=qrcode
+      - --disable-static
+      - --disable-video
+      - --disable-doc
+      - --disable-nls
+      - --without-x
+      - --without-dbus
+      - --without-jpeg
+      - --without-imagemagick
+      - --without-graphicsmagick
+      - --without-gtk
+      - --without-qt
+      - --without-python
+      - --without-java
+    make-args: [-C, zbar]
+    make-install-args: [-C, zbar]
+    sources:
+      - type: git
+        url: https://github.com/mchehab/zbar.git
+        tag: 0.23.93
+        commit: bb05ec54eec57f8397cb13fb9161372a281a1219
+      - type: shell
+        commands:
+          - autoreconf -fi
+
   - name: libass
     buildsystem: meson
     config-opts:
