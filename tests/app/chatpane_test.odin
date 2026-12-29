@@ -990,3 +990,51 @@ chat_row_draft_preview :: proc(t: ^testing.T) {
 	testing.expect_value(t, arch_text, "Draft:Archived reply")
 	testing.expect(t, arch_inside, arch_text)
 }
+
+@(test)
+edited_chat_search_hint :: proc(t: ^testing.T) {
+	if !test_isolated(.Visual) {return}
+	context.allocator = runtime.default_context().allocator
+	rl.InitWindow(1024, 700, "Chat search")
+	defer rl.CloseWindow()
+	UI_ZOOM, UI_SCALE = 1, 1
+	init_fonts()
+	load_themes()
+	apply_theme(0, 0)
+	set_locale("en")
+	memory: []u8
+	init_layout(&memory, 32768, {1024, 700})
+	defer delete(memory)
+	ui := Ui_State {
+		page        = .Chats,
+		account_ref = "self",
+		row_menu    = -1,
+		search_open = true,
+		focus       = .Search,
+		prefs       = {reduce_motion = true},
+	}
+	append(&ui.accounts, Account_Row_Ui{name = "Alex"})
+	append(&ui.chats, Chat_Row_Ui{group_id = "chat", title = "Workshop"})
+	job := Timeline_Work{account = "self", group = "chat", search = "agenda"}
+	g_ui, g_prefs, timeline_job = &ui, &ui.prefs, &job
+	defer {
+		g_ui, g_prefs, timeline_job = nil, nil, nil
+		delete(ui.accounts); delete(ui.chats); delete(ui.search_input)
+	}
+	for query in ([]string{"agenda", "minutes", "agenda"}) {
+		clear(&ui.search_input)
+		append(&ui.search_input, query)
+		commands := build_layout(&ui, 0)
+		hint, count, empty := false, false, false
+		for cmd in commands {
+			if cmd.kind != .Text {continue}
+			hint ||= cmd.text.text == "Press Enter to search."
+			count ||= cmd.text.text == "0 results"
+			empty ||= cmd.text.text == "No matching messages"
+		}
+		applied := query == "agenda"
+		testing.expect_value(t, hint, !applied)
+		testing.expect_value(t, count, applied)
+		testing.expect_value(t, empty, applied)
+	}
+}

@@ -239,7 +239,7 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 						header_icon("SearchClear", ICON_CLOSE, tr("Clear search"))
 					}
 				}
-				if timeline_job != nil && len(timeline_job.search) > 0 {
+				if chat_search_applied(ui) {
 					nendo.text(
 						fmt.tprintf(
 							tr(len(ui.messages) == 1 ? N_("%d result") : N_("%d results")),
@@ -1690,6 +1690,11 @@ input_box :: proc(
 	}
 }
 
+@(private = "file")
+chat_search_applied :: proc(ui: ^Ui_State) -> bool {
+	return len(ui.search_input) > 0 && timeline_scope(ui, string(ui.search_input[:]))
+}
+
 // Empty timeline: a centred plate, not a sentence stranded in the
 // top-left under the session divider. Grows into whatever height the
 // dividers above it leave, so it holds the middle of the pane.
@@ -1698,6 +1703,7 @@ input_box :: proc(
 empty_timeline :: proc(ui: ^Ui_State) {
 	notes := ui.selected >= 0 && ui.chats[ui.selected].group_id == ui.notes_primary
 	searched := timeline_job != nil && len(timeline_job.search) > 0
+	if searched && ui.search_open && !chat_search_applied(ui) {return}
 	title, hint := tr("No messages yet"), tr("Send the first message to start the conversation.")
 	if notes {
 		title, hint =
