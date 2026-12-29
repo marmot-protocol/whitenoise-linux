@@ -59,11 +59,7 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 }
 
 @(private = "file")
-validate_archive_press :: proc(
-	ui: ^Ui_State,
-	client: ^marmot.Client,
-	archive_visible: bool,
-) {
+validate_archive_press :: proc(ui: ^Ui_State, client: ^marmot.Client, archive_visible: bool) {
 	if ui.archive_press.action != .None {
 		// A skipped input frame means another surface captured the gesture.
 		if !archive_visible ||
@@ -180,11 +176,7 @@ handle_archive_press :: proc(ui: ^Ui_State, left_released: bool) -> (same_poll: 
 		archive_press_clear(ui)
 		if !drag_moved {
 			if action, index := archive_action_at_pointer(ui); action != .None {
-				ui.archive_press = {
-					strings.clone(ui.archived[index].group_id),
-					action,
-					anim_frame,
-				}
+				ui.archive_press = {strings.clone(ui.archived[index].group_id), action, anim_frame}
 			}
 		}
 	}
@@ -260,8 +252,7 @@ reselect_page :: proc(ui: ^Ui_State) {
 				inbox_cursor_clear(ui)
 				for name in tab_scroll_ids(.Chats) {
 					if name == "" {continue}
-					if data := nendo.scroll(nendo.id(name));
-					   data.found {data.position^ = {}}
+					if data := nendo.scroll(nendo.id(name)); data.found {data.position^ = {}}
 				}
 				scroll_residual = {}
 				fling_vel = {}
