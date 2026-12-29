@@ -25,7 +25,8 @@ THREAD_KICK :: f32(26) // px the timeline slides in from on push/pop
 
 @(private)
 Thread_Root :: struct {
-	id, group: string,
+	id, group:   string,
+	jump_unread: int,
 }
 
 thread_cur :: proc(ui: ^Ui_State) -> string {
@@ -40,6 +41,33 @@ thread_source :: proc(ui: ^Ui_State) -> string {
 @(private)
 thread_contains :: proc(ui: ^Ui_State, parent, group: string) -> bool {
 	return parent == thread_cur(ui) && (parent == "" || group == thread_source(ui))
+}
+
+@(private)
+current_jump_unread :: proc(ui: ^Ui_State) -> ^int {
+	if len(ui.thread_stack) == 0 {return &ui.jump_unread}
+	return &ui.thread_stack[len(ui.thread_stack) - 1].jump_unread
+}
+
+@(private)
+clear_jump_unread :: proc(ui: ^Ui_State) {
+	ui.jump_unread = 0
+	for &root in ui.thread_stack {root.jump_unread = 0}
+}
+
+// Ancestors stay parked at the thread root, even when the open view follows its tail.
+@(private)
+count_jump_arrival :: proc(ui: ^Ui_State, parent, group: string, follow: bool) {
+	if parent == "" {
+		if !follow || len(ui.thread_stack) > 0 {ui.jump_unread += 1}
+		return
+	}
+	for &root, i in ui.thread_stack {
+		if root.id == parent && root.group == group {
+			if !follow || i < len(ui.thread_stack) - 1 {root.jump_unread += 1}
+			return
+		}
+	}
 }
 
 @(private)
@@ -103,8 +131,7 @@ thread_push :: proc(ui: ^Ui_State, root_id, source_group: string) {
 	if ui.location_open {geo_picker_close(ui)}
 	poll_close(ui)
 	timestamp_picker_close(ui)
-	append(&ui.thread_stack, Thread_Root{strings.clone(root_id), strings.clone(group)})
-	ui.jump_unread = 0
+	append(&ui.thread_stack, Thread_Root{id = strings.clone(root_id), group = strings.clone(group)})
 	thread_check_placement(ui)
 	clear_reply(ui)
 	quick_react_new_route(ui)
@@ -121,7 +148,6 @@ thread_back :: proc(ui: ^Ui_State) {
 	poll_close(ui)
 	timestamp_picker_close(ui)
 	root := pop(&ui.thread_stack)
-	ui.jump_unread = 0
 	jump_set(ui, root.id, root.group)
 	gs_flash_jump(ui, root.id, root.group)
 	delete(root.id); delete(root.group)
@@ -142,7 +168,6 @@ thread_clear :: proc(ui: ^Ui_State) {
 		delete(root.id); delete(root.group)
 	}
 	clear(&ui.thread_stack)
-	ui.jump_unread = 0
 	clear_reply(ui)
 	quick_react_new_route(ui)
 	thread_check_placement(ui)

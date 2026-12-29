@@ -412,7 +412,7 @@ timeline_clear_content :: proc(ui: ^Ui_State) {
 
 @(private)
 timeline_start :: proc(client: ^marmot.Client, ui: ^Ui_State, search: string) {
-	if !timeline_scope(ui, search) {ui.jump_unread = 0}
+	if !timeline_scope(ui, search) {clear_jump_unread(ui)}
 	group := ui.chats[ui.selected].group_id
 	sources := notes_sources(ui)
 	scope_changed :=
@@ -669,7 +669,7 @@ timeline_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	refreshing_cache := initial && timeline_page != nil
 	timeline_release_page(job, timeline_page)
 	timeline_page = page
-	live_at := !initial && !paged && job.search == nil ? at : time.Tick{}
+	live_at := !initial && !paged && string(job.search) == "" ? at : time.Tick{}
 	timeline_apply(client, ui, page, preserve_scroll = refreshing_cache, live_at = live_at)
 	ui.timeline_loading = false
 	if initial {edit_restore(ui)}
