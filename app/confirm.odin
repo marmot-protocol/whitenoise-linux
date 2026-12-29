@@ -127,7 +127,7 @@ confirm_copy :: proc(c: Confirm) -> (title, body, action: string) {
 		if c.idx == 0 {
 			return N_(
 				"Step down as admin?",
-			), N_("You stay in the group, but no other admin can grant your rights back."), N_("Step down")
+			), N_("You're the only admin. If you step down, you stay a member but the group will have no admins."), N_("Step down")
 		}
 		return N_(
 			"Step down as admin?",
