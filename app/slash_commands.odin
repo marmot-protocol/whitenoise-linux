@@ -17,10 +17,10 @@ Slash_Id :: enum u8 {
 	Emoji,
 	GM,
 	Location,
+	Person,
 	Shrug,
 	Stickers,
 	Time,
-	Person,
 }
 
 @(private = "file")
@@ -48,7 +48,7 @@ SLASH_COMMANDS := [Slash_Id]Slash_Command {
 	.Location = {name = "/location", action = .Location},
 	.Shrug = {name = "/shrug", insert = `¯\\\_(ツ)\_/¯`, preview = SHRUG},
 	.Stickers = {name = "/stickers", action = .Stickers},
-	.Person = {name = "/person", trigger = .Exact, preview = N_("Insert profile")},
+	.Person = {name = "/person", trigger = .Exact},
 	.Time = {name = "/time", action = .Timestamp, trigger = .Exact},
 }
 
@@ -110,13 +110,14 @@ slash_pick :: proc(ui: ^Ui_State, row: Slash_Id) {
 	}
 	if thread_send_paused(ui) {return}
 	ed_set(ui, &ui.compose, "")
-	drop_draft(ui)
 	if row == .Person {
+		drop_draft(ui)
 		ui.slash.people = true
 		if scroll := nendo.scroll(nendo.id("SlashMenu")); scroll.found {scroll.position.y = 0}
 		if len(ui.contacts) == 0 {contacts_load(ui, g_client)}
 		return
 	}
+	drop_draft(ui)
 	perform_composer_action(ui, command.action)
 }
 
@@ -216,6 +217,7 @@ slash_popover :: proc(ui: ^Ui_State) {
 		}
 		for row, i in ui.slash.rows[:ui.slash.count] {
 			command := SLASH_COMMANDS[row]
+			if row == .Person {command.preview = tr("Insert profile")}
 			row_id := nendo.id("SlashRow", u32(row))
 			menu_press_mark(row_id)
 			if nendo.box(row_id)(
@@ -230,7 +232,7 @@ slash_popover :: proc(ui: ^Ui_State) {
 			},
 			) {
 				desc :=
-					command.preview != "" ? tr(command.preview) : tr(COMPOSER_ACTIONS[command.action].name)
+					command.preview != "" ? command.preview : tr(COMPOSER_ACTIONS[command.action].name)
 				name_w := rl.MeasureTextLine(FONT_MONO, 14, command.name, 0).x
 				nendo.text(command.name, {font = FONT_MONO, size = 14, color = TEXT, wrap = .None})
 				nendo.text(
