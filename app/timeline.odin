@@ -679,15 +679,6 @@ count_roll :: proc(slot: u32, count: string, was: string, t: f32) {
 	}
 }
 
-// Images, GIFs and videos lay out as a mosaic on a 550px column.
-// A lone one shows whole at its natural size, shrunk to fit
-// 550x350. In an album each fills its cell, cropped around its center:
-//
-//   2: [a][b]   3: [ a ][b]   4: [a][b]   5: [a][b]    7: [   a   ]
-//                  [   ][c]      [c][d]      [c][d][e]    [b][c][d]
-//                                                         [e][f][g]
-//
-// Loading and failed cells keep their place.
 @(private)
 Album_Source :: enum {
 	Attachments,
@@ -972,8 +963,6 @@ album_cell :: proc(
 	}
 }
 
-// The controls over a video or GIF tile, declared inside its box. A tile
-// too narrow for the corner buttons opens the player when clicked.
 @(private = "file")
 video_controls :: proc(
 	id: u32,
@@ -1476,8 +1465,6 @@ message_row :: proc(index: u32, msg: Msg_Ui, head := Msg_Head.Full) {
 			// Seeds for the markdown id ranges, which share the
 			// row's index * 4096 band and so stay compact per kind.
 			text_seed: u32
-			// The album comes first; the other slots follow in
-			// source order. A lone video keeps its own tile.
 			album_atts := make([dynamic]int, context.temp_allocator)
 			album_cells := make([dynamic]Att_Slot, context.temp_allocator)
 			for slot, att in msg.attachments {

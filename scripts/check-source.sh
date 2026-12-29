@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
-COMMENT_MAX="${WN_COMMENT_MAX:-9886}"
+COMMENT_MAX="${WN_COMMENT_MAX:-9876}"
 SLEEP_ALLOWED=(
   app/idle.odin
   app/geo.odin

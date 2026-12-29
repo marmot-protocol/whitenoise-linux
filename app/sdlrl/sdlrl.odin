@@ -2007,8 +2007,6 @@ DrawRectangleRoundedPx :: proc(x, y, w, h, corner_radius: f32, color: Color) {
 	)
 }
 
-// Fills the rect with the texture's centered crop. `radii` run clockwise
-// from the top left. Bands cover the middle; each corner is a fan.
 DrawTextureCover :: proc(texture: ^Texture2D, x, y, w, h: f32, radii: [4]f32, tint: Color) {
 	if texture.tex == nil || texture.width <= 0 || texture.height <= 0 || w <= 0 || h <= 0 {return}
 	x, y, w, h := x, y, w, h

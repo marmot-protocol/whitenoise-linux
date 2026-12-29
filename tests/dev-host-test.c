@@ -27,7 +27,8 @@ static void check_watcher(enum StopCase scenario) {
         SDL_Thread *watchdog = SDL_CreateThread(watch_watcher, "watcher-test", &grace_ms);
         assert(watchdog);
         if (scenario == SLOW_CLEANUP) {
-            while (wn_dev_reload(RELOAD_BUSY) != STOP_APP) SDL_Delay(1);
+            while (wn_dev_reload(RELOAD_BUSY) != STOP_APP)
+                SDL_Delay(1);
             wn_dev_begin_cleanup();
         }
         SDL_WaitThread(watchdog, NULL);
