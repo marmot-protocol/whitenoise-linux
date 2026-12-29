@@ -5,7 +5,11 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 if [ "$(uname -s)" != Linux ]; then exit 0; fi
 stage() {
-  local name="$1" dir="$2" archive digest
+  local name="$1" dir="$2" expected archive digest
+  expected="$(awk -v k="$name-source-file" '$1 == k && $2 == "=" {print $3}' "$HERE/DEPS_PIN")"
+  if [ -n "$expected" ] && [ -f "$dir/.wn-source" ] && [ "$(cat "$dir/.wn-source")" = "$expected" ]; then
+    return 0
+  fi
   archive="$(bash "$HERE/scripts/fetch.sh" "$name-source")"
   digest="$(sha256sum "$archive" | cut -d' ' -f1)"
   if [ ! -f "$dir/.wn-source" ] || [ "$(cat "$dir/.wn-source")" != "$digest" ]; then

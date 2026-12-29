@@ -1,0 +1,348 @@
+# Prebuilt content-addressed dependency packs published to GHCR as OCI artifacts.
+# Runs only when DEPS_PIN, MDK patches, svg-decoder, or toolchain recipes change.
+name: CI deps
+
+on:
+  push:
+    branches: [develop, master]
+    paths:
+      - DEPS_PIN
+      - 'patches/**'
+      - 'svg-decoder/**'
+      - 'assets/fonts/**'
+      - 'packaging/ci/Containerfile'
+      - 'packaging/cross/Containerfile'
+      - 'packaging/cross/vcpkg.json'
+      - 'packaging/android/deps-manifest.json'
+      - 'packaging/flatpak/Containerfile'
+      - 'packaging/flatpak/dev.ipf.whitenoise.yml'
+      - scripts/android-deps.sh
+      - scripts/android-sdk.sh
+      - scripts/build-emoji.sh
+      - scripts/build-translation.sh
+      - scripts/build-tts.sh
+      - scripts/cross-deps.sh
+      - scripts/cross-toolchain.sh
+      - scripts/macos-setup.sh
+      - scripts/ci-deps.sh
+      - .github/workflows/ci-deps.yml
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Rebuild and overwrite dep packs even if their tags exist in GHCR
+        type: boolean
+        default: false
+      target:
+        description: Build only one target (leave empty for all)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: wn-ci-deps-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_BUILD_JOBS: 6
+  WN_BUILD_JOBS: 6
+  CMAKE_BUILD_PARALLEL_LEVEL: 6
+
+jobs:
+  linux-native:
+    name: Deps linux-amd64
+    if: github.repository == 'marmot-protocol/whitenoise-linux' && (inputs.target == '' || inputs.target == 'linux-amd64')
+    runs-on: ubuntu-24.04
+    environment: wn-boat-build
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash scripts/ci-boat.sh run {0}
+    env:
+      BOAT_CI_KEY: ${{ secrets.BOAT_CI_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check whether dep pack already exists
+        id: check
+        shell: bash
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          if [[ "$FORCE" != true ]] && bash scripts/ci-deps.sh exists linux-amd64; then
+            echo "Dep pack already exists in GHCR: $(bash scripts/ci-deps.sh ref linux-amd64)"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Start native build environment
+        if: steps.check.outputs.skip != 'true'
+        id: start
+        shell: bash
+        run: bash scripts/ci-boat.sh start native large
+
+      - name: Build and pack native dependencies
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          WN_WRITE_PREBUILT_STAMPS=1 bash scripts/build.sh stage
+          bash scripts/ci-deps.sh pack linux-amd64 build/deps.tar.zst
+
+      - name: Retrieve dep pack
+        if: steps.check.outputs.skip != 'true'
+        shell: bash
+        run: bash scripts/ci-boat.sh pull build/deps.tar.zst
+
+      - name: Push dep pack to GHCR
+        if: steps.check.outputs.skip != 'true'
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/ci-deps.sh login
+          bash scripts/ci-deps.sh push linux-amd64 build/deps.tar.zst
+
+      - name: Stop build environment
+        if: always() && steps.start.outcome != 'skipped' && steps.start.outcome != ''
+        shell: bash
+        run: bash scripts/ci-boat.sh stop
+
+  flatpak:
+    name: Deps flatpak-amd64
+    needs: linux-native
+    if: ${{ !cancelled() && github.repository == 'marmot-protocol/whitenoise-linux' && (inputs.target == '' || inputs.target == 'flatpak-amd64') && (needs.linux-native.result == 'success' || needs.linux-native.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    environment: wn-boat-build
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash scripts/ci-boat.sh run {0}
+    env:
+      BOAT_CI_KEY: ${{ secrets.BOAT_CI_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check whether dep pack already exists
+        id: check
+        shell: bash
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          if [[ "$FORCE" != true ]] && bash scripts/ci-deps.sh exists flatpak-amd64; then
+            echo "Dep pack already exists in GHCR: $(bash scripts/ci-deps.sh ref flatpak-amd64)"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Start Flatpak build environment
+        if: steps.check.outputs.skip != 'true'
+        id: start
+        shell: bash
+        run: bash scripts/ci-boat.sh start flatpak large
+
+      - name: Build Flatpak base modules and reuse linux-amd64 Rust libs
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          bash scripts/ci-deps.sh pull linux-amd64
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak-builder --show-manifest packaging/flatpak/dev.ipf.whitenoise.yml \
+            | jq '."build-options".env += {"CARGO_BUILD_JOBS":"6","WN_BUILD_JOBS":"6","CMAKE_BUILD_PARALLEL_LEVEL":"6"}' \
+            > packaging/flatpak/deps-manifest.json
+          xvfb-run --auto-servernum flatpak-builder \
+            --user --disable-rofiles-fuse --force-clean --jobs=6 \
+            --default-branch=master --arch=x86_64 --state-dir=build/flatpak-state \
+            --stop-at=whitenoise-linux build/flatpak packaging/flatpak/deps-manifest.json
+          rm -f packaging/flatpak/deps-manifest.json
+          bash scripts/ci-deps.sh pack flatpak-amd64 build/deps.tar.zst
+
+      - name: Retrieve dep pack
+        if: steps.check.outputs.skip != 'true'
+        shell: bash
+        run: bash scripts/ci-boat.sh pull build/deps.tar.zst
+
+      - name: Push dep pack to GHCR
+        if: steps.check.outputs.skip != 'true'
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/ci-deps.sh login
+          bash scripts/ci-deps.sh push flatpak-amd64 build/deps.tar.zst
+
+      - name: Stop build environment
+        if: always() && steps.start.outcome != 'skipped' && steps.start.outcome != ''
+        shell: bash
+        run: bash scripts/ci-boat.sh stop
+
+  android:
+    name: Deps android-arm64
+    if: github.repository == 'marmot-protocol/whitenoise-linux' && (inputs.target == '' || inputs.target == 'android-arm64')
+    runs-on: ubuntu-24.04
+    environment: wn-boat-build
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash scripts/ci-boat.sh run {0}
+    env:
+      BOAT_CI_KEY: ${{ secrets.BOAT_CI_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check whether dep pack already exists
+        id: check
+        shell: bash
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          if [[ "$FORCE" != true ]] && bash scripts/ci-deps.sh exists android-arm64; then
+            echo "Dep pack already exists in GHCR: $(bash scripts/ci-deps.sh ref android-arm64)"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Start native build environment
+        if: steps.check.outputs.skip != 'true'
+        id: start
+        shell: bash
+        run: bash scripts/ci-boat.sh start native large
+
+      - name: Build and pack Android dependencies
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          export ANDROID_HOME="$PWD/build/android-sdk"
+          export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 WN_ANDROID_BUILD_SCOPED=1
+          bash scripts/android-sdk.sh
+          bash scripts/android-deps.sh android-arm64
+          WN_WRITE_PREBUILT_STAMPS=1 bash scripts/android-build.sh android-arm64 backend
+          bash scripts/ci-deps.sh pack android-arm64 build/deps.tar.zst
+
+      - name: Retrieve dep pack
+        if: steps.check.outputs.skip != 'true'
+        shell: bash
+        run: bash scripts/ci-boat.sh pull build/deps.tar.zst
+
+      - name: Push dep pack to GHCR
+        if: steps.check.outputs.skip != 'true'
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/ci-deps.sh login
+          bash scripts/ci-deps.sh push android-arm64 build/deps.tar.zst
+
+      - name: Stop build environment
+        if: always() && steps.start.outcome != 'skipped' && steps.start.outcome != ''
+        shell: bash
+        run: bash scripts/ci-boat.sh stop
+
+  cross:
+    name: Deps ${{ matrix.target }}
+    if: github.repository == 'marmot-protocol/whitenoise-linux' && (inputs.target == '' || inputs.target == matrix.target)
+    runs-on: ubuntu-24.04
+    environment: wn-boat-build
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [cross-linux-amd64, cross-linux-arm64, cross-windows-amd64]
+    defaults:
+      run:
+        shell: bash scripts/ci-boat.sh run {0}
+    env:
+      BOAT_CI_KEY: ${{ secrets.BOAT_CI_KEY }}
+      CARGO_BUILD_JOBS: ${{ matrix.target == 'cross-linux-arm64' && 2 || 6 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check whether dep pack already exists
+        id: check
+        shell: bash
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          if [[ "$FORCE" != true ]] && bash scripts/ci-deps.sh exists '${{ matrix.target }}'; then
+            echo "Dep pack already exists in GHCR: $(bash scripts/ci-deps.sh ref '${{ matrix.target }}')"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Start cross build environment
+        if: steps.check.outputs.skip != 'true'
+        id: start
+        shell: bash
+        run: bash scripts/ci-boat.sh start cross large
+
+      - name: Build and pack cross dependencies
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          sub='${{ matrix.target }}'
+          sub="${sub#cross-}"
+          WN_WRITE_PREBUILT_STAMPS=1 bash scripts/cross-build.sh "$sub"
+          bash scripts/ci-deps.sh pack '${{ matrix.target }}' build/deps.tar.zst
+
+      - name: Retrieve dep pack
+        if: steps.check.outputs.skip != 'true'
+        shell: bash
+        run: bash scripts/ci-boat.sh pull build/deps.tar.zst
+
+      - name: Push dep pack to GHCR
+        if: steps.check.outputs.skip != 'true'
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/ci-deps.sh login
+          bash scripts/ci-deps.sh push '${{ matrix.target }}' build/deps.tar.zst
+
+      - name: Stop build environment
+        if: always() && steps.start.outcome != 'skipped' && steps.start.outcome != ''
+        shell: bash
+        run: bash scripts/ci-boat.sh stop
+
+  macos:
+    name: Deps ${{ matrix.target }}
+    if: github.repository == 'marmot-protocol/whitenoise-linux' && (inputs.target == '' || inputs.target == matrix.target)
+    runs-on: macos-15
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [darwin-arm64, darwin-amd64]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check whether dep pack already exists
+        id: check
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          if [[ "$FORCE" != true ]] && bash scripts/ci-deps.sh exists '${{ matrix.target }}'; then
+            echo "Dep pack already exists in GHCR: $(bash scripts/ci-deps.sh ref '${{ matrix.target }}')"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install pinned build tools
+        if: steps.check.outputs.skip != 'true'
+        run: scripts/macos-setup.sh "$RUNNER_TEMP/tools"
+
+      - name: Build and pack macOS dependencies
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          source "$RUNNER_TEMP/tools/env"
+          WN_WRITE_PREBUILT_STAMPS=1 bash scripts/cross-build.sh '${{ matrix.target }}'
+          bash scripts/ci-deps.sh pack '${{ matrix.target }}' build/deps.tar.zst
+
+      - name: Push dep pack to GHCR
+        if: steps.check.outputs.skip != 'true'
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/ci-deps.sh login
+          bash scripts/ci-deps.sh push '${{ matrix.target }}' build/deps.tar.zst

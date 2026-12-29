@@ -251,3 +251,52 @@ build_cache_store() {
   fi
   mv -f "$tmp" "$stamp"
 }
+# Relocatable content-hash stamps for prebuilt dependency packs shared across
+# different checkout paths (/work, Flatpak /run/build/..., ngit worktrees).
+prebuilt_hash() (
+  set -o pipefail
+  local root="$1" identity="$2" hash=sha256sum sort=sort p f
+  shift 2
+  command -v gsha256sum >/dev/null 2>&1 && hash=gsha256sum
+  command -v gsort >/dev/null 2>&1 && sort=gsort
+  cd "$root" || return 1
+  {
+    printf 'wn-prebuilt-v1\0%s\0' "$identity"
+    for p in "$@"; do
+      if [ -d "$p" ]; then
+        find "$p" \( -name .git -o -name target \) -prune -o -type f -print | LC_ALL=C "$sort" | while IFS= read -r f; do
+          printf '%s\0' "$f"
+          "$hash" "$f" | awk '{print $1}'
+        done
+      elif [ -f "$p" ]; then
+        printf '%s\0' "$p"
+        "$hash" "$p" | awk '{print $1}'
+      else
+        echo "Missing prebuilt file: $p" >&2
+        exit 1
+      fi
+    done
+  } | "$hash" | cut -d' ' -f1
+)
+prebuilt_stamp_fresh() {
+  local root="$1" key="$2" stamp="$3" manifest saved
+  shift 3
+  [ -f "$stamp" ] && [ "$#" -gt 0 ] || return 1
+  IFS= read -r saved <"$stamp" || return 1
+  [ "$saved" = "$key" ] || return 1
+  manifest="$(prebuilt_hash "$root" outputs "$@")" || return 1
+  [ "$(cat "$stamp")" = "$(printf '%s\n%s' "$key" "$manifest")" ]
+}
+prebuilt_stamp_store() {
+  local root="$1" key="$2" stamp="$3" manifest tmp
+  shift 3
+  [ "$#" -gt 0 ] || return 1
+  manifest="$(prebuilt_hash "$root" outputs "$@")" || return 1
+  mkdir -p "$(dirname "$stamp")" || return 1
+  tmp="$(mktemp "$stamp.XXXXXX")" || return 1
+  if ! printf '%s\n%s\n' "$key" "$manifest" >"$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  mv -f "$tmp" "$stamp"
+}
