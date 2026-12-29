@@ -47,6 +47,7 @@ Archive_Action :: enum {
 	None,
 	Open,
 	Restore,
+	Delete_Local_Copy,
 }
 
 @(private)
@@ -86,6 +87,7 @@ archive_action_at_pointer :: proc(ui: ^Ui_State) -> (action: Archive_Action, ind
 	for chat, i in ui.archived {
 		key := nendo.id(chat.group_id).id
 		if nendo.pointer_over(nendo.id("ChatUnarch", key)) {return .Restore, i}
+		if nendo.pointer_over(nendo.id("ArchiveDeleteLocal", key)) {return .Delete_Local_Copy, i}
 		if nendo.pointer_over(nendo.id("ArchivedRow", key)) {return .Open, i}
 	}
 	return .None, -1
@@ -192,6 +194,18 @@ archived_row :: proc(index: u32, chat: Chat_Row_Ui, focused := false) {
 		},
 		) {
 			nendo.text(tr("Restore"), {font = FONT_TITLE, size = 13, color = ACCENT, wrap = .None})
+		}
+		if can_delete_local_copy(g_ui, chat) {
+			size := nendo.fixed(tap_size() ? tap_min() : 40)
+			if nendo.box(nendo.id("ArchiveDeleteLocal", key))(
+			{
+				width = size, height = size, align = {x = .Center, y = .Center},
+				color = hovered() ? HOVER : ROW_BG, radius = rr(7),
+			},
+			) {
+				nendo.text(ICON_TRASH, {font = FONT_ICON, size = 15, color = DANGER})
+				if hovered() {tooltip(tr("Delete from this device"))}
+			}
 		}
 	}
 }

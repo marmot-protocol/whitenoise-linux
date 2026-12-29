@@ -238,6 +238,24 @@ row_menu_index :: proc(ui: ^Ui_State) -> int {
 	return row_menu_shown
 }
 
+@(private)
+can_delete_local_copy :: proc(ui: ^Ui_State, chat: Chat_Row_Ui) -> bool {
+	if ui == nil || ui.account_ref == "" || chat.group_id == "" || chat.pending {return false}
+	// One Notes row can represent several groups. Its settings name the scope.
+	if notes_have_group(ui, chat.group_id) || notes_unverified(ui, chat.group_id) {return false}
+	for action in ui.undo_actions {
+		if action.account == ui.account_ref && action.group == chat.group_id {return false}
+	}
+	return !account_departing(ui.account_ref) && !account_revoked(ui, ui.account_ref) &&
+	       !conversation_deleting(ui.account_ref, chat.group_id)
+}
+
+@(private)
+ask_delete_local_copy :: proc(ui: ^Ui_State, chat: Chat_Row_Ui) {
+	if !can_delete_local_copy(ui, chat) {return}
+	confirm_ask(ui, .Delete_Local_Copy, chat.group_id, chat.title != "" ? chat.title : chat.group_id)
+}
+
 chat_row_menu :: proc(ui: ^Ui_State) {
 	index := row_menu_index(ui)
 	if index < 0 || index >= len(ui.chats) {return}
@@ -307,6 +325,9 @@ chat_row_menu :: proc(ui: ^Ui_State) {
 			ctx_item("RowExportHtml", ICON_DOWNLOAD, tr("Export as HTML"))
 		}
 		ctx_item("RowExportMd", ICON_DOWNLOAD, tr("Export as Markdown"))
+		if can_delete_local_copy(ui, chat^) {
+			ctx_item("RowDeleteLocal", ICON_TRASH, tr("Delete from this device"), DANGER)
+		}
 	}
 }
 
@@ -1306,6 +1327,10 @@ handle_row_menu :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 	if nendo.pointer_over(nendo.id("RowExportHtml")) {
 		export_chat(ui, client, .Html, index)
+		return
+	}
+	if nendo.pointer_over(nendo.id("RowDeleteLocal")) {
+		ask_delete_local_copy(ui, ui.chats[index])
 		return
 	}
 	if nendo.pointer_over(nendo.id("RowExportMd")) {

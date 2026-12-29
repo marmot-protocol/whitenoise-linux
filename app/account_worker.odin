@@ -61,6 +61,7 @@ Account_Job :: struct {
 	pic_data:                                     []u8,
 	pic_media:                                    string,
 	photo_requested:                              bool,
+	local_history_only:                           bool,
 	retention:                                    u64,
 	opened_row:                                   ^marmot.Presented_Chat_Row,
 	relays:                                       []cstring,
@@ -443,6 +444,15 @@ account_worker :: proc(t: ^thread.Thread) {
 	case .Leave:
 		status = marmot.leave_group(job.client, account, group, &summary)
 	case .Delete_Conversation:
+		if job.local_history_only {
+			// Unlike a solo reset, keep MLS state for future deliveries.
+			removed: bool
+			status = marmot.delete_group_local(job.client, account, group, &removed)
+			if status == .OK && !removed {
+				job.error = strings.clone(tr("Couldn't delete the local copy. Please try again."))
+			}
+			break
+		}
 		forgotten: bool
 		status = marmot.forget_solo_group_local(job.client, account, group, &forgotten)
 		if status == .OK && !forgotten {
@@ -891,6 +901,9 @@ conversation_deleted_persist :: proc(ui: ^Ui_State, job: ^Account_Job) {
 	if ui.prefs.notes_group == job.group {delete(ui.prefs.notes_group); ui.prefs.notes_group = ""}
 	owned, _ := delete_key(&ui.prefs.pinned, job.group)
 	delete(owned)
+	unread, _ := delete_key(&ui.prefs.unread_ids, job.group)
+	delete(unread)
+	folder_unplace(ui, job.group)
 	ui.settings_dirty = true
 }
 
