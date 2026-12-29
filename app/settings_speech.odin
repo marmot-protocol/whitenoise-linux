@@ -115,6 +115,16 @@ settings_speech :: proc(ui: ^Ui_State) {
 		}
 	}
 	if TTS_AVAILABLE && ui.prefs.tts_enabled {
+		if nendo.box(nendo.id("RowTtsAuto"))({width = nendo.grow()}) {
+			settings_check(
+				"TgTtsAuto",
+				ui.prefs.tts_auto,
+				tr("Auto-read new messages"),
+				tr(
+					"Read incoming messages in the focused chat. Change this per chat in the message menu.",
+				),
+			)
+		}
 		settings_group(tr("Speech model"))
 		if nendo.box(nendo.id("TtsModel"))(settings_box()) {
 			nendo.text(

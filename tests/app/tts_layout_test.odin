@@ -84,6 +84,23 @@ tts_layout :: proc(t: ^testing.T) {
 		}
 		settings_open(&ui, nil, .Language, "TtsModel")
 		tts_layout_model(t, &ui, tts_file, width)
+		tts_add(&ui, "One. Two. Three.", choose = true)
+		tts_add(&ui, "Next message.", queue = true)
+		nendo.begin()
+		tts_bar(&ui)
+		commands := nendo.end(0)
+		for id in ([]string{"TtsToggle", "TtsSpeed", "TtsNext", "TtsForward", "TtsSeek"}) {
+			testing.expectf(t, nendo.element(nendo.id(id)).found, "Missing %s", id)
+		}
+		shown := false
+		for command in commands {
+			if command.kind == .Text && strings.contains(command.text.text, "One.") {
+				shown = true
+				testing.expect(t, !strings.contains(command.text.text, "Two."))
+			}
+		}
+		testing.expect(t, shown)
+		tts_stop(&ui)
 	}
 }
 

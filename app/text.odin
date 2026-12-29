@@ -21,16 +21,19 @@ MD_BLANK_MAX :: u8(8) // Marmot's source blank-line limit.
 
 Txt_View :: struct {
 	blocks: [dynamic]Md_Block_Ui, // block texts owned by the view
+	source: string,
 }
 
 txt_view_make :: proc(text: string) -> ^Txt_View {
 	view := new(Txt_View)
 	view.blocks = parse_md_text(text)
+	if len(text) <= 1024 * 1024 {view.source = strings.clone(text)}
 	return view
 }
 
 txt_view_free :: proc(view: ^Txt_View) {
 	blocks_free(view.blocks)
+	delete(view.source)
 	free(view)
 }
 

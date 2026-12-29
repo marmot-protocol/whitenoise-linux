@@ -110,3 +110,87 @@ tts_reading_language :: proc(t: ^testing.T) {
 	ui.prefs.locale = "unknown"
 	testing.expect_value(t, TTS_LANGUAGES[tts_language(&ui, "Hello")].code, "en")
 }
+
+@(test)
+tts_transport :: proc(t: ^testing.T) {
+	if !test_available(TTS_AVAILABLE) {return}
+	ui: Ui_State
+	ui.account_ref = "a"
+	ui.prefs.tts_enabled = true
+	defer tts_stop(&ui)
+	tts_add(&ui, "First. 第二！Last?", choose = true)
+	p := &ui.speech
+	testing.expect(t, p.paused && ui.tts.file == nil)
+	testing.expect_value(t, len(p.starts), 3)
+	testing.expect_value(t, p.items[0][p.starts[1]:p.starts[2]], "第二！")
+	tts_add(&ui, "Queued.", queue = true)
+	testing.expect_value(t, p.count, 2)
+	testing.expect_value(t, p.current, 0)
+	tts_advance(&ui)
+	testing.expect_value(t, p.current, 1)
+	testing.expect_value(t, p.items[p.current], "Queued.")
+	tts_advance(&ui)
+	testing.expect(t, p.finished && p.paused)
+	tts_select(p, 0)
+	testing.expect(t, !p.finished && p.sentence == 0)
+	testing.expect_value(t, tts_literal("a_b=2;"), "a underscore b equals 2 semicolon ")
+	ui.account_ref = "b"
+	tts_tick(&ui)
+	testing.expect(t, p.count == 0 && p.account == "" && p.starts == nil)
+}
+
+@(test)
+tts_auto_read :: proc(t: ^testing.T) {
+	if !test_available(TTS_AVAILABLE) {return}
+	ui: Ui_State
+	ui.prefs.tts_enabled = true
+	ui.account_ref = "a"
+	testing.expect(t, !tts_auto(&ui, "room"))
+	ui.prefs.tts_chats["a:room"] = true
+	ui.prefs.tts_chats["b:room"] = false
+	defer delete(ui.prefs.tts_chats)
+	testing.expect(t, tts_auto(&ui, "room"))
+	testing.expect(t, !tts_auto(&ui, "other"))
+	ui.settings_section = .Language
+	settings_flip(&ui, nil, "TgTtsAuto")
+	testing.expect(t, ui.settings_dirty && ui.prefs.tts_auto)
+	ui.account_ref = "b"
+	testing.expect(t, !tts_auto(&ui, "room"))
+	testing.expect(t, tts_auto(&ui, "other"))
+	ui.prefs.tts_enabled = false
+	testing.expect(t, !tts_auto(&ui, "other"))
+}
+
+@(test)
+tts_transport_progress :: proc(t: ^testing.T) {
+	if !test_available(TTS_AVAILABLE) {return}
+	ui: Ui_State
+	ui.prefs.tts_enabled = true
+	tts_add(&ui, "A. B! C?", choose = true)
+	defer tts_stop(&ui)
+	file := wn_ipc_create(8)
+	testing.expect(t, file != nil)
+	if file == nil {return}
+	child, pipe, started := speech_test_process()
+	testing.expect(t, started)
+	if !started {wn_ipc_close(file); return}
+	defer os.close(pipe)
+	ui.tts = {
+		file          = file,
+		child         = child,
+		download_only = true,
+	}
+	p := &ui.speech
+	p.sentence, p.paused = 1, false
+	tts_resume(&ui)
+	testing.expect_value(t, ui.tts.pending.text, "B! C?")
+	ui.tts.download_only = false
+	testing.expect_value(t, helper_write_string(file, "P\x03\x00\x00"), 4)
+	tts_tick(&ui)
+	testing.expect_value(t, p.sentence, 2)
+	p.paused = true
+	tts_resume(&ui)
+	testing.expect(t, ui.tts.file == nil && p.count == 1 && p.sentence == 2)
+	tts_stop(&ui)
+	testing.expect(t, p.count == 0)
+}

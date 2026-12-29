@@ -1030,6 +1030,7 @@ Ui_State :: struct {
 	prefs:                                 Prefs, // settings-page knobs (settings.odin)
 	tts:                                   Tts_State,
 	stt:                                   Stt_State,
+	speech:                                Tts_Transport,
 	translation:                           Translation_State,
 	lang_open:                             bool, // interface-language modal
 	shortcuts_open:                        bool, // keyboard-shortcuts modal

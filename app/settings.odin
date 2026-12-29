@@ -18,6 +18,9 @@ Prefs :: struct {
 	launch_at_login:       bool,
 	auto_updates:          bool, // AppImage checks/downloads; opt-in, macOS uses Sparkle defaults
 	tts_enabled:           bool,
+	tts_rate:              int,
+	tts_auto:              bool,
+	tts_chats:             map[string]bool,
 	stt_enabled:           bool,
 	stt_model:             string,
 	tts_voice:             int,

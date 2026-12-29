@@ -390,6 +390,14 @@ context_menu :: proc(ui: ^Ui_State, msg: Msg_Ui) {
 				}
 				if TTS_AVAILABLE && ui.prefs.tts_enabled {
 					ctx_item("CtxRead", ICON_COMMENTS, tr("Read aloud"), menu = ui)
+					ctx_item("CtxReadFrom", ICON_COMMENTS, tr("Read from sentence…"), menu = ui)
+					ctx_item("CtxQueue", ICON_COMMENTS, tr("Add to reading queue"), menu = ui)
+					ctx_item(
+						"CtxAutoRead",
+						ICON_COMMENTS,
+						tts_auto(ui, msg.group) ? tr("Disable auto-read here") : tr("Enable auto-read here"),
+						menu = ui,
+					)
 				}
 			}
 			if message_link(msg).url != "" {
