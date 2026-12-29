@@ -35,6 +35,7 @@ Prefs :: struct {
 	page:                  Page,
 	settings_category:     Settings_Section,
 	chat_folder:           string,
+	hide_when_unfocused:   bool,
 	window_w, window_h:    i32, // window points, not renderer pixels
 	notes_group:           string, // migrate the old device-local ID when found
 	notes_known:           map[string]bool, // account:group IDs found even after rename

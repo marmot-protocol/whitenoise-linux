@@ -389,6 +389,18 @@ settings_storage :: proc(ui: ^Ui_State) {
 		}
 	}
 
+	settings_group(tr("Window privacy"))
+	if nendo.box(nendo.id("RowWindowPrivacy"))(settings_box()) {
+		settings_check(
+			"TgWindowPrivacy",
+			ui.prefs.hide_when_unfocused,
+			tr("Hide content when the window loses focus"),
+			tr(
+				"Live previews can show a blank window. Saved previews may still show chats. This does not lock the app or block screenshots, screen sharing or recording.",
+			),
+		)
+	}
+
 	settings_group(tr("Data folder"))
 	if nendo.box(nendo.id("StorageLocationGroup"))(settings_box()) {
 		if nendo.box(nendo.id("RowLocation"))(settings_row(true)) {

@@ -1177,10 +1177,12 @@ ImeKeyOwned :: proc(key: KeyboardKey) -> bool {
 BeginDrawing :: proc(clear_bg := true) {
 	begin_saturation()
 	sdl.SetRenderScale(state.renderer, 1, 1)
-	if clear_bg {
-		sdl.SetRenderDrawColor(state.renderer, 0, 0, 0, 255)
-		sdl.RenderClear(state.renderer)
-	}
+	if clear_bg {ClearFrame()}
+}
+
+ClearFrame :: proc() {
+	sdl.SetRenderDrawColor(state.renderer, 0, 0, 0, 255)
+	sdl.RenderClear(state.renderer)
 }
 
 BeginMode2D :: proc(camera: Camera2D) {

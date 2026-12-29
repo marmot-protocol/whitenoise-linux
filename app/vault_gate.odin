@@ -379,6 +379,7 @@ vault_gate :: proc(ui: ^Ui_State) -> bool {
 			rl.BeginMode2D(rl.Camera2D{zoom = UI_ZOOM})
 			render_nendo(render_commands)
 			rl.EndMode2D()
+			cover_unfocused_window(ui, rl.IsWindowFocused())
 			devctl_draw()
 			// WN_SHOT with no password to type: capture the gate itself and
 			// quit, the same contract the main loop honors. Captured before
