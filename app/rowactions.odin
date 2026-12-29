@@ -282,7 +282,7 @@ chat_row_menu :: proc(ui: ^Ui_State) {
 			ctx_item("MuteHour", ICON_BELL_OFF, tr("Mute for 1 hour"))
 			ctx_item("MuteEightHours", ICON_BELL_OFF, tr("Mute for 8 hours"))
 			ctx_item("MuteTomorrow", ICON_BELL_OFF, tr("Mute until tomorrow"))
-			ctx_item("MuteForever", ICON_BELL_OFF, tr("Mute until I unmute"))
+			ctx_item("MuteForever", ICON_BELL_OFF, tr("Mute until you unmute"))
 			ctx_item("MuteCancel", ICON_CLOSE, tr("Cancel"))
 			return
 		}
@@ -1253,20 +1253,6 @@ handle_row_menu :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	gid := ui.chats[index].group_id
 	ui.row_menu = -1
 
-	// Keep the quick unmute for permanent mutes. Ending a timer early
-	// restores the same alert choice as letting it expire.
-	if nendo.pointer_over(nendo.id("RowMute")) {
-		chat := ui.chats[index]
-		if chat_notify_mode(ui, chat, notify_now_ms()) != .Nothing {
-			ui.row_menu, ui.row_mute_menu = index, true
-			return
-		}
-		if chat.native_muted && chat.has_muted_until {
-			mode := chat_unmuted_mode(ui, chat)
-			chat_notify_mode_choose(ui, client, chat, mode == .Mentions ? .Mentions : .All)
-			return
-		}
-	}
 	if ui.row_mute_menu {
 		now := notify_now_ms()
 		deadline: i64
@@ -1300,10 +1286,13 @@ handle_row_menu :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		return
 	}
 	if nendo.pointer_over(nendo.id("RowMute")) {
-		// The quick toggle covers the two ends; Chat settings has all three.
 		chat := ui.chats[index]
-		muted := chat_notify_mode(ui, chat, notify_now_ms()) == .Nothing
-		chat_notify_mode_choose(ui, client, chat, muted ? .All : .Nothing)
+		if chat_notify_mode(ui, chat, notify_now_ms()) != .Nothing {
+			ui.row_menu, ui.row_mute_menu = index, true
+			return
+		}
+		mode := chat.native_muted && chat.has_muted_until ? chat_unmuted_mode(ui, chat) : .All
+		chat_notify_mode_choose(ui, client, chat, mode == .Mentions ? .Mentions : .All)
 		return
 	}
 	if nendo.pointer_over(nendo.id("RowRead")) {

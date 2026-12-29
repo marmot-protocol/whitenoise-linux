@@ -273,11 +273,16 @@ notify_mode_sync :: proc(t: ^testing.T) {
 		if chat = reload(t, client, &ui, group); chat == nil {return}
 		testing.expect(t, chat.native_muted)
 		testing.expect_value(t, chat.has_muted_until, name != "MuteForever")
-		if name == "MuteForever" {break}
+		if name == "MuteForever" {
+			open(&ui, group)
+			if !click(t, &ui, client, "RowMute") {return}
+			testing.expect_value(t, chat_notify_mode(&ui, chat^, after), Chat_Notify_Mode.All)
+			break
+		}
 		testing.expect_value(t, chat.muted_until, deadline)
 		if name == "MuteTomorrow" {
-			day := local_day(u64(before))
-			testing.expect_value(t, local_day(u64(deadline - 1)), day)
+			day := local_day(u64(deadline - 1))
+			testing.expect(t, day == local_day(u64(before)) || day == local_day(u64(after)))
 			testing.expect_value(t, local_day(u64(deadline)), day + 1)
 		} else {
 			duration: i64 = name == "MuteHour" ? 3_600_000 : 28_800_000
