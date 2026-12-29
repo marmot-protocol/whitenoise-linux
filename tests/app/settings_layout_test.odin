@@ -325,6 +325,7 @@ SETTINGS_TEST_APPEARANCE_ANCHORS := []string {
 	"RowAccent",
 	"RowThemeShare",
 	"RowZoom",
+	"RowDensity",
 	"RowBodyFont",
 	"RowEmojiSet",
 	"RowScroll",
@@ -342,7 +343,7 @@ settings_test_appearance_rows :: proc(t: ^testing.T) {
 	testing.expect(t, nendo.scroll(page).found)
 	clip := nendo.element(page).rect
 	previous := clip.y
-	for name in ([]string{"RowTheme", "RowBodyFont", "RowZoom"}) {
+	for name in ([]string{"RowTheme", "RowBodyFont", "RowZoom", "RowDensity"}) {
 		row := nendo.element(nendo.id(name))
 		testing.expectf(
 			t,
@@ -372,7 +373,7 @@ settings_test_appearance_rows :: proc(t: ^testing.T) {
 		nendo.element(nendo.id("SettingsAppearancePreview")).found,
 		"Appearance shows one compact sample; the full preview belongs in the gallery",
 	)
-	for control in ([2]string{"Motion", "Contrast"}) {
+	for control in ([3]string{"Density", "Motion", "Contrast"}) {
 		for state in 0 ..< 3 {
 			testing.expect(t, nendo.element(nendo.id(control, u32(state))).found)
 		}
@@ -532,7 +533,7 @@ settings_test_search_routes :: proc(t: ^testing.T, ui: ^Ui_State) {
 			anchor:       string,
 			control:      string,
 			editor_focus: Focus,
-		}{{"Mute a conversation", .Mute, "MuteHelp", "", .Compose}, {"Launch at login", .Advanced, "RowLaunch", "TgLaunch", .Compose}, {"developer mode", .Advanced, "RowDevMode", "TgDevMode", .Compose}, {"Center the conversation", .Appearance, "RowCentered", "TgCentered", .Compose}, {"Restore the last chat", .Advanced, "RowRestore", "TgRestore", .Compose}, {"Change your GM", .Chats, "RowGm", "GmBox", .Gm}, {"organize folders", .Folders, "SettingsFolderActions", "", .Compose}, {"Choose where events open", .Connection, "ClientBox", "ClientBox", .Client}, {"vault password", .Account, "RowVaultPw", "VaultPwBtn", .Compose}}) {
+		}{{"Mute a conversation", .Mute, "MuteHelp", "", .Compose}, {"Launch at login", .Advanced, "RowLaunch", "TgLaunch", .Compose}, {"developer mode", .Advanced, "RowDevMode", "TgDevMode", .Compose}, {"Interface density", .Appearance, "RowDensity", "Density0", .Compose}, {"Center the conversation", .Appearance, "RowCentered", "TgCentered", .Compose}, {"Restore the last chat", .Advanced, "RowRestore", "TgRestore", .Compose}, {"Change your GM", .Chats, "RowGm", "GmBox", .Gm}, {"organize folders", .Folders, "SettingsFolderActions", "", .Compose}, {"Choose where events open", .Connection, "ClientBox", "ClientBox", .Client}, {"vault password", .Account, "RowVaultPw", "VaultPwBtn", .Compose}}) {
 		target := target
 		if target.anchor == "RowVaultPw" {target.query = "vualt password"}
 		when ODIN_OS == .OpenBSD || ODIN_PLATFORM_SUBTARGET == .Android {
@@ -588,9 +589,15 @@ settings_test_search_routes :: proc(t: ^testing.T, ui: ^Ui_State) {
 		testing.expect_value(t, kb_focus, target.control)
 		testing.expect_value(t, ui.focus, target.editor_focus)
 		if target.control != "" {
+			field := nendo.id(target.control)
+			if target.section == .Appearance {
+				for control in APPEARANCE_CONTROLS {
+					if control.key == target.control {field = nendo.id(control.id, control.index); break}
+				}
+			}
 			testing.expectf(
 				t,
-				nendo.element(nendo.id(target.control)).found,
+				nendo.element(field).found,
 				"Search focus target %s is rendered",
 				target.control,
 			)
