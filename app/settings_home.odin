@@ -31,6 +31,7 @@ SETTINGS_TASKS := [?]Settings_Task {
 	{.Appearance, N_("Change the theme"), "RowTheme", "appearance colors look browse themes"},
 	{.Appearance, N_("Message text size"), "RowBodyFont", N_("font accessibility")},
 	{.Appearance, N_("Choose an emoji style"), "RowEmojiSet", "noto twemoji openmoji look"},
+	{.Appearance, N_("Interface density"), "RowDensity", N_("spacing rows compact comfortable")},
 	{.Appearance, N_("Interface zoom"), "RowZoom", N_("scale size accessibility")},
 	{.Appearance, N_("Choose the default avatar shape"), "RowAvatarShape", "photo picture"},
 	{
@@ -889,6 +890,8 @@ settings_open_result :: proc(ui: ^Ui_State, client: ^marmot.Client, index: int) 
 		ui.settings_target_focus = "TgMaps"
 	case "RowZoom":
 		ui.settings_target_focus = "ZoomMinus"
+	case "RowDensity":
+		ui.settings_target_focus = "Density0"
 	case "RowBodyFont":
 		ui.settings_target_focus = "BodyFontChip0"
 	case "RowTheme":

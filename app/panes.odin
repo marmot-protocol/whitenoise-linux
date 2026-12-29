@@ -27,11 +27,16 @@ chat_timestamp :: proc(index: u32, chat: Chat_Row_Ui, ink: nendo.Color = {}) {
 }
 
 @(private)
+chat_padding :: proc(standard: int) -> u16 {
+	return u16(standard + (g_prefs == nil ? 0 : 4 * g_prefs.density))
+}
+
+@(private)
 chat_row_height :: proc() -> f32 {
-	// Touch rows keep a 68-unit target without reserving the hover chip,
-	// which floats over the row instead (chat_row).
-	if tap_size() {return 68}
-	return 16 + max(36, max(chip_h(), 14) + 20)
+	padding := 2 * f32(chat_padding(8))
+	// The hover chip floats over touch rows instead of taking up space.
+	if tap_size() {return max(tap_min(), padding + 52)}
+	return padding + max(36, max(chip_h(), 14) + 20)
 }
 
 @(private)
@@ -87,7 +92,7 @@ chat_rail :: proc(ui: ^Ui_State, ordered: []Inbox_Row, total: int) {
 
 	row_h := chat_row_height()
 	for row in ordered {
-		if row.archived {row_h = max(row_h, INBOX_ARCHIVE_ROW_H); break}
+		if row.archived {row_h = max(row_h, archive_row_height()); break}
 	}
 	gap := f32(INBOX_GAP)
 	stride := row_h + gap
@@ -305,6 +310,7 @@ chat_row :: proc(index: u32, chat: Chat_Row_Ui, active: bool, chip: Row_Chip, fo
 		chat.preview, chat.preview_icon = g_ui.filter_previews[index], {}
 	}
 	draft := filter_hit ? "" : chat_draft_text(g_ui, chat)
+	pad := chat_padding(8)
 	if nendo.box(nendo.id("ChatRow", index))(
 	{width = nendo.grow(), height = nendo.fixed(chat_row_height())},
 	) {
@@ -337,7 +343,7 @@ chat_row :: proc(index: u32, chat: Chat_Row_Ui, active: bool, chip: Row_Chip, fo
 			{
 				width = nendo.grow(),
 				direction = .Column,
-				padding = {left = 8, right = 8, top = 8, bottom = 8},
+				padding = {left = 8, right = 8, top = pad, bottom = pad},
 				gap = 5,
 			},
 			) {

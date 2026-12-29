@@ -572,6 +572,7 @@ Some themes change more than colors:
 <summary><b>The Appearance page, gallery and theme quirks</b></summary>
 
 - **Interface zoom** changes the whole app. **Message text size** changes only message bodies and the composer.
+- **Interface density** adjusts chat list row heights and message spacing without changing zoom or text size. Choose Compact, Standard (the default), or Comfortable.
 - **Browse themes** opens the full gallery. Its sample conversation uses fictional messages and has no working controls.
 
 Centered conversation:

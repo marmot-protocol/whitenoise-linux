@@ -124,11 +124,12 @@ select_archived_chat :: proc(
 @(private)
 archived_row :: proc(index: u32, chat: Chat_Row_Ui, focused := false) {
 	key := nendo.id(chat.group_id).id
+	pad := chat_padding(12)
 	if nendo.box(nendo.id("ArchivedRow", key))(
 	{
 		width = nendo.grow(),
-		height = nendo.fixed(INBOX_ARCHIVE_ROW_H),
-		padding = {left = 12, right = 12, top = 12, bottom = 12},
+		height = nendo.fixed(archive_row_height()),
+		padding = {left = 12, right = 12, top = pad, bottom = pad},
 		gap = 12,
 		align = {y = .Center},
 		color = ROW_BG,
@@ -215,7 +216,7 @@ ARCHIVE_GAP :: u16(8)
 
 @(private = "file")
 archive_window :: proc(ui: ^Ui_State, id: nendo.Id, rows: []$T) {
-	window := nendo.virtual_rows(id, len(rows), INBOX_ARCHIVE_ROW_H, gap = ARCHIVE_GAP)
+	window := nendo.virtual_rows(id, len(rows), archive_row_height(), gap = ARCHIVE_GAP)
 	for row in rows[window.first:window.end] {
 		index: int
 		when T == int {index = row} else {index = row.index}
@@ -224,7 +225,7 @@ archive_window :: proc(ui: ^Ui_State, id: nendo.Id, rows: []$T) {
 		if nendo.box(nendo.id("ChatRowMove", nendo.id(chat.group_id).id))(
 		{
 			width = nendo.grow(),
-			height = nendo.fixed(INBOX_ARCHIVE_ROW_H),
+			height = nendo.fixed(archive_row_height()),
 			transition = layout_motion(),
 		},
 		) {
@@ -242,7 +243,7 @@ archive_rows :: proc(ui: ^Ui_State, order: []int) {
 	rows := inbox_rows(ui, order, ui.archived[:])
 	sections, grouped := inbox_sections(ui, rows, source = ui.archived[:])
 	header_height :: f32(28)
-	stride := INBOX_ARCHIVE_ROW_H + f32(ARCHIVE_GAP)
+	stride := archive_row_height() + f32(ARCHIVE_GAP)
 	visible := make([]int, len(sections), context.temp_allocator)
 	offsets := make([]f32, len(sections) + 1, context.temp_allocator)
 	count := 0
@@ -388,7 +389,7 @@ archived_pane :: proc(ui: ^Ui_State) {
 		if nendo.box(nendo.id("ArchivedList"))(
 		{
 			width = nendo.grow(),
-			height = nendo.grow(min = single_pane() ? INBOX_ARCHIVE_ROW_H : 0),
+			height = nendo.grow(min = single_pane() ? archive_row_height() : 0),
 			direction = .Column,
 			clip = {y = true, scroll = true},
 		},

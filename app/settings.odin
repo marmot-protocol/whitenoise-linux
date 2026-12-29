@@ -60,6 +60,7 @@ Prefs :: struct {
 	avatar_shape:          Avatar_Shape,
 	crop_avatar_shape:     Crop_Shape,
 	zoom_pct:              int, // 100 = the default 1.5 render scale
+	density:               int, // -1 compact, 0 standard, 1 comfortable
 	scroll_speed:          int, // wheel multiplier in percent; 200 = 2x raw
 	centered_chat:         bool,
 	message_lines:         int, // 0 never collapses message bodies
@@ -383,6 +384,7 @@ load_settings :: proc(ui: ^Ui_State, mode: Settings_Load = .Session) {
 	if ui.prefs.composer.order[0] != .None && !composer_config_load(&ui.prefs.composer) {
 		ui.prefs.composer = {}
 	}
+	if ui.prefs.density < -1 || ui.prefs.density > 1 {ui.prefs.density = 0}
 	ui.prefs.message_lines = max(ui.prefs.message_lines, 0)
 	if ui.prefs.window_w <= 0 {ui.prefs.window_w = 1024}
 	if ui.prefs.window_h <= 0 {ui.prefs.window_h = 700}

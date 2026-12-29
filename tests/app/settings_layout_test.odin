@@ -325,6 +325,7 @@ SETTINGS_TEST_APPEARANCE_ANCHORS := []string {
 	"RowAccent",
 	"RowThemeShare",
 	"RowZoom",
+	"RowDensity",
 	"RowBodyFont",
 	"RowEmojiSet",
 	"RowScroll",
@@ -342,7 +343,7 @@ settings_test_appearance_rows :: proc(t: ^testing.T) {
 	testing.expect(t, nendo.scroll(page).found)
 	clip := nendo.element(page).rect
 	previous := clip.y
-	for name in ([]string{"RowTheme", "RowBodyFont", "RowZoom"}) {
+	for name in ([]string{"RowTheme", "RowBodyFont", "RowZoom", "RowDensity"}) {
 		row := nendo.element(nendo.id(name))
 		testing.expectf(
 			t,
@@ -372,7 +373,7 @@ settings_test_appearance_rows :: proc(t: ^testing.T) {
 		nendo.element(nendo.id("SettingsAppearancePreview")).found,
 		"Appearance shows one compact sample; the full preview belongs in the gallery",
 	)
-	for control in ([2]string{"Motion", "Contrast"}) {
+	for control in ([3]string{"Density", "Motion", "Contrast"}) {
 		for state in 0 ..< 3 {
 			testing.expect(t, nendo.element(nendo.id(control, u32(state))).found)
 		}

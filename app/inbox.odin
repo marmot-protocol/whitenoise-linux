@@ -12,7 +12,9 @@ import rl "sdlrl"
 INBOX_GAP :: u16(2)
 
 @(private)
-INBOX_ARCHIVE_ROW_H :: f32(84)
+archive_row_height :: proc() -> f32 {
+	return 60 + 2 * f32(chat_padding(12))
+}
 
 @(private)
 Folder_Sort :: enum {
@@ -293,7 +295,7 @@ inbox_reveal :: proc(row: Inbox_Row) {
 	if view.found && clip.found && list.found {
 		// Recover the content position before applying any unlaid-out scroll input.
 		top := list.rect.y + row.top - clip.rect.y - view.clip.offset.y + view.position.y
-		height := row.archived ? INBOX_ARCHIVE_ROW_H : chat_row_height()
+		height := row.archived ? archive_row_height() : chat_row_height()
 		delta := clamp(top, 0, max(0, view.viewport.height - height)) - top
 		view.position.y = clamp(
 			view.position.y + delta,
