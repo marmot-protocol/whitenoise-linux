@@ -158,6 +158,10 @@ settings_flip :: proc(ui: ^Ui_State, client: ^marmot.Client, id: string) {
 		settings_open(ui, client, .Debug, jump = .Keep_Search)
 	case "SettingsKP":
 		settings_open(ui, client, .KP, jump = .Keep_Search)
+	case "SettingsDonate":
+		settings_open(ui, client, .Donate, jump = .Keep_Search)
+	case "DonateOpen":
+		open_link(ui, DONATE_URL)
 	case "SettingsMuteHelp":
 		settings_open(ui, client, .Mute, jump = .Keep_Search)
 	case "SupportChat":

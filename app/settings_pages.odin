@@ -26,6 +26,7 @@ Settings_Section :: enum {
 	KP,
 	Mute,
 	Folders,
+	Donate,
 }
 
 SETTINGS_SECTIONS := [Settings_Section]string {
@@ -46,6 +47,7 @@ SETTINGS_SECTIONS := [Settings_Section]string {
 	.KP            = N_("KP inspector"),
 	.Mute          = N_("Mute a conversation"),
 	.Folders       = N_("Folders"),
+	.Donate        = N_("Donate"),
 }
 
 DATE_FORMATS := []string{"Jun 12", "12 Jun", "2026-06-12"}
@@ -591,6 +593,8 @@ settings_pane :: proc(ui: ^Ui_State) {
 							settings_kp(ui)
 						case .Mute:
 							settings_mute()
+						case .Donate:
+							settings_donate()
 						}
 					}
 				}
