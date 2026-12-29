@@ -1,46 +1,76 @@
 #!/usr/bin/env bash
-# Keep build environments in job-local Podman containers.
+# Keep build environments in job-local Podman containers backed by prebuilt GHCR images.
 set -euo pipefail
 
-name="wn-ci-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}-${GITHUB_JOB:?}"
+registry="${WN_CI_REGISTRY:-ghcr.io/marmot-protocol/whitenoise-linux}"
+
+image_spec() {
+  case "${1:?Expected native, cross, or flatpak}" in
+    native)
+      definition=packaging/ci/Containerfile
+      context=packaging/ci
+      key=$(sha256sum "$definition" | cut -d' ' -f1)
+      ;;
+    cross)
+      definition=packaging/cross/Containerfile
+      context=packaging/cross
+      key=$(sha256sum "$definition" | cut -d' ' -f1)
+      ;;
+    flatpak)
+      definition=packaging/flatpak/Containerfile
+      context=.
+      key=$(sha256sum "$definition" scripts/flatpak-xz.c | sha256sum | cut -d' ' -f1)
+      ;;
+    *)
+      echo "Unknown CI container: $1" >&2
+      exit 2
+      ;;
+  esac
+  local_image="localhost/wn-ci-$1:$key"
+  remote_image="$registry/ci-$1:$key"
+}
+
+ensure_podman() {
+  if ! command -v podman >/dev/null; then
+    sudo apt-get update
+    sudo apt-get install -y --no-install-recommends podman catatonit uidmap slirp4netns fuse-overlayfs
+  fi
+}
+
 case "${1:-}" in
+  key)
+    image_spec "${2:-}"
+    printf '%s\n' "$key"
+    ;;
+  ref)
+    image_spec "${2:-}"
+    printf '%s\n' "$remote_image"
+    ;;
+  build)
+    kind="${2:-}"
+    image_spec "$kind"
+    ensure_podman
+    podman build --layers -f "$definition" -t "$local_image" -t "$remote_image" "$context"
+    ;;
   start)
-    kind="${2:?Expected native, cross, or flatpak}"
+    kind="${2:-}"
+    image_spec "$kind"
+    name="wn-ci-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}-${GITHUB_JOB:?}"
     args=()
-    if ! command -v podman >/dev/null; then
-      sudo apt-get update
-      sudo apt-get install -y --no-install-recommends podman catatonit uidmap slirp4netns fuse-overlayfs
+    ensure_podman
+
+    image="$local_image"
+    if ! podman image exists "$image"; then
+      if [[ ${WN_CI_PULL_IMAGES:-1} == 1 ]] && podman pull --quiet "$remote_image"; then
+        image="$remote_image"
+      else
+        podman build --layers -f "$definition" -t "$local_image" "$context"
+      fi
     fi
+
     case "$kind" in
-      native | cross)
-        definition="packaging/ci/Containerfile"
-        if [ "$kind" = cross ]; then definition=packaging/cross/Containerfile; fi
-        key=$(sha256sum "$definition" | cut -d' ' -f1)
-        image="localhost/wn-ci-$kind:$key"
-        if [ "$kind" = cross ]; then image="localhost/whitenoise-cross:$key"; fi
-        if ! podman image exists "$image"; then
-          podman build --layers -f "$definition" -t "$image" "$(dirname "$definition")"
-        fi
-        if [ "$kind" = native ]; then
-          args+=(--cap-drop=DAC_OVERRIDE --cap-drop=DAC_READ_SEARCH)
-          # Crates and MDK's pinned toolchain outlive the container, so a
-          # snapshot of this machine starts the next run with them. Podman
-          # fills an empty volume from the image.
-          for dir in .cargo/registry .cargo/git .rustup; do
-            args+=(-v "wn-${key:0:12}-${dir//[.\/]/}:/root/$dir")
-          done
-        fi
-        ;;
-      flatpak)
-        image=ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08
-        # Keep the installed SDK with the machine, like the crates above.
-        # The image carries the SDK under a moving tag, so look for a newer one.
-        args+=(--privileged --pull=newer -v wn-flatpak:/root/.local/share/flatpak)
-        ;;
-      *)
-        echo "Unknown CI container: $kind" >&2
-        exit 2
-        ;;
+      native) args+=(--cap-drop=DAC_OVERRIDE --cap-drop=DAC_READ_SEARCH) ;;
+      flatpak) args+=(--privileged) ;;
     esac
 
     podman run --detach --name "$name" --init \
@@ -48,10 +78,12 @@ case "${1:-}" in
       --workdir /work --entrypoint sleep "${args[@]}" "$image" infinity
     ;;
   debian-sdk-key)
+    name="wn-ci-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}-${GITHUB_JOB:?}"
     podman exec "$name" dpkg-query -W -f '${binary:Package}=${Version}\n' |
       LC_ALL=C sort | sha256sum | cut -d' ' -f1
     ;;
   run)
+    name="wn-ci-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}-${GITHUB_JOB:?}"
     . scripts/ci-job-vars.sh
     args=()
     for var in "${ci_job_vars[@]}"; do
@@ -69,10 +101,11 @@ case "${1:-}" in
     exit "$result"
     ;;
   stop)
+    name="wn-ci-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}-${GITHUB_JOB:?}"
     podman rm --force --ignore "$name"
     ;;
   *)
-    echo "Usage: $0 start <native|cross|flatpak> | debian-sdk-key | run <script> | stop" >&2
+    echo "Usage: $0 key|ref|build|start <native|cross|flatpak> | debian-sdk-key | run <script> | stop" >&2
     exit 2
     ;;
 esac

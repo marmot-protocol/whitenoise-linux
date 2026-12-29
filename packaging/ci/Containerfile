@@ -4,6 +4,8 @@ ARG ODIN_SHA256=ba6a84b22abf05827792352b859a573ddca5c25c7fd1743ca9194609b11fec01
 ARG SDL_VERSION=3.4.14
 ARG BUN_VERSION=1.3.10
 ARG BUN_SHA256=f57bc0187e39623de716ba3a389fda5486b2d7be7131a980ba54dc7b733d2e08
+ARG ORAS_VERSION=1.5.0
+ARG ORAS_SHA256=a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential clang lld cmake ninja-build pkg-config git openssh-client curl ca-certificates \
@@ -20,6 +22,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN git clone --depth 1 -b "release-$SDL_VERSION" https://github.com/libsdl-org/SDL.git /tmp/SDL \
     && cmake -S /tmp/SDL -B /tmp/SDL/build -G Ninja \
         -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local/sdl3 \
+        -DSDL_TESTS=OFF -DSDL_TEST_LIBRARY=OFF \
     && cmake --build /tmp/SDL/build --parallel 6 \
     && cmake --install /tmp/SDL/build \
     && rm -rf /tmp/SDL \
@@ -36,6 +39,9 @@ RUN curl -fsSL "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERS
     && echo "$BUN_SHA256  /tmp/bun.zip" | sha256sum -c - \
     && unzip -q /tmp/bun.zip -d /opt \
     && ln -s /opt/bun-linux-x64/bun /usr/local/bin/bun && rm /tmp/bun.zip
+RUN curl -fsSL "https://github.com/oras-project/oras/releases/download/v${ORAS_VERSION}/oras_${ORAS_VERSION}_linux_amd64.tar.gz" -o /tmp/oras.tar.gz \
+    && echo "$ORAS_SHA256  /tmp/oras.tar.gz" | sha256sum -c - \
+    && tar xzf /tmp/oras.tar.gz -C /usr/local/bin oras && rm /tmp/oras.tar.gz
 ENV PATH=/usr/local/odin:/root/.cargo/bin:$PATH \
     PKG_CONFIG_PATH=/usr/local/sdl3/lib/pkgconfig \
     LIBRARY_PATH=/usr/local/sdl3/lib
