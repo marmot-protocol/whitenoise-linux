@@ -31,6 +31,7 @@ Device_Inventory :: struct {
 	client:   ^marmot.Client,
 	revision: u64,
 	status:   marmot.Status,
+	setup:    []Account_Setup,
 	accounts: ^marmot.Account_Summary_List,
 }
 
@@ -584,12 +585,14 @@ device_inventory_worker :: proc(t: ^thread.Thread) {
 	defer frame_wake()
 	job := (^Device_Inventory)(t.data)
 	job.status = marmot.list_accounts(job.client, &job.accounts)
+	if job.status == .OK {job.setup = account_setup_read(job.client, job.accounts)}
 }
 
 @(private = "file")
 device_inventory_free :: proc(job: ^Device_Inventory) {
 	thread.join(job.worker)
 	thread.destroy(job.worker)
+	delete(job.setup, reload_allocator())
 	if job.accounts != nil {marmot.account_summary_list_free(job.accounts)}
 	free(job, reload_allocator())
 }
@@ -628,7 +631,7 @@ devices_drain :: proc(ui: ^Ui_State, client: ^marmot.Client, live: ^Live) {
 		if !devices.inventory_dirty && job.revision == ui.accounts_revision {
 			devices.inventory_stale = job.status != .OK
 			if job.status == .OK {
-				accounts_adopt(ui, client, job.accounts)
+				accounts_adopt(ui, client, job.accounts, job.setup)
 			}
 		} else {
 			devices.inventory_dirty = true

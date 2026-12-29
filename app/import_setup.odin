@@ -66,12 +66,83 @@ import_choice :: proc(s: ^marmot.Onboarding_Snapshot) -> Import_Choice {
 }
 
 @(private)
+Account_Setup :: enum {Complete, Pending, Unknown}
+
+// Indexed like the accompanying MDK list. Read checkpoints on its worker
+// (or during startup), never while adopting the rows in a frame.
+@(private)
+account_setup_read :: proc(
+	client: ^marmot.Client,
+	accounts: ^marmot.Account_Summary_List,
+) -> []Account_Setup {
+	if accounts == nil {return nil}
+	result := make([]Account_Setup, accounts.len, reload_allocator())
+	for row, i in accounts.items[:accounts.len] {
+		if !row.local_signing || row.running || row.unlinked {continue}
+		setup: ^marmot.Onboarding_Snapshot
+		if marmot.onboarding_snapshot(client, row.account_id_hex, &setup) != .OK {
+			result[i] = .Unknown
+		} else if setup != nil && (!setup.ready || setup.cancellation_pending) {
+			result[i] = .Pending
+		}
+		if setup != nil {marmot.onboarding_snapshot_free(setup)}
+	}
+	return result
+}
+
+@(private)
+import_prior_state :: proc(job: ^Auth_Job, before: ^marmot.Account_Summary_List, setup: []Account_Setup) {
+	job.first_import = true
+	job.remove_on_cancel = true
+	if before == nil {return}
+	for row, i in before.items[:before.len] {
+		if string(row.account_id_hex) != job.hex {continue}
+		job.first_import = false
+		job.remove_on_cancel = setup[i] == .Pending
+		return
+	}
+}
+
+@(private)
+import_should_cancel :: proc(job: ^Auth_Job) -> bool {
+	if job.cancelled {return true}
+	if job.setup_command != .Begin || job.err == "" {return false}
+	for state in job.setup.steps[:job.setup.steps_len] {
+		if state.status == .Passed || state.status == .Skipped {continue}
+		return state.status == .Pending
+	}
+	return false
+}
+
+@(private)
+import_cancel :: proc(
+	job: ^Auth_Job,
+	cancel := marmot.cancel_onboarding,
+	remove := marmot.remove_account,
+) {
+	id := job.setup.account_id_hex
+	// Cancel archives the checkpoint but leaves a sign-in shortcut in the
+	// vault. Only retain that shortcut for a previously completed account.
+	if cancel(job.client, id) != .OK ||
+	   (job.remove_on_cancel && remove(job.client, id) != .OK) {
+		delete(job.err)
+		job.err = strings.clone(tr("Couldn't cancel account setup. Please try again."))
+	}
+}
+
+@(private)
 import_setup_worker :: proc(job: ^Auth_Job) {
 	client := job.client
 	if job.setup_command == .Begin {
 		before: ^marmot.Account_Summary_List
 		known := marmot.list_accounts(client, &before) == .OK
 		defer if before != nil {marmot.account_summary_list_free(before)}
+		if !known {
+			job.err = strings.clone(tr("Couldn't check saved accounts. Please try again."))
+			return
+		}
+		prior := account_setup_read(client, before)
+		defer delete(prior, reload_allocator())
 		auth_stage_set(job, .Check_Setup)
 		key := strings.clone_to_cstring(job.nsec, context.temp_allocator)
 		status := marmot.begin_onboarding(
@@ -90,20 +161,12 @@ import_setup_worker :: proc(job: ^Auth_Job) {
 		}
 		session_string_forget(&job.nsec)
 		job.hex = strings.clone(string(job.setup.account_id_hex))
-		job.first_import = known
-		if before != nil {
-			for row in before.items[:before.len] {
-				if string(row.account_id_hex) == job.hex {job.first_import = false; break}
-			}
-		}
+		import_prior_state(job, before, prior)
 	}
 	s := job.setup
 	id := s.account_id_hex
 	if job.setup_command == .Cancel {
-		if marmot.cancel_onboarding(client, id) != .OK {
-			delete(job.err)
-			job.err = strings.clone(tr("Couldn't cancel account setup. Please try again."))
-		}
+		import_cancel(job)
 		return
 	}
 	next: ^marmot.Onboarding_Snapshot
@@ -147,7 +210,7 @@ import_setup_worker :: proc(job: ^Auth_Job) {
 }
 
 @(private)
-import_review :: proc(s: ^marmot.Onboarding_Snapshot) {
+import_review :: proc(s: ^marmot.Onboarding_Snapshot, err: string) {
 	choice := import_choice(s)
 	title := tr("Review account setup")
 	switch choice.step {
@@ -202,6 +265,7 @@ import_review :: proc(s: ^marmot.Onboarding_Snapshot) {
 			caption(tr("Couldn't confirm this step. Please try again."))
 		}
 	}
+	if err != "" {nendo.text(err, {font = FONT_BODY, size = 14, color = DANGER})}
 	if label != "" {login_big_button("ImportContinue", label, true)}
 	if choice.retry {login_big_button("ImportRetry", tr("Try again"), label == "")}
 	login_big_button("LoginCancel", tr("Cancel sign-in"), false)

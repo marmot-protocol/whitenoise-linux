@@ -407,7 +407,7 @@ login_pane :: proc(ui: ^Ui_State) {
 		} else if starter {
 			login_starter(ui, auth_job)
 		} else if auth_job != nil && auth_job.setup_waiting {
-			import_review(auth_job.setup)
+			import_review(auth_job.setup, auth_job.err)
 		} else if auth_job != nil && auth_job.reviewing {
 			// MDK refuses to pair or connect until these exact grants are approved.
 			nendo.text(

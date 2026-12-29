@@ -132,5 +132,63 @@ import_setup_cards :: proc(t: ^testing.T) {
 		}
 		s.proposal = &proposal
 		check(t, &ui, "wss://relay.example", "Publish relay list")
+		job.err = "Synthetic failure"
+		check(t, &ui, job.err, "Publish relay list")
+		job.err = ""
+	}
+}
+
+@(test)
+import_cancel_inventory :: proc(t: ^testing.T) {
+	cancel :: proc "c" (client: ^marmot.Client, id: cstring) -> marmot.Status {
+		list := cast(^marmot.Account_Summary_List)client
+		list.items[0].signed_out = true
+		return .OK
+	}
+	remove :: proc "c" (client: ^marmot.Client, id: cstring) -> marmot.Status {
+		list := cast(^marmot.Account_Summary_List)client
+		if list.items[0].signed_out && list.items[0].account_id_hex == id {list.len = 0}
+		return .OK
+	}
+	s := marmot.Onboarding_Snapshot{account_id_hex = "synthetic"}
+	row := marmot.Account_Summary{account_id_hex = s.account_id_hex, local_signing = true}
+	list := marmot.Account_Summary_List{items = &row, len = 1}
+	job := Auth_Job{client = cast(^marmot.Client)&list, setup = &s, hex = "synthetic"}
+	ui: Ui_State
+	for resumed in ([]bool{false, true}) {
+		list.len, row.signed_out = resumed ? 1 : 0, false
+		import_prior_state(&job, &list, []Account_Setup{.Pending})
+		testing.expect_value(t, job.first_import, !resumed)
+		list.len = 1
+		accounts_adopt(&ui, job.client, &list, []Account_Setup{.Pending})
+		testing.expect(t, len(ui.accounts) == 0)
+		import_cancel(&job, cancel, remove)
+		testing.expect(t, row.signed_out && list.len == 0)
+		accounts_adopt(&ui, job.client, &list)
+		testing.expect(t, len(ui.accounts) == 0 && len(ui.signed_out_accounts) == 0)
+	}
+	for state in ([]Account_Setup{.Complete, .Unknown}) {
+		list.len, row.signed_out = 1, false
+		import_prior_state(&job, &list, []Account_Setup{state})
+		import_cancel(&job, cancel, remove)
+		testing.expect(t, row.signed_out && list.len == 1)
+	}
+}
+
+@(test)
+import_transient_failure :: proc(t: ^testing.T) {
+	step := marmot.Onboarding_State{step = .Relays, status = .Pending}
+	s := marmot.Onboarding_Snapshot{steps = &step, steps_len = 1}
+	job := Auth_Job{setup = &s, err = "synthetic failure"}
+	testing.expect(t, import_should_cancel(&job))
+	action := marmot.Onboarding_Action.Retry
+	step.status, step.actions, step.actions_len = .Retryable_Failure, &action, 1
+	testing.expect(t, !import_should_cancel(&job))
+	for command in ([]Import_Command{.Skip, .Preview, .Publish, .Acknowledge, .Retry}) {
+		job.setup_command = command
+		testing.expect(t, !import_should_cancel(&job))
+		job.cancelled = true
+		testing.expect(t, import_should_cancel(&job))
+		job.cancelled = false
 	}
 }

@@ -2401,6 +2401,9 @@ Auth_Job :: struct {
 	nsec:                      string,
 	method:                    Login_Method,
 	prior_accounts:            [dynamic]string,
+	accounts:                  ^marmot.Account_Summary_List,
+	account_setup:             []Account_Setup,
+	remove_on_cancel:          bool,
 	session:                   ^marmot.Nip46_Session,
 	grants:                    Nip46_Grants, // what the review step shows and approves
 	reviewing:                 bool, // the card waits for "Allow and connect"
@@ -2463,6 +2466,8 @@ auth_stop :: proc() {
 }
 
 auth_job_free :: proc(job: ^Auth_Job) {
+	if job.accounts != nil {marmot.account_summary_list_free(job.accounts)}
+	delete(job.account_setup, reload_allocator())
 	if job.setup != nil {marmot.onboarding_snapshot_free(job.setup)}
 	if job.previous_session != nil {nip46_account_free(job.previous_session)}
 	if job.session != nil {marmot.nip46_free(job.session)}
@@ -2503,6 +2508,13 @@ reload_jobs_busy :: proc() -> bool {
 auth_mutex: sync.Mutex
 @(private = "file")
 auth_done: bool
+
+@(private)
+auth_read_accounts :: proc(job: ^Auth_Job) {
+	if marmot.list_accounts(job.client, &job.accounts) == .OK {
+		job.account_setup = account_setup_read(job.client, job.accounts)
+	}
+}
 
 @(private = "file")
 auth_worker :: proc(t: ^thread.Thread) {
@@ -2568,6 +2580,12 @@ auth_worker :: proc(t: ^thread.Thread) {
 		auth_local(job)
 	case .Menu, .Existing:
 		job.err = strings.clone(tr("Choose a sign-in method."))
+	}
+	if job.err == "" && job.hex != "" && !job.cancel_cleanup &&
+	   (job.session == nil || job.remote_login) &&
+	   (job.method != .Create || job.starter_phase == .Create) &&
+	   (job.method != .Import || job.setup.ready) {
+		auth_read_accounts(job)
 	}
 	free_all(context.temp_allocator)
 
@@ -2796,7 +2814,13 @@ start_auth :: proc(
 @(private)
 import_resume :: proc(job: ^Auth_Job, command: Import_Command) {
 	job.setup_waiting = false
+	// Only an automatic rollback should carry the initial failure to the form.
+	if command != .Cancel || job.cancelled {
+		delete(job.err)
+		job.err = ""
+	}
 	job.setup_command = command
+	if command == .Cancel {job.cancelled = true}
 	job.consent_rect = {}
 	job.consent_pressed = false
 	auth_thread = thread.create(auth_worker)
@@ -2877,13 +2901,14 @@ drain_auth :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	}
 	if job.setup != nil && !job.setup.ready {
 		if job.setup_command == .Cancel {
+			ui.accounts_revision += 1
+			ui.devices.inventory_dirty = true
 			auth_job = nil
 			defer auth_job_free(job)
 			if job.err != "" {ui.login_error = strings.clone(job.err)}
 			return
 		}
-		if job.cancelled || job.err != "" {
-			job.cancelled = true
+		if import_should_cancel(job) {
 			import_resume(job, .Cancel)
 			return
 		}
@@ -3000,7 +3025,7 @@ drain_auth :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		item.handle = job.session; job.session = nil
 	}
 	login_pair_clear(ui)
-	finish_auth(ui, client, job.hex)
+	finish_auth(ui, client, job.hex, job.accounts, job.account_setup)
 	if job.first_import && ui.account_ref == job.hex {devices_first_import(ui)}
 	if job.method == .Local && !job.local_saved {
 		set_status(

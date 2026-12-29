@@ -990,9 +990,11 @@ finish_auth :: proc(
 	ui: ^Ui_State,
 	client: ^marmot.Client,
 	hex: string,
+	accounts: ^marmot.Account_Summary_List,
+	setup: []Account_Setup,
 	list: ^Chat_List_Work = nil,
 ) {
-	after_login(ui, client, hex, list)
+	after_login(ui, client, hex, accounts, setup, list)
 	remember_account(ui, ui.account_ref)
 }
 
@@ -1018,6 +1020,7 @@ do_create_identity :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		ui.login_error = strings.clone(job.err)
 		return
 	}
+	auth_read_accounts(job)
 	finish_starter(ui, job)
 }
 
@@ -1026,6 +1029,7 @@ accounts_adopt :: proc(
 	ui: ^Ui_State,
 	client: ^marmot.Client,
 	accounts: ^marmot.Account_Summary_List,
+	setup: []Account_Setup = nil,
 ) {
 	revision := ui.accounts_revision + 1
 	ui.accounts_revision = revision
@@ -1064,7 +1068,8 @@ accounts_adopt :: proc(
 	for &row in old_signed_out {previous[row.id_hex] = &row}
 	ui.accounts, ui.signed_out_accounts = {}, {}
 	if accounts != nil {
-		for summary in accounts.items[:accounts.len] {
+		for summary, index in accounts.items[:accounts.len] {
+			if setup != nil && setup[index] != .Complete {continue}
 			hex := string(summary.account_id_hex)
 			if hex == "" {continue}
 			// A signed-out account with its key in the vault can sign back in
@@ -1073,15 +1078,6 @@ accounts_adopt :: proc(
 			   (summary.unlinked || !summary.local_signing || summary.external_signing) {continue}
 			if device := ui.devices.profiles[hex];
 			   device != nil && (device.revoked || device.unlink_check) {continue}
-			// Interactive import persists before it can receive messages. After
-			// an interrupted setup, entering the same key resumes the checkpoint.
-			if client != nil && summary.local_signing && !summary.running && !summary.signed_out {
-				setup: ^marmot.Onboarding_Snapshot
-				status := marmot.onboarding_snapshot(client, summary.account_id_hex, &setup)
-				pending := status != .OK || (setup != nil && (!setup.ready || setup.cancellation_pending))
-				if setup != nil {marmot.onboarding_snapshot_free(setup)}
-				if pending {continue}
-			}
 			row: Account_Row_Ui
 			if prev, ok := previous[hex]; ok {
 				row, prev^ = prev^, {}
@@ -1173,7 +1169,9 @@ account_departed :: proc(ui: ^Ui_State, client: ^marmot.Client, account: string)
 after_login :: proc(
 	ui: ^Ui_State,
 	client: ^marmot.Client,
-	active := "",
+	active: string,
+	accounts: ^marmot.Account_Summary_List,
+	setup: []Account_Setup,
 	list: ^Chat_List_Work = nil,
 ) {
 	// Discard the empty-pool snapshot taken while account setup was running.
@@ -1191,10 +1189,8 @@ after_login :: proc(
 	ui.login_method = .Menu
 	ui.login_error = ""
 
-	accounts: ^marmot.Account_Summary_List
-	if marmot.list_accounts(client, &accounts) == .OK {
-		accounts_adopt(ui, client, accounts)
-		marmot.account_summary_list_free(accounts)
+	if accounts != nil {
+		accounts_adopt(ui, client, accounts, setup)
 		account_land(ui, active, list)
 	}
 	ui.add_account_open = false
@@ -1998,7 +1994,9 @@ boot_marmot :: proc(home: string, ui: ^Ui_State) -> ^marmot.Client {
 				boot_active = strings.clone(hex, context.temp_allocator)
 			}
 		}
-		accounts_adopt(ui, client, accounts)
+		setup := account_setup_read(client, accounts)
+		accounts_adopt(ui, client, accounts, setup)
+		delete(setup, reload_allocator())
 		marmot.account_summary_list_free(accounts)
 		// Boot reads the rail in place, behind the splash, so the last chat
 		// can reopen before the first frame. Later reads run on workers.

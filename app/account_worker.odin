@@ -63,6 +63,7 @@ Account_Job :: struct {
 	relays:                                       []cstring,
 	kind:                                         Account_Operation,
 	sign_out_intent:                              Sign_Out_Intent,
+	setup:                                        []Account_Setup,
 	accounts:                                     ^marmot.Account_Summary_List,
 	accounts_revision:                            u64,
 	accounts_read:                                bool,
@@ -261,6 +262,9 @@ account_worker :: proc(t: ^thread.Thread) {
 		if out != nil {marmot.account_summary_free(out)}
 		if status == .OK {
 			if job.kind == .Sign_In {
+				if marmot.list_accounts(job.client, &job.accounts) == .OK {
+					job.setup = account_setup_read(job.client, job.accounts)
+				}
 				sync.atomic_store(&job.opening_chats, true)
 				frame_wake()
 			}
@@ -664,6 +668,7 @@ account_exit_worker :: proc(job: ^Account_Job, account: cstring) {
 	}
 
 	if attempted {job.accounts_read = marmot.list_accounts(job.client, &job.accounts) == .OK}
+	if job.accounts_read {job.setup = account_setup_read(job.client, job.accounts)}
 	job.departed = attempted && account_exit_confirmed(job, status, local.completed)
 	if local.reason != nil && string(local.reason) != "" {
 		fmt.sbprintfln(&issues, tr("Local cleanup reported a problem: %s"), string(local.reason))
@@ -736,6 +741,7 @@ account_job_free :: proc(job: ^Account_Job, join: Account_Join = .Pending) {
 	}
 	for text in ([]string{job.account, job.group, job.target, job.title, job.description, job.result, job.error}) {delete(text)}
 	delete(job.wipe_report)
+	delete(job.setup, reload_allocator())
 	if job.accounts != nil {marmot.account_summary_list_free(job.accounts)}
 	for text in job.fields {delete(text)}
 	for relay in job.relays {delete(relay)}
@@ -813,7 +819,7 @@ account_wipes_finish :: proc(ui: ^Ui_State) {
 @(private = "file")
 account_exit_apply :: proc(ui: ^Ui_State, job: ^Account_Job) {
 	if job.accounts_read && job.accounts_revision == ui.accounts_revision {
-		accounts_adopt(ui, job.client, job.accounts)
+		accounts_adopt(ui, job.client, job.accounts, job.setup)
 	} else {
 		ui.devices.inventory_dirty = true
 	}
@@ -1108,7 +1114,7 @@ account_job_drain :: proc(ui: ^Ui_State, live: ^Live = nil) {
 				finish_account_switch(ui, job.account, &job.chat_list)
 				if ui.page == .Profile || ui.page == .Settings {load_profile(job.client, ui)}
 			} else if job.kind == .Sign_In {
-				finish_auth(ui, job.client, job.account, &job.chat_list)
+				finish_auth(ui, job.client, job.account, job.accounts, job.setup, &job.chat_list)
 			} else if ui.account_ref == job.account {
 				switch job.kind {
 				case .Profile:
