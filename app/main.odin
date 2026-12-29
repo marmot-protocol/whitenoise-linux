@@ -1467,6 +1467,7 @@ app_main :: proc() {
 			mi_tick(&ui, client) // periodic mentions-inbox badge refresh
 			health_tick(&ui, client) // relay-pool counters, Network page only
 			retention_tick(&ui, client) // prune disappeared messages
+			recovery_tick(&ui, client)
 			tray_tick(&ui) // unread total in the tray tooltip
 
 			contact_edit_tick(&ui)

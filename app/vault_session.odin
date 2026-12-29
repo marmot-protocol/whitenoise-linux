@@ -106,6 +106,7 @@ session_stop_worker :: proc(t: ^thread.Thread) {
 	photo_crop_stop()
 	contact_import_stop(ui)
 	retention_stop()
+	recovery_stop(&ui.recovery)
 	voice_cancel()
 	for worker in send_threads {thread.join(worker); thread.destroy(worker)}
 	delete(send_threads); send_threads = {}

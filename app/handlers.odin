@@ -1022,6 +1022,8 @@ handle_chat :: proc(
 			confirm_ask(ui, .Decline_Invite, "", ui.chats[ui.selected].title)
 			return
 		}
+	} else if action := recovery_input(ui, client); action != .Read {
+		recovery_start(&ui.recovery, action)
 	}
 
 	if ui.show_members {

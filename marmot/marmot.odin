@@ -1742,11 +1742,38 @@ Group_Mls_State_Head :: struct {
 	unrecoverable:               bool,
 	required_app_components:     [^]u16,
 	required_app_components_len: uint,
+	disbanding_enabled:          bool,
+	disbanding:                  bool,
+	disbanding_blockers:         [^]cstring,
+	disbanding_blockers_len:     uint,
+	disband_request:             rawptr,
+	convergence_parked:          bool,
 }
 
 #assert(offset_of(Group_Mls_State_Head, epoch) == 16)
 #assert(offset_of(Group_Mls_State_Head, required_app_components) == 32)
 #assert(offset_of(Group_Mls_State_Head, required_app_components_len) == 40)
+#assert(offset_of(Group_Mls_State_Head, convergence_parked) == 80)
+
+Group_Rejoin_Invitation :: struct {
+	welcome_id_hex:           cstring,
+	welcomer_account_id_hex: cstring,
+	epoch:                    u64,
+	local_state_token:        cstring,
+}
+
+Group_Recovery_Status :: struct {
+	group_id_hex:              cstring,
+	automatic_recovery_failed: bool,
+	pending_reinvites:         u32,
+	failed_reinvites:          u32,
+	rejoin_invitations:        [^]Group_Rejoin_Invitation,
+	rejoin_invitations_len:    uint,
+}
+
+#assert(size_of(Group_Rejoin_Invitation) == 32)
+#assert(offset_of(Group_Recovery_Status, rejoin_invitations) == 24)
+#assert(offset_of(Group_Recovery_Status, rejoin_invitations_len) == 32)
 
 // One group's outcome from a retention sweep. Deferred statuses
 // (unread, clock skew) mean MDK retries on a later sweep.
@@ -2434,6 +2461,10 @@ foreign lib {
 	group_mls_state :: proc(client: ^Client, account_ref: cstring, group_id_hex: cstring, out: ^^Group_Mls_State_Head) -> Status ---
 	app_group_mls_state_free :: proc(ptr: ^Group_Mls_State_Head) ---
 	retry_group_convergence :: proc(client: ^Client, account_ref: cstring, group_id_hex: cstring, out: ^^Send_Summary) -> Status ---
+	group_recovery_status :: proc(client: ^Client, account_ref, group_id_hex: cstring, out: ^^Group_Recovery_Status) -> Status ---
+	group_recovery_status_free :: proc(ptr: ^Group_Recovery_Status) ---
+	confirm_group_rejoin :: proc(client: ^Client, account_ref, welcome_id_hex, local_state_token: cstring, out: ^^Group_Recovery_Status) -> Status ---
+	decline_group_rejoin :: proc(client: ^Client, account_ref, welcome_id_hex: cstring) -> Status ---
 
 	invite_members :: proc(client: ^Client, account_ref: cstring, group_id_hex: cstring, member_refs: [^]cstring, member_refs_len: uint, out: ^^Invite_Members_Result) -> Status ---
 	invite_members_free :: proc(ptr: ^Invite_Members_Result) ---

@@ -314,6 +314,7 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 				direction = .Column,
 			},
 			) {
+				if active {recovery_banner(ui)}
 				profile := device_current(ui)
 				if profile != nil {
 					history_import_progress(profile, chat.group_id)
