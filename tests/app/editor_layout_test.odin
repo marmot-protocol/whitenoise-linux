@@ -84,3 +84,35 @@ editor_paint_and_candidate_anchor :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+@(test)
+editor_selection_inside_grapheme :: proc(t: ^testing.T) {
+	sync.lock(&nendo_test_mutex)
+	defer sync.unlock(&nendo_test_mutex)
+	memory := make([]u8, int(nendo.min_memory_size()))
+	defer delete(memory)
+	previous := nendo.current_context()
+	defer nendo.set_context(previous)
+	nendo.init(memory, {600, 200}, {})
+	nendo.set_measure_text(measure_text, nil)
+	rl.SetPixelScale(1)
+
+	// Word commands can stop between the e and its combining accent.
+	text := "cafe\u0301 latte"
+	layout := field_layout(text, 14, 4, "")
+	for end in ([]int{0, len(text)}) {
+		nendo.begin()
+		if nendo.box(nendo.id("Editor"))({}) {
+			editor_paint(&layout, 0, text, "", min(4, end), max(4, end), 4, nendo.id("Selection"), 16)
+		}
+		runs := 0
+		for command in nendo.end(0) {
+			if command.kind != .Text {continue}
+			first := runs == 0
+			testing.expect_value(t, command.text.text, first ? text[:6] : text[6:])
+			testing.expect_value(t, command.text.color, first == (end == 0) ? ON_ACCENT : TEXT)
+			runs += 1
+		}
+		testing.expect_value(t, runs, 2)
+	}
+}

@@ -244,7 +244,8 @@ editor_paint :: proc(
 			for j < len(cells) && cells[j].kind == .Preedit {j += 1}
 		} else if cell.kind == .Text {
 			for j < len(cells) && cells[j].kind == .Text &&
-			    cells[j].start != lo && cells[j].start != hi && cells[j].start != head {j += 1}
+			    (cells[j].start >= lo && cells[j].start < hi) == selected &&
+			    cells[j].start != head {j += 1}
 		}
 		last := cells[j - 1]
 		value := text[cell.start:last.end]
