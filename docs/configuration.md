@@ -63,6 +63,26 @@ External browsers and other apps do not use this setting. AppImage and macOS upd
 
 Telemetry and audit logs use built-in endpoints. To override them, create `$XDG_CONFIG_HOME/whitenoise/observability.toml` (or `~/.config/whitenoise/observability.toml` when `XDG_CONFIG_HOME` is unset). Usage sharing is in **Privacy & storage**. Audit logging is in **Advanced**. Both are opt-in.
 
+## Settings navigation rows in theme packs
+
+In `[style]`, these optional keys change Settings links such as **Edit profile**
+and **Browse themes**. The whole row remains one keyboard and pointer target.
+
+```toml
+nav-leading = true
+nav-inset = true
+nav-title = 17
+nav-detail = 13
+nav-arrow = 24
+nav-gap = 14
+nav-radius = 0
+```
+
+By default the chevron follows the labels on a transparent row. Title,
+detail and chevron sizes default to 13, 11 and 18 (ranges 10–24, 9–20 and
+12–28). The gap defaults to 10 (0–24) and corner radius to 5 (0–16, before
+`r-scale`). Out-of-range values fall back to the defaults.
+
 ## Environment variables for automation
 
 | Variable | Effect |
