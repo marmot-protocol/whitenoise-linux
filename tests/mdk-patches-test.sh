@@ -64,4 +64,47 @@ fi
 cmp "$fixture/local" "$target"
 cmp "$fixture/source-edited" "$source"
 test "$(git write-tree)" = "$base"
+# Another branch's patch set replaces this one in both directions, including
+# files only one set adds, and keeps unrelated edits.
+apply() { bash "$HERE/scripts/apply-mdk-patches.sh" "$PWD" "$@"; }
+git --literal-pathspecs restore --source=HEAD --worktree -- "$target"
+printf 'other\ncontext\nend\n' >"$target"
+printf 'added\n' >extra.txt
+git add -N extra.txt
+git --literal-pathspecs diff --no-ext-diff --binary -- "$target" extra.txt >"$fixture/other.patch"
+git --literal-pathspecs reset -q -- extra.txt
+cp "$target" "$fixture/other"
+rm extra.txt
+git --literal-pathspecs restore --source=HEAD --worktree -- "$target"
+apply "${patches[@]}"
+apply "$fixture/other.patch"
+cmp "$fixture/other" "$target"
+test -f extra.txt
+apply "${patches[@]}"
+cmp "$fixture/expected" "$target"
+test ! -e extra.txt
+cmp "$fixture/source-edited" "$source"
+test "$(git write-tree)" = "$base"
+
+# A switch blocked by a local edit leaves the tree as it was.
+printf 'mine\n' >extra.txt
+if apply "$fixture/other.patch"; then
+  echo 'Overwrote a local file while switching patch sets.' >&2
+  exit 1
+fi
+cmp "$fixture/expected" "$target"
+test "$(cat extra.txt)" = mine
+rm extra.txt
+printf 'local\nchanged\nend\n' >"$target"
+cp "$target" "$fixture/local"
+if apply "$fixture/other.patch"; then
+  echo 'Accepted conflicting local edits while switching.' >&2
+  exit 1
+fi
+cmp "$fixture/local" "$target"
+
+# A reset checkout ignores the stale record.
+git --literal-pathspecs restore --source=HEAD --worktree -- "$target"
+apply "$fixture/other.patch"
+cmp "$fixture/other" "$target"
 echo 'MDK patch staging checks passed.'
