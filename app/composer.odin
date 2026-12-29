@@ -418,7 +418,12 @@ composer_submit_chord :: proc() -> string {
 }
 
 @(private)
-composer_primary :: proc(ui: ^Ui_State, plan: Composer_Plan, surface: Composer_Surface = .Chat) {
+composer_primary :: proc(
+	ui: ^Ui_State,
+	plan: Composer_Plan,
+	surface: Composer_Surface = .Chat,
+	over_limit := false,
+) {
 	size := plan.size
 	if surface == .Chat && (ui.search_open || ui.stt.file != nil && ui.stt.message == "") {
 		if nendo.box(nendo.id("ComposePrimaryGap"))({width = nendo.fixed(plan.primary_width)}) {}
@@ -440,11 +445,11 @@ composer_primary :: proc(ui: ^Ui_State, plan: Composer_Plan, surface: Composer_S
 		width = nendo.fixed(plan.primary_width),
 		height = nendo.fixed(size),
 		align = {x = .Center, y = .Center},
-		color = ready ? (hovered() ? ACCENT_DIM : ACCENT) : ROW_BG,
+		color = ready && !over_limit ? (hovered() ? ACCENT_DIM : ACCENT) : ROW_BG,
 		radius = rr(8),
 	},
 	) {
-		if ui.composer_editor.drag.source == .None && hovered() {
+		if !over_limit && ui.composer_editor.drag.source == .None && hovered() {
 			if poll {
 				tooltip(tr("Create poll"))
 			} else if ui.prefs.enter_inserts_newline {
@@ -459,7 +464,7 @@ composer_primary :: proc(ui: ^Ui_State, plan: Composer_Plan, surface: Composer_S
 				)
 			}
 		}
-		color := ready ? ON_ACCENT : TEXT_LO
+		color := ready && !over_limit ? ON_ACCENT : TEXT_LO
 		if plan.send_label != "" {
 			nendo.text(
 				plan.send_label,

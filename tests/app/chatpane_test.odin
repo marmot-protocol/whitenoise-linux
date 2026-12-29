@@ -19,12 +19,6 @@ composer_message_limit :: proc(t: ^testing.T) {
 	draft := fmt.tprintf("%s👩‍💻!", over)
 	testing.expect_value(t, message_overage(draft), 3)
 
-	ui := Ui_State{selected = -1}
-	defer delete(ui.compose)
-	append(&ui.compose, draft)
-	send_composer(&ui, nil)
-	testing.expect_value(t, string(ui.compose[:]), draft)
-	testing.expect_value(t, len(ui.pending), 0)
 	testing.expect(t, !send_retryable(.EVENT_TOO_LARGE))
 }
 

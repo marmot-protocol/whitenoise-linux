@@ -1382,7 +1382,7 @@ drain_sends :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 						send_failure_notice(
 							ui,
 							strings.clone(
-								tr("The message exceeds the relay size limit. It’s still in the chat."),
+								tr("Couldn't send the message. Shorten it and try again."),
 							),
 						)
 						break
@@ -1443,6 +1443,7 @@ Activation_Op_Result :: struct {
 }
 
 Op_Done :: struct {
+	status:                          marmot.Status,
 	ticket:                          int,
 	undo_serial:                     u32,
 	op:                              Msg_Op,
@@ -1794,8 +1795,6 @@ op_worker :: proc(t: ^thread.Thread) {
 	if job.op != .Enable_Account_Devices {
 		if poll_target_unavailable {
 			err = strings.clone(N_("Original message unavailable"))
-		} else if job.op == .Edit && status == .EVENT_TOO_LARGE {
-			err = strings.clone(N_("The edit exceeds the relay size limit. Shorten the message."))
 		} else if status == .OK {
 			marmot.send_summary_free(summary)
 		} else {
@@ -1810,6 +1809,7 @@ op_worker :: proc(t: ^thread.Thread) {
 			),
 		)
 	}
+	done.status = status
 	done.err = err
 	if job.op == .Retry_Convergence && string(job.target) != "" {
 		report := fmt.tprintf("status=%v\nerror=%s\n", status, err)

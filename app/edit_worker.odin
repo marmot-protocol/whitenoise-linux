@@ -2,6 +2,7 @@ package main
 
 import marmot "../marmot"
 import "core:fmt"
+import "core:strings"
 
 @(private)
 failed_edits: [dynamic]Op_Done
@@ -30,11 +31,15 @@ queue_edit :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 edit_complete :: proc(ui: ^Ui_State, done: Op_Done) {
 	if ui.edit_ticket == done.ticket {ui.edit_ticket = 0}
 	if done.err != "" {
-		set_status(
-			ui,
-			fmt.aprintf("%s %s", tr("Couldn't save the edit. Please try again."), tr(done.err)),
-			.Error,
-		)
+		if done.status == .EVENT_TOO_LARGE {
+			set_status(ui, strings.clone(tr("Couldn't save the edit. Shorten it and try again.")), .Error)
+		} else {
+			set_status(
+				ui,
+				fmt.aprintf("%s %s", tr("Couldn't save the edit. Please try again."), tr(done.err)),
+				.Error,
+			)
+		}
 		append(&failed_edits, done) // switching chats must not discard a failed edit
 		return
 	}

@@ -2713,7 +2713,7 @@ composer_edit :: proc(ui: ^Ui_State, width: f32, can_send: bool) {
 				if nendo.box(nendo.id("ComposeGap"))({width = nendo.grow()}) {}
 			}
 			if !ui.poll_open && can_send {composer_tools(ui, plan, .Right)}
-			if can_send {composer_primary(ui, plan)}
+			if can_send {composer_primary(ui, plan, over_limit = extra > 0)}
 		}
 		if ui.poll_open {
 			poll_fields(ui, width)
