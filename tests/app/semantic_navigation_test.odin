@@ -25,6 +25,7 @@ navigation_compilation :: proc(t: ^testing.T) {
 	base.plate_inset = {40, 50, 60, 255}
 	base.hover = {30, 70, 80, 255}
 	pack := parse_theme("Candidate", "candidate", NAV_TEST_SOURCE, base)
+	pack.border_w = 3
 	style := compile_navigation(&pack, 2, false)
 	pack.nav_leading = false
 	pack.accent_base[2] = {}
@@ -37,7 +38,7 @@ navigation_compilation :: proc(t: ^testing.T) {
 	testing.expect_value(t, style.arrow.size, u16(24))
 	scene := prepare_navigation({"Help", "Help", ""}, style, true, true, 44, 0)
 	testing.expect_value(t, scene.style.row.height.min, f32(44))
-	testing.expect_value(t, scene.style.row.border, kb_ring(base.accent_base[2]))
+	testing.expect_value(t, scene.style.row.border, kb_ring(base.accent_base[2], 3))
 	testing.expect_value(t, scene.style.row.color, style.hover)
 	testing.expect_value(t, style.row.height.min, f32(30))
 	testing.expect_value(t, style.row.border, nendo.Border{})
