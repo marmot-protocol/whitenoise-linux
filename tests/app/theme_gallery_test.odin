@@ -67,6 +67,7 @@ theme_gallery_interactions :: proc(t: ^testing.T) {
 	custom_index := len(theme_packs)
 	append(&theme_packs, custom)
 	defer resize(&theme_packs, custom_index)
+	gallery_search_controls(t, &ui, custom_index)
 	ui.theme = native
 	for locale in ([]string{"en", "de", "it", "ja", "ko", "fi"}) {
 		set_locale(locale)
@@ -427,6 +428,44 @@ theme_gallery_interactions :: proc(t: ^testing.T) {
 		}
 	}
 	gallery_check_modal_preview(t)
+}
+
+@(private)
+gallery_search_controls :: proc(t: ^testing.T, ui: ^Ui_State, index: int) {
+	pack := &theme_packs[index]
+	original := pack^
+	defer pack^ = original
+	ui.theme = index
+	matches: [len(SETTINGS_TASKS)]int
+	for enabled in ([2]bool{false, true}) {
+		pack.chalk_drawn = enabled
+		pack.font = enabled ? "Kalam" : ""
+		pack.font_title = ""
+		for locale in ([2]string{"en", "de"}) {
+			set_locale(locale)
+			for target in ([]struct {
+				label, anchor, control: string,
+			}{
+				{"Browse themes", "RowTheme", "BrowseThemes"},
+				{"Hand-drawn filter", "RowHandDrawn", "TgHandDrawn"},
+				{"Theme font", "RowThemeFont", "TgThemeFont"},
+			}) {
+				settings_open(ui, nil, .Home)
+				append(&ui.settings_search, tr(target.label))
+				results := settings_results(ui, matches[:])
+				if !enabled && target.anchor != "RowTheme" {
+					for i in results {testing.expect(t, SETTINGS_TASKS[i].anchor != target.anchor)}
+					continue
+				}
+				if !testing.expectf(t, len(results) > 0, "Missing %s", tr(target.label)) {continue}
+				testing.expect_value(t, SETTINGS_TASKS[results[0]].anchor, target.anchor)
+				settings_open_result(ui, nil, results[0])
+				gallery_frames(ui)
+				testing.expect(t, nendo.element(nendo.id(target.control)).found)
+				testing.expect_value(t, kb_focus, target.control)
+			}
+		}
+	}
 }
 
 @(private)
