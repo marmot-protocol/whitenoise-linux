@@ -217,6 +217,7 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 		// A nested if: nendo.box's deferred close runs for its enclosing scope,
 		// so it must not sit behind a short-circuited condition.
 		if ui.search_open {if nendo.box(nendo.id("SearchBar"))({width = nendo.grow(), direction = .Column, padding = {left = 8, right = 8, top = 6, bottom = 6}, gap = 4}) {
+				feedback := tr("Press Enter to search.")
 				if nendo.box(nendo.id("SearchBox"))(
 				{
 					width = nendo.grow(),
@@ -240,19 +241,14 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 					}
 				}
 				if timeline_job != nil && len(timeline_job.search) > 0 {
-					nendo.text(
-						fmt.tprintf(
+					if chat_search_matches_input(ui) {
+						feedback = fmt.tprintf(
 							tr(len(ui.messages) == 1 ? N_("%d result") : N_("%d results")),
 							len(ui.messages),
-						),
-						{font = FONT_BODY, size = 12, color = TEXT_DIM},
-					)
-				} else {
-					nendo.text(
-						tr("Press Enter to search."),
-						{font = FONT_BODY, size = 12, color = TEXT_DIM},
-					)
+						)
+					}
 				}
+				nendo.text(feedback, {font = FONT_BODY, size = 12, color = TEXT_DIM})
 			}}
 		// Declared after the header so the bell it attaches to exists.
 		if active && open_now(nendo.id("MiModal"), ui.mi_open) {
@@ -1770,6 +1766,11 @@ input_box :: proc(
 	}
 }
 
+@(private = "file")
+chat_search_matches_input :: proc(ui: ^Ui_State) -> bool {
+	return timeline_scope(ui, string(ui.search_input[:]))
+}
+
 // Empty timeline: a centred plate, not a sentence stranded in the
 // top-left under the session divider. Grows into whatever height the
 // dividers above it leave, so it holds the middle of the pane.
@@ -1778,6 +1779,7 @@ input_box :: proc(
 empty_timeline :: proc(ui: ^Ui_State) {
 	notes := ui.selected >= 0 && ui.chats[ui.selected].group_id == ui.notes_primary
 	searched := timeline_job != nil && len(timeline_job.search) > 0
+	if searched && ui.search_open && !chat_search_matches_input(ui) {return}
 	title, hint := tr("No messages yet"), tr("Send the first message to start the conversation.")
 	if notes {
 		title, hint =
