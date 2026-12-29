@@ -1563,10 +1563,10 @@ shared_links_card :: proc(ui: ^Ui_State, width: f32) {
 	links := shared_links(ui)
 	if len(links) == 0 {return}
 	if nendo.box(nendo.id("InfoLinksCard"))(info_card()) {
-		hint := tr("Select a link to jump to its message.")
+		hint := tr("Links from messages loaded in this chat. Select one to jump to its message.")
 		if len(links) == SHARED_LINK_CAP {
 			hint = fmt.tprintf(
-				tr("Showing the latest %d links. Select one to jump to its message."),
+				tr("Showing %d links from messages loaded in this chat. Select one to jump to its message."),
 				SHARED_LINK_CAP,
 			)
 		}
