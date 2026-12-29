@@ -736,7 +736,9 @@ build_layout_pass :: proc(ui: ^Ui_State, frame_time: f32) -> []nendo.Render_Comm
 
 			// Message banner and status bar.
 			forward_progress(ui)
-			export_progress(ui)
+			if !settings_float || ui.transcript == nil || ui.transcript.folder == nil {
+				export_progress(ui)
+			}
 			contacts_import_progress(ui)
 			if picker_visible && picker_docked {
 				emoji_picker(ui)

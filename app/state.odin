@@ -761,6 +761,7 @@ Ui_State :: struct {
 	reading_pending:                       Reading_Place, // borrowed from reading_places until restored
 	stamp_day:                             i64, // local day the cached stamps were formatted on; 0 = reformat next frame
 	transcript:                            ^Transcript_Job,
+	folder_export_error:                   string, // borrowed from client_status
 	pending:                               [dynamic]Pending_Send, // optimistic sends awaiting ack
 	offline_unowned:                       [dynamic]Offline_Item,
 	offline_unowned_warned:                bool,

@@ -484,6 +484,15 @@ settings_pane :: proc(ui: ^Ui_State) {
 			color = folders ? CARD_WELL : (floating ? {} : PANEL),
 		},
 		) {
+			// Keep folder export feedback above the backdrop and outside the scrolling page.
+			if floating {
+				if ui.transcript != nil && ui.transcript.folder != nil {export_progress(ui)}
+				if ui.banner != "" && ui.banner == ui.folder_export_error {
+					if nendo.box(nendo.id("FolderExportError"))({width = nendo.grow(), padding = nendo.pad(12)}) {
+						nendo.text(ui.banner, {font = FONT_BODY, size = 13, color = DANGER})
+					}
+				}
+			}
 			side := settings_main_w(ui) < 560 ? u16(12) : u16(24)
 			page_inset := nendo.Padding {
 				left   = side,

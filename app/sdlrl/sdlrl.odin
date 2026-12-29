@@ -206,6 +206,7 @@ when #config(WN_RELOAD, false) {
 		Open_One,
 		Open_Many,
 		Save,
+		Folder,
 	}
 	foreign _ {
 		// driver is an SDL renderer name; the host keeps its first renderer across reloads.
