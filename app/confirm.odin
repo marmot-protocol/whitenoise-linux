@@ -154,7 +154,7 @@ confirm_copy :: proc(c: Confirm) -> (title, body, action: string) {
 		if c.idx == 1 {
 			return N_(
 				"Remove account from this device?",
-			), N_("Your keys and chats are deleted from this device. This device may leave chats or hand them off to linked devices. Other linked devices keep their chats. Cleanup can take about 30 seconds. This can't be undone."), N_("Remove from this device")
+			), N_("Your keys and chats are deleted from this device. This device may leave chats or hand them off to linked devices. Other linked devices keep their chats. Cleanup can take a minute or more. This can't be undone."), N_("Remove from this device")
 		}
 		return N_(
 			"Remove account from this device?",
@@ -309,7 +309,6 @@ confirm_modal :: proc(ui: ^Ui_State) {
 		color = CARD,
 		radius = rr(16),
 		border = {color = CARD_BORDER, width = bw()},
-		clip = {y = true, scroll = true},
 		floating = {
 			attach_to = .Root,
 			z = 16,
@@ -318,54 +317,7 @@ confirm_modal :: proc(ui: ^Ui_State) {
 		},
 	},
 	) {
-		nendo.text(tr(title), {font = FONT_TITLE, size = 18, color = TEXT})
-		scrollbar(nendo.id("ConfirmModal"), 17)
-		account_subject := shown.kind == .Wipe_Account || shown.kind == .Wipe_Unlinked
-		if len(ui.confirm.name) > 0 && account_subject {
-			if nendo.box(nendo.id("ConfirmAccount"))(
-			{width = nendo.grow(), gap = 10, align = {y = .Center}},
-			) {
-				avatar("ConfirmAvatar", 0, ui.confirm.arg, ui.confirm.name, 36)
-				nendo.text(ui.confirm.name, {font = FONT_TITLE, size = 16, color = TEXT})
-			}
-		} else if len(ui.confirm.name) > 0 {
-			if nendo.box(nendo.id("ConfirmSubject"))(
-			{
-				width = nendo.grow(),
-				direction = .Column,
-				padding = nendo.pad(10),
-				color = ROW_BG,
-				radius = rr(8),
-				border = {color = FIELD_BORDER, width = bw()},
-			},
-			) {
-				if single_pane() &&
-				   shown.kind != .Block &&
-				   shown.kind != .Remove_Contact &&
-				   shown.kind != .Delete_All &&
-				   shown.kind != .Delete_Me &&
-				   shown.kind != .Say_GM {
-					mono_lines(ui.confirm.name, modal_w(nendo.id("ConfirmModal"), 400) - 60, TEXT)
-				} else {
-					nendo.text(ui.confirm.name, {font = FONT_BODY, size = 13, color = TEXT})
-				}
-			}
-		}
-		nendo.text(tr(body), {font = FONT_BODY, size = 12, color = TEXT_DIM})
-		if shown.kind == .Wipe_Account {
-			note := nendo.Text_Style{font = FONT_BODY, size = 12, color = TEXT_DIM}
-			if !account_local(ui, shown.arg) {
-				nendo.text(tr("Your private key stays with your signer."), note)
-			}
-			nendo.text(tr("Signing back in or restoring settings won't restore deleted chats."), note)
-		}
-		if shown.kind in UNDO_KINDS {
-			nendo.text(
-				tr("You'll have a few seconds to undo this."),
-				{font = FONT_BODY, size = 12, color = TEXT_DIM},
-			)
-		}
-
+		confirm_body(ui, shown, title, body)
 		if nendo.box(nendo.id("ConfirmActions"))(
 		{width = nendo.grow(), gap = 10, padding = {top = 6}},
 		) {
@@ -406,6 +358,76 @@ confirm_modal :: proc(ui: ^Ui_State) {
 					},
 				)
 			}
+		}
+	}
+}
+
+@(private)
+confirm_body :: proc(ui: ^Ui_State, shown: Confirm, title, body: string) {
+	if nendo.box(nendo.id("ConfirmBody"))(
+	{
+		width = nendo.grow(),
+		height = nendo.fit(),
+		direction = .Column,
+		gap = 10,
+		clip = {y = true, scroll = true},
+	},
+	) {
+		nendo.text(tr(title), {font = FONT_TITLE, size = 18, color = TEXT})
+		scrollbar(nendo.id("ConfirmBody"), 17)
+		account_subject := shown.kind == .Wipe_Account || shown.kind == .Wipe_Unlinked
+		if len(ui.confirm.name) > 0 && account_subject {
+			if nendo.box(nendo.id("ConfirmAccount"))(
+			{width = nendo.grow(), gap = 10, align = {y = .Center}},
+			) {
+				avatar("ConfirmAvatar", 0, ui.confirm.arg, ui.confirm.name, 36)
+				nendo.text(ui.confirm.name, {font = FONT_TITLE, size = 16, color = TEXT})
+			}
+		} else if len(ui.confirm.name) > 0 {
+			if nendo.box(nendo.id("ConfirmSubject"))(
+			{
+				width = nendo.grow(),
+				direction = .Column,
+				padding = nendo.pad(10),
+				color = ROW_BG,
+				radius = rr(8),
+				border = {color = FIELD_BORDER, width = bw()},
+			},
+			) {
+				if single_pane() &&
+				   shown.kind != .Block &&
+				   shown.kind != .Remove_Contact &&
+				   shown.kind != .Delete_All &&
+				   shown.kind != .Delete_Me &&
+				   shown.kind != .Say_GM {
+					mono_lines(ui.confirm.name, modal_w(nendo.id("ConfirmModal"), 400) - 60, TEXT)
+				} else {
+					nendo.text(ui.confirm.name, {font = FONT_BODY, size = 13, color = TEXT})
+				}
+			}
+		}
+		nendo.text(tr(body), {font = FONT_BODY, size = 12, color = TEXT_DIM})
+		if shown.kind == .Wipe_Account {
+			note := nendo.Text_Style {
+				font  = FONT_BODY,
+				size  = 12,
+				color = TEXT_DIM,
+			}
+			if account_local(ui, shown.arg) {
+				nendo.text(tr("To sign back in, you need a saved copy of your secret key."), note)
+			} else {
+				nendo.text(tr("Your private key stays with your signer."), note)
+			}
+			nendo.text(
+				shown.idx == 0 ? tr("Signing back in or restoring settings won't restore deleted chats.") : tr("Linking again can bring back some chat history from another device."),
+				note,
+			)
+		}
+		if shown.kind in UNDO_KINDS {
+			nendo.text(
+				tr("You'll have a few seconds to undo this."),
+				{font = FONT_BODY, size = 12, color = TEXT_DIM},
+			)
 		}
 	}
 }

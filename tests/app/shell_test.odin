@@ -594,6 +594,30 @@ profile_account_routes :: proc(t: ^testing.T, ui: ^Ui_State) {
 		nendo.element(page),
 		single_pane(),
 	)
+	rl.SetWindowSize(1024, 700)
+	nendo.set_dimensions({1024 / UI_ZOOM, 700 / UI_ZOOM})
+	ui.accounts_open = true
+	frame(ui)
+	inside :: proc(t: ^testing.T, parent, button: string) {
+		box := nendo.element(nendo.id(parent)).rect
+		btn := nendo.element(nendo.id(button)).rect
+		testing.expectf(
+			t,
+			btn.height > 0 && btn.y >= box.y && btn.y + btn.height <= box.y + box.height + 0.1,
+			"%s %v must fit inside %s %v",
+			button,
+			btn,
+			parent,
+			box,
+		)
+	}
+	inside(t, "AccountsModal", "SignOutBtn")
+	account_ask_sign_out(ui, true)
+	frame(ui)
+	inside(t, "ConfirmModal", "ConfirmCancel")
+	inside(t, "ConfirmModal", "ConfirmGo")
+	confirm_close(ui)
+	ui.accounts_open = false
 	UI_ZOOM = 1.5
 	for width in ([]i32{780, 1024}) {
 		rl.SetWindowSize(width, 480)
@@ -641,6 +665,12 @@ profile_account_routes :: proc(t: ^testing.T, ui: ^Ui_State) {
 				testing.expect_value(t, ui.confirm.arg, ui.account_ref)
 				testing.expect_value(t, ui.confirm.name, "Viewport")
 				frame(ui)
+				if action.kind == .Wipe_Account {
+					testing.expect(
+						t,
+						strings.contains(visible_copy(ui), "saved copy of your secret key"),
+					)
+				}
 				settings_test_point(nendo.id("ConfirmCancel"))
 				testing.expect(t, nendo.pointer_over(nendo.id("ConfirmCancel")))
 				forced_release = true
@@ -670,7 +700,11 @@ profile_account_routes :: proc(t: ^testing.T, ui: ^Ui_State) {
 			testing.expect_value(t, ui.confirm.arg, ui.account_ref)
 			review := visible_copy(ui)
 			testing.expect(t, strings.contains(review, "private key stays with your signer"))
-			testing.expect(t, strings.contains(review, "won't restore deleted chats"))
+			testing.expect(t, strings.contains(review, "Linking again can bring back"))
+			testing.expect(t, strings.contains(review, "a minute or more"))
+			testing.expect(t, !strings.contains(review, "won't restore deleted chats"))
+			ui.confirm.idx = 0
+			testing.expect(t, strings.contains(visible_copy(ui), "won't restore deleted chats"))
 			confirm_close(ui)
 			pal_close(ui)
 		}

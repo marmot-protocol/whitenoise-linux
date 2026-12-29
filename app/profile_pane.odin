@@ -605,12 +605,16 @@ profile_account_actions :: proc(ui: ^Ui_State) {
 	{width = nendo.grow(), direction = .Column, gap = 6},
 	) {
 		nendo.text(account_label(ui, ui.account_ref), {font = FONT_TITLE, size = 14, color = TEXT})
-		body := nendo.Text_Style{font = FONT_BODY, size = 12, color = TEXT_DIM}
+		body := nendo.Text_Style {
+			font  = FONT_BODY,
+			size  = 12,
+			color = TEXT_DIM,
+		}
+		nendo.text(tr("Both actions delete your private contact notes and photos."), body)
 		nendo.text(account_exit_summary(ui, false), body)
+		login_button("SignOutBtn", tr("Sign out"))
 		nendo.text(account_exit_summary(ui, true), body)
 		if !account_local(ui) {nendo.text(tr("Your private key stays with your signer."), body)}
-		nendo.text(tr("Both actions delete your private contact notes and photos."), body)
-		login_button("SignOutBtn", tr("Sign out"))
 		micro_button("SignOutWipeBtn", tr("Remove account from this device"), DANGER)
 	}
 }
