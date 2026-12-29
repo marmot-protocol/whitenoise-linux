@@ -73,6 +73,35 @@ archive_chat_dispatch :: proc(t: ^testing.T) {
 		chat_clone({group_id = "menu-chat", title = "Archive example"}),
 	)
 	ui.row_menu, ui.row_menu_x, ui.row_menu_y = 1, 100, 80
+	ui.chats[1].pending = true
+	for _ in 0 ..< 3 {frame(&ui)}
+	testing.expect(t, !nendo.element(nendo.id("RowDeleteLocal")).found)
+	ui.chats[1].pending, ui.chats[1].departed = false, true
+	for _ in 0 ..< 3 {frame(&ui)}
+	if !point(t, "RowDeleteLocal") {return}
+	menu_press = {}
+	forced_press = true
+	build_layout(&ui, 0)
+	forced_press = false
+	forced_release = true
+	handle_chat(&ui, client)
+	forced_release = false
+	if !testing.expect_value(t, ui.confirm.kind, Confirm_Kind.Delete_Local_Copy) {return}
+	testing.expect_value(t, ui.confirm.arg, "menu-chat")
+	testing.expect_value(t, ui.confirm.name, "Archive example")
+	confirmation := frame(&ui)
+	testing.expect(t, strings.contains(confirmation, "chat history"))
+	testing.expect(t, strings.contains(confirmation, "won't leave"))
+	if !point(t, "ConfirmCancel") {return}
+	forced_release = true
+	handle_confirm(&ui, client)
+	forced_release = false
+	testing.expect_value(t, ui.confirm.kind, Confirm_Kind.None)
+	testing.expect_value(t, len(account_jobs), 0)
+	testing.expect_value(t, ui.selected, 0)
+
+	ui.chats[1].departed = false
+	ui.row_menu = 1
 	for _ in 0 ..< 3 {frame(&ui)}
 	if !point(t, "RowArchive") {return}
 	menu_press = {}
@@ -94,6 +123,27 @@ archive_chat_dispatch :: proc(t: ^testing.T) {
 	testing.expect(t, !nendo.element(nendo.id("ToastUndo")).found)
 	testing.expect_value(t, ui.selected, 0)
 	testing.expect_value(t, len(ui.chats), 2)
+
+	// This synthetic id is unknown to the client. A failed wipe must
+	// leave both the menu target and its draft intact.
+	key := strings.clone(draft_key(ui.account_ref, "menu-chat"))
+	ui.drafts[key] = strings.clone("Keep this")
+	defer {draft_delete(&ui, key); delete(ui.drafts)}
+	ui.chats[1].reinitialized = true
+	ask_delete_local_copy(&ui, ui.chats[1])
+	frame(&ui)
+	if !point(t, "ConfirmGo") {return}
+	forced_release = true
+	handle_confirm(&ui, client)
+	forced_release = false
+	if !testing.expect_value(t, len(account_jobs), 1) {return}
+	account_job_drain(&ui)
+	thread.join(account_jobs[0].worker)
+	testing.expect(t, account_jobs[0].error != "")
+	account_job_drain(&ui)
+	testing.expect_value(t, ui.drafts[key], "Keep this")
+	testing.expect_value(t, len(ui.chats), 2)
+	testing.expect_value(t, ui.selected, 0)
 
 	rl.SetWindowSize(390, 650)
 	if !testing.expect(t, single_pane()) {return}

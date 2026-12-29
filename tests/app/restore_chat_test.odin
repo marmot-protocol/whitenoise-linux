@@ -243,7 +243,7 @@ restore_chat_dispatch :: proc(t: ^testing.T) {
 	account_job_drain(&ui)
 	if !testing.expect_value(t, len(ui.archived), 2) {return}
 	status_before := ui.client_status
-	for control in ([]string{"ChatUnarch", "ArchivedRow"}) {
+	for control in ([]string{"ArchiveDeleteLocal", "ChatUnarch", "ArchivedRow"}) {
 		if ui.archived[0].group_id != target {
 			ui.archived[0], ui.archived[1] = ui.archived[1], ui.archived[0]
 		}
@@ -265,6 +265,7 @@ restore_chat_dispatch :: proc(t: ^testing.T) {
 			nendo.pointer_over(nendo.id(control, nendo.id(other).id)),
 			"The other chat takes the same screen position before release",
 		) {return}
+		testing.expect_value(t, ui.confirm.kind, Confirm_Kind.None)
 		if !testing.expect_value(t, ui.page, Page.Archived) ||
 		   !testing.expect_value(t, ui.client_status, status_before) {return}
 		testing.expect_value(t, ui.selected, -1)

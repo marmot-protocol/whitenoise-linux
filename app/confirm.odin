@@ -26,6 +26,7 @@ Confirm_Kind :: enum {
 	Leave_Group,
 	Leave_Chat,
 	Delete_Group,
+	Delete_Local_Copy,
 	Block,
 	Remove_Contact,
 	Delete_Theme,
@@ -87,6 +88,10 @@ confirm_copy :: proc(c: Confirm) -> (title, body, action: string) {
 		return N_(
 			"Delete this group?",
 		), N_("The conversation and its messages are removed from this device. This can't be undone."), N_("Delete")
+	case .Delete_Local_Copy:
+		return N_(
+			"Delete from this device?",
+		), N_("This permanently deletes the chat history, draft and queued messages on this device. You won't leave the chat. New messages can bring it back."), N_("Delete from this device")
 	case .Block:
 		return N_(
 			"Block this contact?",
@@ -261,6 +266,7 @@ confirm_ask :: proc(
 	case .Delete_Group,
 	     .Remove_Relay,
 	     .Remove_Inbox,
+	     .Delete_Local_Copy,
 	     .Reset_Devices,
 	     .Remove_Linked_Device,
 	     .Reject_Sign_In,
@@ -443,6 +449,22 @@ run_confirm :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		message_hide(ui, c.group, c.arg)
 		save_hidden(ui)
 		load_timeline(client, ui)
+	case .Delete_Local_Copy:
+		if rl.IsKeyPressed(.ENTER) && !clicked("ConfirmGo") {return}
+		if c.account != ui.account_ref {return}
+		for rows in ([2][]Chat_Row_Ui{ui.chats[:], ui.archived[:]}) {
+			for chat in rows {
+				if chat.group_id != c.arg || chat.search_only {continue}
+				if !can_delete_local_copy(ui, chat) {return}
+				job := account_job_new(ui, client, .Delete_Conversation)
+				if job == nil {return}
+				delete(job.group)
+				job.group = strings.clone(c.arg)
+				job.local_history_only = true
+				account_job_start(job)
+				return
+			}
+		}
 	case .Leave_Group, .Leave_Chat, .Delete_Group:
 		if c.account != ui.account_ref ||
 		   conversation_exit_kind(ui) != c.kind ||

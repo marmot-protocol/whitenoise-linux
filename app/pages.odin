@@ -255,6 +255,8 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		switch action {
 		case .Restore:
 			start_archive_job(ui, client, ui.archived[index].group_id, .Restore_Chat)
+		case .Delete_Local_Copy:
+			ask_delete_local_copy(ui, ui.archived[index])
 		case .Open:
 			select_archived_chat(ui, client, index, from_folder = ui.page == .Chats)
 		case .None:

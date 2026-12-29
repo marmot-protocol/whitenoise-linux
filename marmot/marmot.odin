@@ -2404,6 +2404,7 @@ foreign lib {
 	clear_chat_muted :: proc(client: ^Client, account_ref, group_id_hex: cstring, out: ^^Chat_Notification_Settings) -> Status ---
 	chat_notification_settings_free :: proc(ptr: ^Chat_Notification_Settings) ---
 	leave_group :: proc(client: ^Client, account_ref: cstring, group_id_hex: cstring, out: ^^Send_Summary) -> Status ---
+	delete_group_local :: proc(client: ^Client, account_ref: cstring, group_id_hex: cstring, out_deleted: ^bool) -> Status ---
 	forget_solo_group_local :: proc(client: ^Client, account_ref: cstring, group_id_hex: cstring, out_forgotten: ^bool) -> Status ---
 	accept_group_invite :: proc(client: ^Client, account_ref: cstring, group_id_hex: cstring, out: ^^App_Group_Record) -> Status ---
 	decline_group_invite :: proc(client: ^Client, account_ref: cstring, group_id_hex: cstring, out: ^^Group_Invite_Decline_Result) -> Status ---
