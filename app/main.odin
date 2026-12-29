@@ -1327,6 +1327,12 @@ app_main :: proc() {
 			}
 			focused_was = focused
 
+			if ui.login_scan != nil &&
+			   (login_scan_focus_lost(ui.login_scan, focused) ||
+			    ui.login_method != .Import || auth_job != nil ||
+			    (ui.account_ref != "" && !ui.add_account_open)) {
+				login_scan_stop(&ui)
+			}
 			anim_tick(rl.GetFrameTime())
 			frame_deadline = rl.GetTime() + f64(IDLE_REFRESH_MS) / 1000
 
@@ -2379,6 +2385,7 @@ app_main :: proc() {
 				}
 			}
 		}
+		login_scan_stop(&ui)
 		if strict_ui {marmot.strict_ui_end()}
 		dev_begin_cleanup()
 

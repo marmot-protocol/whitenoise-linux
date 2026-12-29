@@ -257,6 +257,25 @@ login_input_required :: proc(t: ^testing.T) {
 	click(t, &ui, &client, "LoginImportBtn")
 	testing.expect_value(t, ui.login_method, Login_Method.Import)
 	for _ in 0 ..< 3 {frame(&ui)}
+	when LOGIN_SCAN_AVAILABLE {
+		testing.expect(t, fully_in_scroll_view(nendo.id("LoginCard"), nendo.id("LoginScan")))
+		handle_login(&ui, &client)
+		click(t, &ui, &client, "LoginScan")
+		testing.expect(t, ui.login_scan == nil, "release without a matching press cannot open a camera")
+		// Present the pending state without opening a camera.
+		pending := new(Login_Scan)
+		ui.login_scan = pending
+		for _ in 0 ..< 3 {frame(&ui)}
+		testing.expect(t, nendo.element(nendo.id("LoginScanCancel")).found)
+		testing.expect(t, !nendo.element(nendo.id("LoginInput")).found)
+		testing.expect(t, !nendo.element(nendo.id("LoginGo")).found)
+		click(t, &ui, &client, "LoginScanCancel")
+		testing.expect(t, ui.login_scan == nil && pending.state == .Cancelled)
+		login_scan_complete(pending)
+		for _ in 0 ..< 3 {frame(&ui)}
+	} else {
+		testing.expect(t, !nendo.element(nendo.id("LoginScan")).found)
+	}
 	click(t, &ui, &client, "LoginGo")
 	testing.expect_value(t, ui.login_error, "Enter your nsec to continue.")
 	testing.expect(t, auth_job == nil)

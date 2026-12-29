@@ -70,6 +70,12 @@ chmod +x WhiteNoise-*-x86_64.AppImage
 
 First-run setup has three stages: Protect this computer, Choose your account, and Start a chat. The first stage introduces the local vault, then asks you to choose and confirm a password on separate screens. Back keeps your entries; About this password explains what the vault protects and its recovery limits. Then create a Nostr identity, import an nsec, or connect a remote signer. The last stage shows relay and key-package readiness before your first chat. Later launches unlock the same vault.
 
+On Linux, **Import a secret key (nsec)** can scan a QR code with the first
+available camera. Scanning runs locally and fills the masked field. Choose
+**Continue** to sign in. Flatpak includes ZBar but cannot access camera
+devices directly. If no camera is available, use **Paste**. For native
+installs, install ZBar (`libzbar.so.0`) if it is missing.
+
 The [install guide](docs/install.md) covers Flatpak updates through Orchard, the self-updaters, the macOS first-launch prompt and OpenBSD.
 For previews from `develop`, see [nightly staging builds](docs/building.md#download-nightly-staging-builds).
 
