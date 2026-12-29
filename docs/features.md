@@ -538,7 +538,9 @@ Each chat has its own notification choice for each account, under **Notification
 | Only mentions | Stays quiet | Alerts |
 | Nothing | Stays quiet | Stays quiet |
 
-**Nothing** mutes the chat, and the mute also applies on your linked devices. A chat muted on a linked device shows **Nothing** here. **All messages** and **Only mentions** apply on this device, and both unmute the chat. **Mute** in a chat's menu picks **Nothing**, and **Unmute** picks **All messages**.
+**Nothing** mutes the chat, and the mute also applies on your linked devices. A chat muted on a linked device shows **Nothing** here. **All messages** and **Only mentions** apply on this device, and both unmute the chat.
+
+From a chat's menu, choose **Mute** for 1 hour, 8 hours, until tomorrow (local midnight), or until you unmute. When a timed mute ends, even if you choose **Unmute** early, the previous alert choice resumes. Unmuting an indefinite mute selects **All messages**.
 
 New chats start at **All messages**. Chats muted on this device before this choice existed start at **Nothing**. The choice only affects desktop alerts; unread counts stay the same.
 

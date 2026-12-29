@@ -51,6 +51,11 @@ chat_notify_mode :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, now_ms: i64) -> Chat_
 	if chat.native_muted && (!chat.has_muted_until || chat.muted_until > now_ms) {
 		return .Nothing
 	}
+	return chat_unmuted_mode(ui, chat)
+}
+
+@(private)
+chat_unmuted_mode :: proc(ui: ^Ui_State, chat: Chat_Row_Ui) -> Chat_Notify_Mode {
 	// Rows and folder facts ask every frame; keep the key off the heap.
 	buf: [160]u8
 	key := fmt.bprintf(buf[:], "%s:%s", ui.account_ref, chat.group_id)
@@ -76,6 +81,23 @@ chat_notify_mode_store :: proc(ui: ^Ui_State, group_id: string, mode: Chat_Notif
 	save_settings(ui)
 }
 
+// Find the first second of the next local day, even across a clock change.
+@(private)
+chat_mute_tomorrow_ms :: proc(now_ms: i64) -> i64 {
+	lo := u64(now_ms / 1000)
+	hi := lo + 48 * 3600
+	today := local_day(lo)
+	for hi - lo > 1 {
+		mid := lo + (hi - lo) / 2
+		if local_day(mid) == today {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
+	return i64(hi) * 1000
+}
+
 // A choice from the chat menu or the Notifications card. Nothing mutes the
 // chat in MDK; the others unmute it if it is muted. Like marking a chat
 // read, the write is a local SQLite update, so the new state shows on this
@@ -86,13 +108,18 @@ chat_notify_mode_choose :: proc(
 	client: ^marmot.Client,
 	chat: Chat_Row_Ui,
 	mode: Chat_Notify_Mode,
+	until_ms: i64 = 0,
 ) {
 	if mode == .Nothing || chat.native_muted {
 		account := strings.clone_to_cstring(ui.account_ref, context.temp_allocator)
 		group := strings.clone_to_cstring(chat.group_id, context.temp_allocator)
 		settings: ^marmot.Chat_Notification_Settings
-		status :=
-			mode == .Nothing ? marmot.set_chat_muted(client, account, group, 0, 0, &settings) : marmot.clear_chat_muted(client, account, group, &settings)
+		status: marmot.Status
+		if mode == .Nothing {
+			status = marmot.set_chat_muted(client, account, group, u8(until_ms > 0), until_ms, &settings)
+		} else {
+			status = marmot.clear_chat_muted(client, account, group, &settings)
+		}
 		if status != .OK || settings == nil {
 			marmot.chat_notification_settings_free(settings)
 			set_status(
@@ -118,7 +145,8 @@ chat_notify_mode_choose :: proc(
 		marmot.chat_notification_settings_free(settings)
 		chat_list_request(ui)
 	}
-	chat_notify_mode_store(ui, chat.group_id, mode)
+	// A temporary mute pauses the current choice, including Only mentions.
+	if until_ms == 0 {chat_notify_mode_store(ui, chat.group_id, mode)}
 }
 
 @(private)
