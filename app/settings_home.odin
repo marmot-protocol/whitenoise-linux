@@ -97,6 +97,7 @@ SETTINGS_TASKS := [?]Settings_Task {
 		"ComposerSettings",
 		"chat toolbar shortcuts reorder pin voice",
 	},
+	{.Donate, N_("Donate"), "DonatePage", N_("donations bitcoin lightning monero card")},
 	{.Help, N_("Keyboard shortcuts"), "RowShortcuts", "keys hotkeys"},
 	{.Advanced, N_("Start minimized to tray"), "RowTray", "startup background"},
 	{.Advanced, N_("Close to tray"), "RowMinTray", "window background"},
@@ -222,7 +223,7 @@ settings_category :: proc(section: Settings_Section) -> Settings_Section {
 		return .Account
 	case .Agents, .Debug, .KP:
 		return .Advanced
-	case .Mute:
+	case .Mute, .Donate:
 		return .Help
 	}
 	return section
@@ -707,6 +708,8 @@ settings_back :: proc(ui: ^Ui_State) {
 		control = "SettingsDebug"
 	case .KP:
 		control = "SettingsKP"
+	case .Donate:
+		control = "SettingsDonate"
 	case .Mute:
 		control = "SettingsMuteHelp"
 	}
@@ -840,6 +843,8 @@ settings_open_result :: proc(ui: ^Ui_State, client: ^marmot.Client, index: int) 
 		ui.settings_target_focus = "ThemeShareBtn"
 	case "SettingsSupport":
 		ui.settings_target_focus = "SupportChat"
+	case "DonatePage":
+		ui.settings_target_focus = "DonateOpen"
 	case "RowShortcuts":
 		ui.settings_target_focus = "ShortcutsView"
 	case "RowLang":
