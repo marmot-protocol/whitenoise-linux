@@ -46,6 +46,10 @@ case "${1:-}" in
     image_spec "${2:-}"
     printf '%s\n' "$remote_image"
     ;;
+  login)
+    ensure_podman
+    printf '%s' "${GHCR_TOKEN:?Missing GHCR_TOKEN}" | podman login ghcr.io -u "${GITHUB_ACTOR:?Missing GITHUB_ACTOR}" --password-stdin
+    ;;
   build)
     kind="${2:-}"
     image_spec "$kind"
