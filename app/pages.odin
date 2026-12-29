@@ -18,6 +18,48 @@ import marmot "../marmot"
 handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	left_released := rl.IsMouseButtonReleased(.LEFT) || forced_release
 	archive_visible := archive_rows_visible(ui)
+	validate_archive_press(ui, client, archive_visible)
+	defer if left_released && ui.archive_press.action != .None {archive_press_clear(ui)}
+
+	page_frame_cleanup(ui)
+	if ui.sticker_open {handle_sticker_panel(ui); return}
+
+	if client == nil || ui.account_ref == "" || ui.add_account_open {
+		return
+	}
+	if ui.page == .Settings && mention_hover != "" && mouse_released() {
+		handle_mention_click(ui, client)
+		return
+	}
+
+	handle_profile_text(ui)
+	if handle_theme_capture(ui, client) {return}
+	if ui.qr_open {handle_qr_modal(ui); return}
+
+	if ui.page == .Contacts && !ui.new_chat_open {
+		if handle_contact_nickname(ui) {return}
+		if handle_contact_edit(ui) {return}
+	}
+	handle_page_search(ui)
+
+	if ui.page == .Settings {handle_settings_page(ui, client); return}
+	if ui.page == .Profile {
+		profile_fields(ui, client)
+		if ui.page != .Profile {return}
+	}
+
+	same_poll := archive_visible && handle_archive_press(ui, left_released)
+	if !mouse_released() {return}
+
+	if handle_rail_release(ui, client) {return}
+	if handle_page_navigation(ui, client) {return}
+	if handle_archive_release(ui, client, archive_visible, same_poll) {return}
+	if ui.page == .Profile {handle_profile(ui, client)}
+	handle_contacts_release(ui, client)
+}
+
+@(private = "file")
+validate_archive_press :: proc(ui: ^Ui_State, client: ^marmot.Client, archive_visible: bool) {
 	if ui.archive_press.action != .None {
 		// A skipped input frame means another surface captured the gesture.
 		if !archive_visible ||
@@ -33,8 +75,10 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			ui.archive_press.frame = anim_frame
 		}
 	}
-	defer if left_released && ui.archive_press.action != .None {archive_press_clear(ui)}
+}
 
+@(private = "file")
+page_frame_cleanup :: proc(ui: ^Ui_State) {
 	// Wipe private keys off their page without disarming other settings actions.
 	if ui.page != .Settings ||
 	   ((ui.settings_section != .Account || settings_index(ui)) &&
@@ -48,16 +92,10 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	   (ui.page != .Profile || (!ui.profile.editing && !ui.profile_edit_wait)) {
 		ui.settings_profile_return = false
 	}
-	if ui.sticker_open {handle_sticker_panel(ui); return}
+}
 
-	if client == nil || ui.account_ref == "" || ui.add_account_open {
-		return
-	}
-	if ui.page == .Settings && mention_hover != "" && mouse_released() {
-		handle_mention_click(ui, client)
-		return
-	}
-
+@(private = "file")
+handle_profile_text :: proc(ui: ^Ui_State) {
 	if ui.page == .Profile &&
 	   ui.profile.editing &&
 	   !ui.new_chat_open &&
@@ -67,35 +105,36 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			edit_text(ui, active_buf(ui), ui.focus == .About)
 		}
 	}
+}
 
+@(private = "file")
+handle_theme_capture :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
 	// The theme editor and the theme-share picker are raised from
 	// Settings, so their capture lives here rather than in handle_chat,
 	// which only runs on the Chats page.
 	if ui.theme_edit {
 		if ui.page == .Settings && !ui.new_chat_open {edit_text(ui, active_buf(ui))}
 		handle_theme_edit(ui)
-		return
+		return true
 	}
 	if ui.fwd_open && ui.fwd_kind == .Theme {
 		handle_forward(ui, client)
-		return
+		return true
 	}
+	return false
+}
 
-	// Contact QR modal captures everything while open.
-	if ui.qr_open {
-		if clicked("QrClose") ||
-		   rl.IsKeyPressed(.ESCAPE) ||
-		   (mouse_released() && !nendo.pointer_over(nendo.id("QrModal"))) {
-			ui.qr_open = false
-		}
-		return
+@(private = "file")
+handle_qr_modal :: proc(ui: ^Ui_State) {
+	if clicked("QrClose") ||
+	   rl.IsKeyPressed(.ESCAPE) ||
+	   (mouse_released() && !nendo.pointer_over(nendo.id("QrModal"))) {
+		ui.qr_open = false
 	}
+}
 
-	if ui.page == .Contacts && !ui.new_chat_open {
-		if handle_contact_nickname(ui) {return}
-		if handle_contact_edit(ui) {return}
-	}
-
+@(private = "file")
+handle_page_search :: proc(ui: ^Ui_State) {
 	// Contacts search stays in the rail; Archive owns its search in the
 	// main page. Handle both before the mouse gate so typing lands every frame.
 	if (ui.page == .Contacts || ui.page == .Archived) && !ui.new_chat_open {
@@ -110,148 +149,153 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			}
 		}
 	}
+}
 
-	if ui.page == .Settings {
-		if ui.lang_open || ui.shortcuts_open || ui.export_open {
-			handle_settings(ui, client) // open modals capture Esc every frame
-			return
-		}
-		settings_fields(ui)
-		if ui.settings_section == .Folders && handle_folder_board(ui) {return}
-		if !settings_escape(ui) {handle_settings(ui, client)}
+@(private = "file")
+handle_settings_page :: proc(ui: ^Ui_State, client: ^marmot.Client) {
+	if ui.lang_open || ui.shortcuts_open || ui.export_open {
+		handle_settings(ui, client) // open modals capture Esc every frame
 		return
 	}
+	settings_fields(ui)
+	if ui.settings_section == .Folders && handle_folder_board(ui) {return}
+	if !settings_escape(ui) {handle_settings(ui, client)}
+}
 
-	// Profile presses and keys, before the release gate below:
-	// field_mouse fires on the press, handle_profile only ever ran on
-	// the release, so form clicks used to vanish here.
-	if ui.page == .Profile {
-		profile_fields(ui, client)
-		if ui.page != .Profile {return}
+@(private = "file")
+handle_archive_press :: proc(ui: ^Ui_State, left_released: bool) -> (same_poll: bool) {
+	if !mouse_pressed() {return false}
+	if left_released {
+		archive_press_clear(ui)
+		if point, ok := rl.GetCoalescedLeftClick(); ok {
+			return nendo.pointer().position == transmute(nendo.Vector2)point / UI_ZOOM
+		}
+		return false
 	}
-
-	archive_click_same_poll := false
-	if archive_visible && mouse_pressed() {
-		if left_released {
-			archive_press_clear(ui)
-			if point, ok := rl.GetCoalescedLeftClick(); ok {
-				archive_click_same_poll =
-					nendo.pointer().position == transmute(nendo.Vector2)point / UI_ZOOM
-			}
-		} else if forced_press || nendo.pointer().state == .Pressed_This_Frame {
-			archive_press_clear(ui)
-			if !drag_moved {
-				if action, index := archive_action_at_pointer(ui); action != .None {
-					ui.archive_press = {
-						strings.clone(ui.archived[index].group_id),
-						action,
-						anim_frame,
-					}
-				}
+	if forced_press || nendo.pointer().state == .Pressed_This_Frame {
+		archive_press_clear(ui)
+		if !drag_moved {
+			if action, index := archive_action_at_pointer(ui); action != .None {
+				ui.archive_press = {strings.clone(ui.archived[index].group_id), action, anim_frame}
 			}
 		}
 	}
+	return false
+}
 
-	if !mouse_released() {
-		return
-	}
-
-	// The rail avatar opens the switcher.
+@(private = "file")
+handle_rail_release :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
 	if clicked("FilterClear") {
 		clear(&ui.sidebar_filter)
 		refresh_filter_hits(client, ui)
 		ui.focus = .Filter
-		return
+		return true
 	}
 	if clicked("RailAvatar") {
 		ui.accounts_open = true
-		return
+		return true
 	}
 
 	if ui.page == .Chats {
 		if clicked("ChatListShowAll") {
 			inbox_select_folder(ui, client, "")
-			return
+			return true
 		}
 		for name, i in ui.prefs.folders {
 			if !nendo.pointer_over(nendo.id("FolderPill", u32(i))) {continue}
 			inbox_select_folder(ui, client, name == ui.chat_folder ? "" : name)
-			return
+			return true
 		}
 	}
+	return false
+}
 
+@(private = "file")
+handle_page_navigation :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
 	for page in Page {
-		if nendo.pointer_over(nendo.id("Nav", u32(page))) {
-			if ui.page == .Contacts && page != .Contacts {contact_nickname_close(ui)}
-			if page == .Settings && ui.page != .Settings {
-				settings_enter(ui, client)
-				ui.settings_scroll_pending = false // restore the workspace's saved scroll
-				return
-			}
-			if ui.page == page {
-				if single_pane() {
-					if page == .Chats {
-						if !phone_detail(ui) {
-							inbox_cursor_clear(ui)
-							for name in tab_scroll_ids(.Chats) {
-								if name == "" {continue}
-								if data := nendo.scroll(nendo.id(name));
-								   data.found {data.position^ = {}}
-							}
-							scroll_residual = {}
-							fling_vel = {}
-						} else {
-							if ui.new_chat_open {close_new_chat(ui)}
-							phone_back_action(ui)
-						}
-					} else if page == .Contacts {
-						reset_profile_view(ui)
-						ui.selected_contact = -1
-						contact_nickname_check(ui)
-					}
-				} else if page == .Chats && rail_narrow(ui) {
-					toggle_rail(ui)
-				}
-				return
-			}
-			settings_theme_preview_reset(ui)
-			if ui.page == .Settings && ui.settings_section == .Account {keys_forget(ui)}
-			clear(&ui.sidebar_filter)
-			clear(&ui.filter_hits)
-			ui.focus = .Compose
-			ui.settings_profile_return = false
-			ui.page = page
-			#partial switch page {
-			case .Contacts:
-				contacts_load(ui, client)
-			case .Archived:
-				load_archived(client, ui)
-			case .Profile:
-				load_profile(client, ui)
-			}
-			return
+		if !nendo.pointer_over(nendo.id("Nav", u32(page))) {continue}
+		if ui.page == .Contacts && page != .Contacts {contact_nickname_close(ui)}
+		if page == .Settings && ui.page != .Settings {
+			settings_enter(ui, client)
+			ui.settings_scroll_pending = false // restore the workspace's saved scroll
+			return true
 		}
+		if ui.page == page {
+			reselect_page(ui)
+			return true
+		}
+		settings_theme_preview_reset(ui)
+		if ui.page == .Settings && ui.settings_section == .Account {keys_forget(ui)}
+		clear(&ui.sidebar_filter)
+		clear(&ui.filter_hits)
+		ui.focus = .Compose
+		ui.settings_profile_return = false
+		ui.page = page
+		#partial switch page {
+		case .Contacts:
+			contacts_load(ui, client)
+		case .Archived:
+			load_archived(client, ui)
+		case .Profile:
+			load_profile(client, ui)
+		}
+		return true
 	}
+	return false
+}
 
+@(private = "file")
+reselect_page :: proc(ui: ^Ui_State) {
+	if single_pane() {
+		if ui.page == .Chats {
+			if !phone_detail(ui) {
+				inbox_cursor_clear(ui)
+				for name in tab_scroll_ids(.Chats) {
+					if name == "" {continue}
+					if data := nendo.scroll(nendo.id(name)); data.found {data.position^ = {}}
+				}
+				scroll_residual = {}
+				fling_vel = {}
+			} else {
+				if ui.new_chat_open {close_new_chat(ui)}
+				phone_back_action(ui)
+			}
+		} else if ui.page == .Contacts {
+			reset_profile_view(ui)
+			ui.selected_contact = -1
+			contact_nickname_check(ui)
+		}
+	} else if ui.page == .Chats && rail_narrow(ui) {
+		toggle_rail(ui)
+	}
+}
+
+@(private = "file")
+handle_archive_release :: proc(
+	ui: ^Ui_State,
+	client: ^marmot.Client,
+	archive_visible: bool,
+	same_poll: bool,
+) -> bool {
 	if ui.page == .Archived {
 		if clicked("ArchiveBack") {
 			clear(&ui.sidebar_filter)
 			ui.focus = .Compose
 			ui.page = .Chats
-			return
+			return true
 		}
 		if clicked("ArchiveClearSearch") {
 			clear(&ui.sidebar_filter)
 			ui.focus = .Filter
-			return
+			return true
 		}
 	}
-	if archive_visible && (archive_click_same_poll || ui.archive_press.action != .None) {
+	if archive_visible && (same_poll || ui.archive_press.action != .None) {
 		action, index := archive_action_at_pointer(ui)
-		if action == .None {return}
-		if !archive_click_same_poll &&
+		if action == .None {return true}
+		if !same_poll &&
 		   (action != ui.archive_press.action ||
-				   ui.archived[index].group_id != ui.archive_press.group_id) {return}
+				   ui.archived[index].group_id != ui.archive_press.group_id) {return true}
 		switch action {
 		case .Restore:
 			start_archive_job(ui, client, ui.archived[index].group_id, .Restore_Chat)
@@ -259,13 +303,13 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			select_archived_chat(ui, client, index, from_folder = ui.page == .Chats)
 		case .None:
 		}
-		return
+		return true
 	}
+	return false
+}
 
-	if ui.page == .Profile {
-		handle_profile(ui, client)
-	}
-
+@(private = "file")
+handle_contacts_release :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if ui.page == .Contacts {
 		if clicked("ContactsManage") {ui.contact_tools_open = !ui.contact_tools_open; return}
 		if clicked("ContactsAddNpub") {
@@ -314,33 +358,38 @@ handle_pages :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 				return
 			}
 		}
-		if contact, found := shown_contact(ui); found {
-			if clicked("StartChatBtn") {
-				start_dm(ui, client, contact)
-				return
+		handle_contact_detail_release(ui, client)
+	}
+}
+
+@(private = "file")
+handle_contact_detail_release :: proc(ui: ^Ui_State, client: ^marmot.Client) {
+	if contact, found := shown_contact(ui); found {
+		if clicked("StartChatBtn") {
+			start_dm(ui, client, contact)
+			return
+		}
+		if clicked("CopyNpubBtn") && len(contact.npub) > 0 {
+			copy_text(ui, contact.npub, tr("npub copied"))
+			return
+		}
+		if clicked("ContactScanCard") && len(contact.npub) > 0 {
+			show_contact_qr(ui, contact)
+			return
+		}
+		if clicked("RemoveContactBtn") {
+			confirm_ask(ui, .Remove_Contact, contact.id_hex, contact_label(ui, contact))
+			return
+		}
+		if clicked("BlockBtn") {
+			// Unblocking restores what block hid, so it goes through
+			// without asking; blocking is the destructive direction.
+			if ui.blocked[contact.id_hex] {
+				unblock_account(ui, contact.id_hex)
+			} else {
+				confirm_ask(ui, .Block, contact.id_hex, contact_label(ui, contact))
 			}
-			if clicked("CopyNpubBtn") && len(contact.npub) > 0 {
-				copy_text(ui, contact.npub, tr("npub copied"))
-				return
-			}
-			if clicked("ContactScanCard") && len(contact.npub) > 0 {
-				show_contact_qr(ui, contact)
-				return
-			}
-			if clicked("RemoveContactBtn") {
-				confirm_ask(ui, .Remove_Contact, contact.id_hex, contact_label(ui, contact))
-				return
-			}
-			if clicked("BlockBtn") {
-				// Unblocking restores what block hid, so it goes through
-				// without asking; blocking is the destructive direction.
-				if ui.blocked[contact.id_hex] {
-					unblock_account(ui, contact.id_hex)
-				} else {
-					confirm_ask(ui, .Block, contact.id_hex, contact_label(ui, contact))
-				}
-				return
-			}
+			return
 		}
 	}
 }
