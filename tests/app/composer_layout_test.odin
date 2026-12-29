@@ -153,6 +153,17 @@ composer_layout :: proc(t: ^testing.T) {
 				send := nendo.element(nendo.id("SendBtn")).rect
 				tools := nendo.element(nendo.id("ComposeTools")).rect
 				testing.expect(t, abs(send.x + send.width - tools.x - tools.width) < 0.01)
+				if extra := message_overage(text); extra > 0 {
+					notice := fmt.tprintf(tr("%d characters over the limit"), extra)
+					visible := false
+					for cmd in commands {
+						if cmd.kind != .Text || cmd.text.text != notice {continue}
+						r := cmd.rect
+						visible = r.y >= clip.y + clip.height && r.y + r.height <= tools.y &&
+						          r.x >= box.x && r.x + r.width <= box.x + box.width
+					}
+					testing.expect(t, visible, "overage fits between draft and controls")
+				}
 				label_fits := false
 				for command in commands {
 					if command.kind == .Text && command.text.text == tr("Send") {

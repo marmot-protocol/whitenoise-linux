@@ -2658,8 +2658,12 @@ composer_edit :: proc(ui: ^Ui_State, width: f32, can_send: bool) {
 			if open_now(nendo.id("FxPanel"), ui.fx_open) {effect_picker(ui)}
 		}
 		jumps: Composer_Jumps
+		extra := ui.poll_open ? 0 : message_overage(text)
+		notice_height :: 17
 		if !inline {
-			height := compose_draft_height(24 + plan.size)
+			chrome := 24 + plan.size
+			if extra > 0 {chrome += notice_height + 8}
+			height := compose_draft_height(chrome)
 			if len(text) > 0 &&
 			   !ui.poll_open &&
 			   (ui.stt.file == nil || ui.stt.message != "") &&
@@ -2669,13 +2673,14 @@ composer_edit :: proc(ui: ^Ui_State, width: f32, can_send: bool) {
 			}
 			composer_draft(ui, buf, focus, placeholder, width, height)
 		}
-		if !ui.poll_open {
-			if extra := message_overage(text); extra > 0 {
-				label := tr(
-					extra == 1 ? N_("%d character over the limit") : N_("%d characters over the limit"),
-				)
-				nendo.text(fmt.tprintf(label, extra), {font = FONT_BODY, size = 13, color = DANGER})
-			}
+		if extra > 0 {
+			label := tr(
+				extra == 1 ? N_("%d character over the limit") : N_("%d characters over the limit"),
+			)
+			nendo.text(
+				fmt.tprintf(label, extra),
+				{font = FONT_BODY, size = 13, line_height = notice_height, color = DANGER},
+			)
 		}
 		if nendo.box(nendo.id("ComposeTools"))(
 		{
