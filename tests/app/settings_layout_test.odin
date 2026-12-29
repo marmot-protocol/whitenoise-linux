@@ -533,7 +533,7 @@ settings_test_search_routes :: proc(t: ^testing.T, ui: ^Ui_State) {
 			anchor:       string,
 			control:      string,
 			editor_focus: Focus,
-		}{{"Mute a conversation", .Mute, "MuteHelp", "", .Compose}, {"Launch at login", .Advanced, "RowLaunch", "TgLaunch", .Compose}, {"developer mode", .Advanced, "RowDevMode", "TgDevMode", .Compose}, {"Interface density", .Appearance, "RowDensity", "Density0", .Compose}, {"Center the conversation", .Appearance, "RowCentered", "TgCentered", .Compose}, {"Restore the last chat", .Advanced, "RowRestore", "TgRestore", .Compose}, {"Change your GM", .Chats, "RowGm", "GmBox", .Gm}, {"organize folders", .Folders, "SettingsFolderActions", "", .Compose}, {"Choose where events open", .Connection, "ClientBox", "ClientBox", .Client}, {"vault password", .Account, "RowVaultPw", "VaultPwBtn", .Compose}}) {
+		}{{"Mute a conversation", .Mute, "MuteHelp", "", .Compose}, {"Launch at login", .Advanced, "RowLaunch", "TgLaunch", .Compose}, {"developer mode", .Advanced, "RowDevMode", "TgDevMode", .Compose}, {"Center the conversation", .Appearance, "RowCentered", "TgCentered", .Compose}, {"Restore the last chat", .Advanced, "RowRestore", "TgRestore", .Compose}, {"Change your GM", .Chats, "RowGm", "GmBox", .Gm}, {"organize folders", .Folders, "SettingsFolderActions", "", .Compose}, {"Choose where events open", .Connection, "ClientBox", "ClientBox", .Client}, {"vault password", .Account, "RowVaultPw", "VaultPwBtn", .Compose}}) {
 		target := target
 		if target.anchor == "RowVaultPw" {target.query = "vualt password"}
 		when ODIN_OS == .OpenBSD || ODIN_PLATFORM_SUBTARGET == .Android {
@@ -589,15 +589,9 @@ settings_test_search_routes :: proc(t: ^testing.T, ui: ^Ui_State) {
 		testing.expect_value(t, kb_focus, target.control)
 		testing.expect_value(t, ui.focus, target.editor_focus)
 		if target.control != "" {
-			field := nendo.id(target.control)
-			if target.section == .Appearance {
-				for control in APPEARANCE_CONTROLS {
-					if control.key == target.control {field = nendo.id(control.id, control.index); break}
-				}
-			}
 			testing.expectf(
 				t,
-				nendo.element(field).found,
+				nendo.element(nendo.id(target.control)).found,
 				"Search focus target %s is rendered",
 				target.control,
 			)

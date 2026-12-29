@@ -3,6 +3,7 @@ package main
 import "base:runtime"
 import "core:os"
 import "core:testing"
+import "core:text/edit"
 import "nendo"
 import rl "sdlrl"
 
@@ -71,4 +72,23 @@ chat_density :: proc(t: ^testing.T) {
 		testing.expect_value(t, loaded.prefs.density, i - 1)
 		testing.expect(t, loaded.prefs.zoom_pct == 120 && loaded.prefs.body_font == 2)
 	}
+
+	set_locale("en")
+	edit.init(&ui.ed, context.allocator, context.allocator)
+	defer edit.destroy(&ui.ed)
+	settings_open(&ui, nil, .Notifications)
+	gallery_frames(&ui)
+	for ch in "Interface density" {rl.PushChar(ch)}
+	settings_search_field(&ui)
+	gallery_frames(&ui)
+	for key in ([2]rl.KeyboardKey{.DOWN, .ENTER}) {
+		rl.PushKey(key, true)
+		handle_settings(&ui, nil)
+		rl.PushKey(key, false)
+	}
+	testing.expect_value(t, ui.settings_section, Settings_Section.Appearance)
+	testing.expect_value(t, ui.settings_anchor, "RowDensity")
+	gallery_frames(&ui)
+	testing.expect_value(t, kb_focus, "Density0")
+	testing.expect(t, nendo.element(nendo.id("Density", 0)).found)
 }
