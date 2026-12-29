@@ -219,7 +219,7 @@ composer_layout :: proc(t: ^testing.T) {
 	ed_set(&ui, &ui.compose, fmt.tprintf("hi @%s ok", npub))
 	build_layout(&ui, 0)
 	_, width := compose_atom(string(ui.compose[:]), 3)
-	chip := nendo.element(nendo.id("SegMention", 0xE00 * 128 + 1))
+	chip := nendo.element(nendo.id("SegMention", (0xE00000 + 3) * 128))
 	testing.expect(
 		t,
 		chip.found && abs(chip.rect.width - width) < 0.01,

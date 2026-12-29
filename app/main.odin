@@ -558,6 +558,8 @@ present_frame :: proc(
 
 @(private = "file")
 build_layout_pass :: proc(ui: ^Ui_State, frame_time: f32) -> []nendo.Render_Command {
+	if field_hits != nil {clear(&field_hits)}
+	caret_id = {}
 	tab_scroll_save(ui)
 	inbox_mounted := false
 	defer if !layout_overflow && !inbox_mounted && ui.inbox_cursor != "" {inbox_cursor_clear(ui)}
@@ -1695,6 +1697,8 @@ app_main :: proc() {
 			banner_tick(&ui)
 			// anim_dt, not the raw frame time: the first frame after an idle
 			// wait would otherwise spend a whole layout move in one step.
+			field_hits = make(map[u32]Editor_Layout, 8, context.temp_allocator)
+			defer {field_hits = nil}
 			render_commands := layout_frame(&ui, &pin, anim_dt)
 			if layout_overflow {regrow_layout(&memory, &pin); continue}
 
@@ -2106,6 +2110,7 @@ app_main :: proc() {
 			}
 			rl.SetTextInput(text_field_live)
 			if text_field_live {
+				caret_box := caret_bounds()
 				rl.SetTextInputArea(
 					i32(caret_box.x * UI_ZOOM),
 					i32(caret_box.y * UI_ZOOM),

@@ -31,7 +31,7 @@ field_overflow :: proc(t: ^testing.T) {
 		for frame in 0 ..< 2 {
 			nendo.begin()
 			input_box(&ui, "TestField", &ui.nc_member, "Contact", true, 220)
-			compose_line(0, string(ui.nc_member[:]), 0, len(ui.nc_member), head, head, head)
+			paint_draft(&ui, &ui.nc_member, true, "", TEXT_DIM, 2000, .Plain)
 			commands := nendo.end(0)
 			if frame == 0 {
 				continue
@@ -39,18 +39,18 @@ field_overflow :: proc(t: ^testing.T) {
 			view := nendo.element(nendo.id("TestField", 3)).rect
 			row := nendo.element(nendo.id("TestField", 1)).rect
 
-			// The focused row is its text plus the inline caret ink, which
+			// The focused row is its text alone. The caret ink
 			// stays inside the field's scroll clip.
 			testing.expect_value(
 				t,
 				row.width,
-				rl.MeasureTextLine(FONT_BODY, 14, string(ui.nc_member[:]), 0).x + CARET_W,
+				rl.MeasureTextLine(FONT_BODY, 14, string(ui.nc_member[:]), 0).x,
 			)
 			line := nendo.element(nendo.id("ComposeLine", 0)).rect
 			testing.expect_value(
 				t,
 				line.width,
-				rl.MeasureTextLine(FONT_BODY, BODY_FS, string(ui.nc_member[:]), 0).x + CARET_W,
+				rl.MeasureTextLine(FONT_BODY, BODY_FS, string(ui.nc_member[:]), 0).x,
 			)
 			x := row.x + rl.MeasureTextLine(FONT_BODY, 14, string(ui.nc_member[:head]), 0).x
 			testing.expect(t, x >= view.x && x + CARET_W <= view.x + view.width + 0.01)

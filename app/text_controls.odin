@@ -19,15 +19,19 @@ caret_wake :: proc() {
 	caret_at = rl.GetTime()
 }
 
-// Last frame's caret box, in layout units. The IME and a phone
-// keyboard are placed against it.
-caret_box: nendo.Rect
+// Resolve after nendo finishes the current layout, including clip offsets.
+@(private)
+caret_id: nendo.Id
+
+@(private)
+caret_bounds :: proc() -> nendo.Rect {
+	box := nendo.element(caret_id).rect
+	box.width = CARET_W
+	return box
+}
 
 caret :: proc(h: f32 = 16) {
-	if d := nendo.element(nendo.id_local("Caret")); d.found {
-		caret_box = d.rect // one frame behind, which no one can see
-		caret_box.width = CARET_W
-	}
+	caret_id = nendo.id_local("Caret")
 	alpha := f32(1)
 	if motion_on() {
 		// Timer-driven blink lets the rest of a focused chat sleep.
@@ -39,7 +43,7 @@ caret :: proc(h: f32 = 16) {
 		}
 		frame_deadline = min(frame_deadline, next)
 	}
-	if nendo.box(nendo.id_local("Caret"))({width = nendo.fixed(0), height = nendo.fixed(h)}) {
+	if nendo.box(caret_id)({width = nendo.fixed(0), height = nendo.fixed(h)}) {
 		// Paint the caret without adding space between text spans.
 		if nendo.box(nendo.id_local("CaretInk"))(
 		{width = nendo.fixed(CARET_W), height = nendo.fixed(h), color = fade(TEXT, alpha)},
