@@ -767,9 +767,9 @@ struct WnModelSession {
     uint32_t sequence;
 };
 
-unsigned char *wn_image_decode(const char *helper, const unsigned char *data, int size,
-                               int max_dimension, unsigned int max_bytes, unsigned int vector_edge,
-                               int *width, int *height) {
+static unsigned char *image_decode(const char *magic, const char *helper, const unsigned char *data,
+                                   int size, int max_dimension, unsigned int max_bytes,
+                                   unsigned int vector_edge, int *width, int *height) {
     if (width) {
         *width = 0;
     }
@@ -783,7 +783,7 @@ unsigned char *wn_image_decode(const char *helper, const unsigned char *data, in
         return NULL;
     }
     unsigned char header[WN_IMAGE_REQUEST_HEADER];
-    memcpy(header, "WNI2", 4);
+    memcpy(header, magic, 4);
     wn_image_put(header + 4, (uint32_t)size);
     wn_image_put(header + 8, (uint32_t)max_dimension);
     wn_image_put(header + 12, max_bytes);
@@ -798,6 +798,19 @@ unsigned char *wn_image_decode(const char *helper, const unsigned char *data, in
     *width = (int)reply.width;
     *height = (int)reply.height;
     return reply.pixels;
+}
+
+unsigned char *wn_image_decode(const char *helper, const unsigned char *data, int size,
+                               int max_dimension, unsigned int max_bytes, unsigned int vector_edge,
+                               int *width, int *height) {
+    return image_decode("WNI2", helper, data, size, max_dimension, max_bytes, vector_edge, width,
+                        height);
+}
+
+unsigned char *wn_avatar_decode(const char *helper, const unsigned char *data, int size, int *width,
+                                int *height) {
+    return image_decode("WNG1", helper, data, size, WN_IMAGE_DIM_MAX, WN_AVATAR_BYTES, 0, width,
+                        height);
 }
 
 unsigned char *wn_math_render(const char *helper, const unsigned char *data, int size,

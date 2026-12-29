@@ -296,6 +296,29 @@ int main(int argc, char **argv) {
     assert(pixels && w == 1 && h == 1 && memcmp(pixels, white, 4) == 0);
     free(pixels);
 
+    assert(!wn_avatar_decode(helper, gif, sizeof(gif), &w, &h));
+    assert(!wn_avatar_decode(helper, fade, sizeof(fade) - 1, &w, &h));
+    pixels = wn_avatar_decode(helper, fade, sizeof(fade), &w, &h);
+    assert(pixels && w == 1 && h == 4);
+    assert(memcmp(pixels + 4, black, 4) == 0 && memcmp(pixels + 12, white, 4) == 0);
+    free(pixels);
+
+    // The limit admits a complete animation, never a prefix of a longer one.
+    enum { gif_header = 19, frame_size = sizeof(gif) - gif_header - 1 };
+    unsigned char many[gif_header + (WN_AVATAR_FRAMES + 1) * frame_size + 1];
+    memcpy(many, gif, gif_header);
+    size_t offset = gif_header;
+    for (unsigned i = 0; i < WN_AVATAR_FRAMES; ++i) {
+        memcpy(many + offset, gif + gif_header, frame_size);
+        offset += frame_size;
+    }
+    many[offset] = 0x3b;
+    pixels = wn_avatar_decode(helper, many, (int)offset + 1, &w, &h);
+    assert(pixels && w == 1 && h == 2 * WN_AVATAR_FRAMES);
+    free(pixels);
+    memcpy(many + offset, gif + gif_header, frame_size + 1);
+    assert(!wn_avatar_decode(helper, many, sizeof(many), &w, &h));
+
     unsigned char rgb[8 * 8 * 3];
     for (size_t i = 0; i < sizeof(rgb); i += 3) {
         rgb[i] = 240;

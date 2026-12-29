@@ -28,6 +28,7 @@ Ppic_Job :: struct {
 	account:    string,
 	data:       []u8,
 	media_type: string, // static literal from media_type_for
+	picture:    Fetched_Pic,
 }
 
 // Only the frame thread reads the owner or starts another upload.
@@ -125,12 +126,27 @@ ppic_worker :: proc() {
 			marmot.user_profile_metadata_free(cur)
 		}
 	}
+	if result == .Published {decode_profile_photo(&ppic_job.picture, job.data)}
 	free_all(context.temp_allocator)
 
 	sync.lock(&ppic_mutex)
 	ppic_url = url
 	ppic_result = result
 	sync.unlock(&ppic_mutex)
+}
+
+// A session can stop after the upload worker finishes but before the next drain.
+@(private)
+discard_profile_upload :: proc() {
+	sync.lock(&ppic_mutex)
+	defer sync.unlock(&ppic_mutex)
+	if ppic_result == .None {return}
+	delete(ppic_job.picture.pixels)
+	avatar_strip_free(ppic_job.picture.strip)
+	delete(ppic_job.account)
+	delete(ppic_job.data)
+	delete(ppic_url)
+	ppic_result, ppic_url, ppic_job, ppic_busy = .None, "", {}, false
 }
 
 // Frame-loop drain: register the uploaded picture under its Blossom
@@ -146,14 +162,8 @@ drain_ppic :: proc(ui: ^Ui_State) {
 	}
 
 	if result == .Published {
-		ext := strings.clone_to_cstring(
-			fmt.tprintf(".%s", strings.trim_prefix(ppic_job.media_type, "image/")),
-			context.temp_allocator,
-		)
-		image := rl.LoadImageFromMemory(ext, raw_data(ppic_job.data), i32(len(ppic_job.data)))
-		if image.data != nil {
-			register_local_pic(url, image)
-			rl.UnloadImage(image)
+		if ppic_job.picture.pixels != nil {
+			register_photo_texture(url, install_profile_photo(ppic_job.picture))
 		}
 		adopt_profile_pic(ui, ppic_job.account, url)
 	}
