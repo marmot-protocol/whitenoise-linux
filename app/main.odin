@@ -345,6 +345,7 @@ Timeline_Pin :: struct {
 layout_frame :: proc(ui: ^Ui_State, pin: ^Timeline_Pin, dt: f32) -> []nendo.Render_Command {
 	build_start := time.tick_now()
 	defer local_timing_end(.frame_layout, build_start)
+	defer nendo.refresh_pointer_hits()
 	if !pin.restore {
 		if data := nendo.scroll(nendo.id("Timeline")); data.found {
 			pin.offset = data.position.y
