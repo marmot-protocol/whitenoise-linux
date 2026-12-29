@@ -22,6 +22,8 @@ Confirm_Kind :: enum {
 	None,
 	Delete_All, // delete for everyone
 	Delete_Me, // hide locally
+	Enable_Disbanding,
+	Disband,
 	Say_GM,
 	Leave_Group,
 	Leave_Chat,
@@ -159,6 +161,14 @@ confirm_copy :: proc(c: Confirm, ui: ^Ui_State = nil) -> (title, body, action: s
 		return N_(
 			"Remove account from this device?",
 		), N_("This device tries to leave its chats, then deletes its local copy of the profile, including its keys and chats. This can't be undone."), N_("Remove from this device")
+	case .Enable_Disbanding:
+		return N_("Enable disbanding?"),
+			N_("Admins will be able to end this group for everyone. Enabling this doesn't end the group."),
+			N_("Enable disbanding")
+	case .Disband:
+		return N_("Disband this group for everyone?"),
+			N_("Nobody will be able to send new messages. This can't be undone. Your chat history stays on this device."),
+			N_("Disband for everyone")
 	case .Wipe_Unlinked:
 		return N_(
 			"Remove this unlinked profile?",
@@ -257,7 +267,7 @@ confirm_ask :: proc(
 	case .Delete_All, .Delete_Me:
 		ui.confirm.account = strings.clone(ui.account_ref)
 		ui.confirm.group = strings.clone(message_group(ui, source_group))
-	case .Leave_Group, .Leave_Chat:
+	case .Leave_Group, .Leave_Chat, .Enable_Disbanding, .Disband:
 		ui.confirm.account = strings.clone(ui.account_ref)
 		ui.confirm.group = strings.clone(arg)
 	case .Remove_Member:
@@ -539,6 +549,10 @@ run_confirm :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		if c.arg == ui.account_ref && account_signed_in(ui, c.arg) && !account_revoked(ui, c.arg) {
 			account_job_start(account_job_new(ui, client, .Wipe, c.arg))
 		}
+	case .Enable_Disbanding, .Disband:
+		if !disband_confirmed(ui, c) {return}
+		kind := c.kind == .Disband ? Account_Operation.Disband : Account_Operation.Enable_Disbanding
+		account_job_start(account_job_new(ui, client, kind))
 	case .Wipe_Unlinked:
 		if account_revoked(ui, c.arg) {
 			account_job_start(account_job_new(ui, client, .Wipe_Unlinked, c.arg))

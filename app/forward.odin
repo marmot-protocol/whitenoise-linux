@@ -45,7 +45,7 @@ fwd_visible :: proc(ui: ^Ui_State, index: int, filter: string, title: ^strings.B
 		chat.group_id != ui.notes_primary &&
 		notes_have_group(ui, chat.group_id)
 	if chat.pending ||
-	   chat.reinitialized ||
+	   chat.reinitialized || disband_read_only(chat^) ||
 	   older_note ||
 	   (ui.fwd_kind == .Message && index == ui.selected) {
 		return false
@@ -384,7 +384,7 @@ drain_forwards :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			ordered_remove(&ui.pending, i)
 			continue
 		}
-		p.group_read_only = pending_send_read_only(ui, p^)
+		p.group_read_only = pending_send_read_only(ui, p^, permanent_only = true)
 		if !job.ok {
 			p.failed = true
 			if !p.group_read_only && p.account_ref == ui.account_ref {
@@ -403,7 +403,7 @@ drain_forwards :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			att.tex^ = is_sticker ? sticker_texture_load(image) : rl.LoadTextureFromImage(image)
 		}
 		forward_free(job); p.forward = nil
-		if p.group_read_only {
+		if pending_send_read_only(ui, p^) {
 			p.failed = true
 			offline_changed = true
 			continue
@@ -447,7 +447,8 @@ drain_forwards :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 
 do_forward :: proc(ui: ^Ui_State, client: ^marmot.Client, dest: int) {
 	index := forward_source(ui)
-	if index < 0 || dest < 0 || dest >= len(ui.chats) || ui.chats[dest].reinitialized {return}
+	if index < 0 || dest < 0 || dest >= len(ui.chats) || ui.chats[dest].reinitialized ||
+	   disband_read_only(ui.chats[dest]) {return}
 	if new_send_paused(ui) {return}
 	msg := ui.messages[index]
 	if msg.body == "" && len(msg.attachments) == 0 && msg.sticker.pack == "" {return}

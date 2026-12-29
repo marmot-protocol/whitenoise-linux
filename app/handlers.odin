@@ -2883,6 +2883,14 @@ handle_members :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			load_members(client, ui)
 			return
 		}
+		option := disband_settings(ui)
+		if (option == .Enable && clicked("EnableDisbanding")) ||
+		   (option == .Disband && clicked("DisbandGroup")) {
+			chat := &ui.chats[ui.selected]
+			kind := option == .Enable ? Confirm_Kind.Enable_Disbanding : Confirm_Kind.Disband
+			confirm_ask(ui, kind, chat.group_id, chat.title)
+			return
+		}
 		if ui.group_relays_status == .Ready && mouse_released() {
 			seed := group_relay_seed(ui)
 			for url in ui.group_relays {

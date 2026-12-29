@@ -585,30 +585,46 @@ restore_chat_dispatch :: proc(t: ^testing.T) {
 	open_group_info(&ui, client, .Settings)
 	defer close_group_info(&ui)
 	for _ in 0 ..< 3 {frame(&ui)}
-	if relay_card := nendo.element(nendo.id("InfoRelaysCard"));
-	   testing.expect(t, relay_card.found) {
+	// The roster changes the cards above the relays. Navigate from the
+	// current layout each time, within the user's actual scroll range.
+	relay_frame :: proc(t: ^testing.T, ui: ^Ui_State) -> string {
+		frame(ui)
+		relay_card := nendo.element(nendo.id("InfoRelaysCard"))
 		view := nendo.id("MembersScroll")
 		scroll := nendo.scroll(view)
-		scroll.position.y -= max(0, relay_card.rect.y - nendo.element(view).rect.y)
+		if !testing.expect(t, relay_card.found && scroll.found) {return ""}
+		scroll.position.y = clamp(
+			scroll.position.y + nendo.element(view).rect.y - relay_card.rect.y,
+			min(0, scroll.viewport.height - scroll.content.height),
+			0,
+		)
+		return frame(ui)
 	}
-	text = frame(&ui)
+	text = relay_frame(t, &ui)
 	testing.expect(t, strings.contains(text, "Loading relays…"))
 	thread.join(members_job.worker)
 	members_drain(&ui, client)
 	if !testing.expect_value(t, len(ui.members), 1) {return}
-	text = frame(&ui)
+	text = relay_frame(t, &ui)
 	testing.expect(t, strings.contains(text, "Group relays"))
 	testing.expect(t, strings.contains(text, "keep-the-whole-address"))
 	seed := group_relay_seed(&ui)
 	if !testing.expect_value(t, len(ui.group_relays), 2) {return}
 	testing.expect(t, !nendo.element(nendo.id("wss://127.0.0.1:9/", seed)).found)
+	if point, ok := control_point(t, nendo.id(long_relay, seed)); ok {
+		nendo.set_pointer(point, .Up)
+		testing.expect(t, nendo.pointer_over(nendo.id(long_relay, seed)))
+	}
 	ui.chats[ui.selected].conversation_kind = .DIRECT
 	ui.info_tab = .Members
-	testing.expect(t, strings.contains(frame(&ui), "Chat relays"))
+	text = relay_frame(t, &ui)
+	testing.expect(t, strings.contains(text, "Chat relays"))
+	testing.expect(t, strings.contains(text, "keep-the-whole-address"))
 	if point, ok := control_point(t, nendo.id(long_relay, seed)); ok {
 		// Input still uses the prior layout if a refresh reorders the relays.
 		ui.group_relays[0], ui.group_relays[1] = ui.group_relays[1], ui.group_relays[0]
 		nendo.set_pointer(point, .Up)
+		testing.expect(t, nendo.pointer_over(nendo.id(long_relay, seed)))
 		forced_release = true
 		handle_chat(&ui, client)
 		forced_release = false

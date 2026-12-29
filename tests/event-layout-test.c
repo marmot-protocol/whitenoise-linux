@@ -37,6 +37,13 @@ _Static_assert(offsetof(MarmotAppGroupMlsState, required_app_components) == 32,
 _Static_assert(offsetof(MarmotAppGroupMlsState, required_app_components_len) == 40,
                "required app component count");
 
+_Static_assert(offsetof(MarmotGroupManagementState, can_enable_disbanding) == 30, "enable disbanding");
+_Static_assert(offsetof(MarmotGroupManagementState, can_disband) == 31, "disband");
+_Static_assert(offsetof(MarmotGroupManagementState, disband_request) == 48, "disband request");
+_Static_assert(offsetof(MarmotDisbandRequest, tag) == 0, "disband tag");
+_Static_assert(MARMOT_DISBAND_REQUEST_PENDING == 0, "pending disband");
+_Static_assert(MARMOT_DISBAND_REQUEST_FAILED == 1, "failed disband");
+
 _Static_assert(offsetof(MarmotRelayEndpointClassification, normalized_endpoint) == 8,
                "normalized relay URL");
 _Static_assert(offsetof(MarmotRelayEndpointClassification, policy) == 16,

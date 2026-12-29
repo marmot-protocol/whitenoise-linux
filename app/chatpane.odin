@@ -297,6 +297,7 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 			}
 		}
 
+		if chat.disband == .Failed {disband_failure()}
 		if nendo.box(nendo.id("ChatBody"))(
 		{width = nendo.grow(), height = nendo.grow(), direction = .Row, align = {x = .Center}},
 		) {
@@ -975,6 +976,7 @@ info_width :: proc(ui: ^Ui_State) -> f32 {
 conversation_exit_kind :: proc(ui: ^Ui_State) -> Confirm_Kind {
 	if ui.selected < 0 || len(ui.members) == 0 {return .None}
 	chat := ui.chats[ui.selected]
+	if disband_read_only(chat) {return .None}
 	if chat.pending || conversation_deleting(ui.account_ref, chat.group_id) {return .None}
 	if len(ui.members) == 1 && ui.members[0].is_self {
 		return .Delete_Group
@@ -1047,6 +1049,7 @@ info_settings_page :: proc(ui: ^Ui_State, col_w: f32) {
 		}
 	}
 
+	disband_card(ui, info_card())
 	info_relays_card(ui, col_w - 32, dm ? tr("Chat relays") : tr("Group relays"))
 
 	if nendo.box(nendo.id("InfoExportCard"))(info_card()) {
@@ -1091,7 +1094,7 @@ info_settings_page :: proc(ui: ^Ui_State, col_w: f32) {
 	kind := conversation_exit_kind(ui)
 	if kind == .None {return}
 	deleting := kind == .Delete_Group
-	// The one destructive action sits last, apart from the settings.
+	// Keep local deletion and leaving separate from disbanding.
 	if nendo.box(nendo.id(deleting ? "DeleteConversationBtn" : "LeaveBtn"))(
 	{
 		width = nendo.grow(),
@@ -2550,10 +2553,14 @@ chat_composer :: proc(ui: ^Ui_State) {
 	if reinitialized || (ui.selected >= 0 && ui.chats[ui.selected].archived) {
 		text := REINITIALIZED_SEND_TEXT
 		if !reinitialized {text = N_("This chat is archived. Restore it from Archive to send messages.")}
+		text = tr(text)
+		if ui.selected >= 0 && disband_read_only(ui.chats[ui.selected]) {
+			text = disband_status(ui.chats[ui.selected].disband)
+		}
 		if nendo.box(nendo.id(reinitialized ? "ReinitializedCompose" : "ArchivedCompose"))(
 		{width = nendo.grow(), padding = nendo.pad(16), color = RAIL_BG},
 		) {
-			nendo.text(tr(text), {font = FONT_BODY, size = 13, color = TEXT_DIM})
+			nendo.text(text, {font = FONT_BODY, size = 13, color = TEXT_DIM})
 		}
 		return
 	}

@@ -41,6 +41,9 @@ Account_Operation :: enum {
 	Leave,
 	Delete_Conversation,
 	Description,
+	Enable_Disbanding,
+	Disband,
+	Acknowledge_Disband,
 	Avatar,
 }
 @(private)
@@ -340,6 +343,9 @@ account_worker :: proc(t: ^thread.Thread) {
 		out: ^marmot.String_List
 		status = marmot.unfollow_user(job.client, account, target, &out)
 		if out != nil {marmot.string_list_free(out)}
+	case .Enable_Disbanding, .Disband, .Acknowledge_Disband:
+		disband_run(job, account, group)
+		return
 	case .Read_Contacts:
 		// The chat picker includes both followed people and conversation peers.
 		if !contacts_read(job.client, job.account, nil, &job.contacts) {
@@ -1033,6 +1039,12 @@ account_job_drain :: proc(ui: ^Ui_State, live: ^Live = nil) {
 			account_job_free(job, .Joined)
 			continue
 		}
+		if job.kind == .Enable_Disbanding || job.kind == .Disband || job.kind == .Acknowledge_Disband {
+			ordered_remove(&account_jobs, i)
+			disband_complete(ui, job)
+			account_job_free(job, .Joined)
+			continue
+		}
 		if job.kind == .Delete_Conversation {
 			ordered_remove(&account_jobs, i)
 			if job.error == "" {
@@ -1236,6 +1248,7 @@ account_job_drain :: proc(ui: ^Ui_State, live: ^Live = nil) {
 						notice = notice == "" ? skipped : fmt.tprintf("%s %s", notice, skipped)
 					}
 					if notice != "" {set_status(ui, strings.clone(notice), .Info)}
+				case .Enable_Disbanding, .Disband, .Acknowledge_Disband:
 				case .Leave, .Decline:
 					timeline_cache_drop(job.account, job.group)
 					if ui.photo.account == job.account &&
@@ -1337,6 +1350,12 @@ account_pending_label :: proc(kind: Account_Operation) -> string {
 		return tr("Leaving your group")
 	case .Delete_Conversation:
 		return tr("Deleting your conversation")
+	case .Enable_Disbanding:
+		return tr("Enabling group disbanding")
+	case .Disband:
+		return tr("Requesting group disbanding")
+	case .Acknowledge_Disband:
+		return tr("Dismissing the failed request")
 	case .Description, .Avatar:
 		return tr("Publishing your group profile")
 	}

@@ -2200,6 +2200,7 @@ row_to_ui :: proc(
 	return Chat_Row_Ui {
 		group_id            = strings.clone(string(row.group_id_hex)),
 		conversation_kind   = kind,
+		disband             = disband_state(row),
 		group_read_activity = row.conversation_kind ==
 			.GROUP || strings.trim(string(row.group_name), " ") != "",
 		peer_hex            = strings.clone(peer),

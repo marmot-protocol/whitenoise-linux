@@ -243,6 +243,7 @@ MONO_CANDIDATES := []cstring {
 Chat_Row_Ui :: struct {
 	group_id:            string, // group_id_hex, the chat's stable key
 	conversation_kind:   marmot.Chat_Conversation_Kind, // resolved at snapshot adoption, never inferred from title
+	disband:             Disband_State,
 	group_read_activity: bool, // native chat-list eligibility for membership/admin rows
 	peer_hex:            string, // accepted DM counterparty; owned independently of avatar selection
 	title:               string,
@@ -810,6 +811,7 @@ Ui_State :: struct {
 	rename_input:                          [dynamic]u8,
 	group_desc:                            string, // selected group's description snapshot
 	group_relays:                          [dynamic]string,
+	disband_option:                        Disband_Option,
 	group_relays_status:                   enum {
 		Loading,
 		Ready,
