@@ -639,6 +639,10 @@ login_pane :: proc(ui: ^Ui_State) {
 			login_choice(.Bunker)
 			login_choice(.Pair)
 			login_button("LoginBack", tr("Back"))
+		} else if ui.login_scan != nil {
+			login_caption(tr("Hold your nsec QR code in front of the camera. Scanning stops after 30 seconds."))
+			busy_bar("LoginScanBusy")
+			login_button("LoginScanCancel", tr("Cancel scan"))
 		} else {
 			nendo.text(
 				ui.login_method == .Bunker ? tr("Connect your remote signer") : ui.login_method == .Pair ? tr("Pair with your remote signer") : tr("Import a key"),
@@ -667,7 +671,7 @@ login_pane :: proc(ui: ^Ui_State) {
 				ui,
 				"LoginInput",
 				&ui.login_input,
-				true,
+				kb_focus != "LoginScan",
 				ui.login_method == .Bunker ? "bunker://..." : ui.login_method == .Pair ? "wss://..." : "nsec1...",
 				login_show || ui.login_method == .Pair ? .Plain : .Masked,
 			)
@@ -675,6 +679,11 @@ login_pane :: proc(ui: ^Ui_State) {
 				login_button("LoginPaste", tr("Paste"))
 				if ui.login_method !=
 				   .Pair {login_button("LoginShow", login_show ? tr("Hide") : tr("Show"))}
+			}
+			when ODIN_OS == .Linux {
+				if ui.login_method == .Import {
+					login_button("LoginScan", tr("Scan QR code with camera"))
+				}
 			}
 			if ui.login_error != "" {
 				if nendo.box(nendo.id("LoginFieldError"))(

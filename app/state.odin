@@ -1156,6 +1156,11 @@ Ui_State :: struct {
 	fx_open:                               bool, // effect picker popover
 	compose_more:                          bool, // composer tools not pinned to the toolbar
 	fx_armed:                              int, // catalog id armed for the next send; 0 = none
+	login_scan_consent:                    struct {
+		consent_pressed: bool,
+		consent_rect:    nendo.Rect,
+	},
+	login_scan:                            ^Login_Scan,
 	login_input:                           [dynamic]u8, // sign-in form input, or a fresh key's name
 	login_method:                          Login_Method,
 	login_uri:                             string,

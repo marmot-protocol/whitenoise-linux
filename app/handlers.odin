@@ -67,7 +67,7 @@ pointer_in_bounds :: proc(bounds: nendo.Rect, point: rl.Vector2) -> bool {
 }
 
 @(private = "file")
-consent_clicked :: proc(job: ^Auth_Job, id: nendo.Id, state: Button_State) -> bool {
+consent_clicked :: proc(job: ^$T, id: nendo.Id, state: Button_State) -> bool {
 	// Events were polled before the current layout was presented.
 	bounds := job.consent_rect
 	job.consent_rect = state == .Enabled ? consent_bounds(id) : nendo.Rect{}
@@ -134,12 +134,14 @@ login_clear_form :: proc(ui: ^Ui_State) {
 	session_buffer_forget(&ui.login_input)
 	delete(ui.login_error)
 	ui.login_error = ""
+	ui.login_scan_consent = {}
 	login_show = false
 	login_input_error = false
 }
 
 @(private)
 login_back :: proc(ui: ^Ui_State) {
+	if ui.login_scan != nil {login_scan_stop(ui); return}
 	switch ui.login_method {
 	case .Menu:
 		ui.add_account_open = false
@@ -265,12 +267,40 @@ handle_login :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		return // a sign-in is in flight; the pane shows its progress
 	}
 
+	when ODIN_OS == .Linux {
+		if ui.login_scan != nil {
+			if clicked("LoginScanCancel") || rl.IsKeyPressed(.ESCAPE) || rl.IsKeyPressed(.ENTER) {
+				login_scan_stop(ui)
+			} else if thread.is_done(ui.login_scan.worker) {
+				login_scan_stop(ui, true)
+			}
+			return
+		}
+		if ui.login_method == .Import {
+			scan := consent_clicked(&ui.login_scan_consent, nendo.id("LoginScan"), .Enabled)
+			action := control_keys([]string{"LoginInput", "LoginScan"})
+			if action == .Moved {
+				onboard_reveal_field("LoginCard", kb_focus)
+				return
+			}
+			if mouse_pressed() {kb_focus = ""}
+			if scan || (action == .Pressed && kb_focus == "LoginScan") {
+				if rl.IsWindowFocused() && ui.login_scan_consent.consent_rect.height > 0 {
+					ui.login_scan_consent = {}
+					login_scan_start(ui)
+				}
+				return
+			}
+		}
+	}
+
 	if clicked("LoginBack") ||
 	   (rl.IsKeyPressed(.ESCAPE) && (ui.add_account_open || ui.login_method != .Menu)) {
 		login_back(ui)
 		return
 	}
 
+	if ui.login_method == .Import && kb_focus == "LoginScan" {return}
 	if ui.login_method in LOGIN_FIELD_METHODS {
 		field_mouse(ui, &ui.login_input, "LoginInput", 16)
 		before_len := len(ui.login_input)
