@@ -570,6 +570,7 @@ timeline_keys :: proc(ui: ^Ui_State, client: ^marmot.Client) -> bool {
 	if ui.show_members {return false}
 	focus := ui.timeline_focus
 	focused := focus.id.id != 0
+	if handle_message_pin(ui, client) {return true}
 	if !focused &&
 	   (ui.focus == .Filter ||
 			   ui.poll_open ||

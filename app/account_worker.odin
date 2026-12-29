@@ -766,6 +766,11 @@ account_deletes_finish :: proc(ui: ^Ui_State) {
 
 @(private = "file")
 account_wipe_prefs :: proc(ui: ^Ui_State, account, prefix: string) {
+	pins := make([dynamic]string, context.temp_allocator)
+	for key in ui.prefs.message_pins {
+		if strings.has_prefix(key, prefix) {append(&pins, key)}
+	}
+	for key in pins {message_unpin(ui, key)}
 	if ui.prefs.last_account == account {
 		delete(ui.prefs.last_account); ui.prefs.last_account = ""
 		ui.settings_dirty = true
@@ -855,6 +860,7 @@ account_exit_apply :: proc(ui: ^Ui_State, job: ^Account_Job) {
 @(private = "file")
 conversation_deleted_persist :: proc(ui: ^Ui_State, job: ^Account_Job) {
 	key := draft_key(job.account, job.group)
+	message_unpin(ui, key)
 	ui.settings_dirty |= draft_delete(ui, key)
 	mode_key, _ := delete_key(&ui.prefs.notify_modes, key)
 	ui.settings_dirty |= mode_key != ""

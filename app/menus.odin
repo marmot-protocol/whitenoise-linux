@@ -352,6 +352,10 @@ context_menu :: proc(ui: ^Ui_State, msg: Msg_Ui) {
 			if !read_only && len(msg.thread_of) == 0 {
 				ctx_item("CtxReply", ICON_REPLY, tr("Reply"), menu = ui)
 			}
+			if key := message_pin_key(ui, msg); key != "" {
+				pinned := ui.prefs.message_pins[key] == Message_Pin{msg.group, msg.id}
+				ctx_item("CtxPin", ICON_PIN, pinned ? tr("Unpin message") : tr("Pin for me"), menu = ui)
+			}
 			if msg.id != thread_cur(ui) || msg.group != thread_source(ui) {
 				ctx_item(
 					"CtxThread",

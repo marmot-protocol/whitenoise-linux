@@ -325,6 +325,7 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 				// The thread route's push/pop transition: content slides
 				// home from a small offset.
 				cur := thread_cur(ui)
+				message_pin_bar(ui)
 				if nendo.box(nendo.id("Timeline"))(
 				{
 					width = nendo.grow(),
@@ -426,6 +427,38 @@ chat_pane :: proc(ui: ^Ui_State, chat: Chat_Row_Ui, messages: []Msg_Ui) {
 			}
 		}
 		chat_drop_overlay(ui)
+	}
+}
+
+@(private = "file")
+message_pin_bar :: proc(ui: ^Ui_State) {
+	if ui.search_open || len(ui.prefs.message_pins) == 0 {return}
+	pin := ui.prefs.message_pins[pin_chat_key(ui)]
+	if pin.id == "" {return}
+	if nendo.box(nendo.id("PinBar"))(
+	{width = nendo.grow(), align = {y = .Center}, color = CARD},
+	) {
+		label, available := message_pin_preview(ui, pin)
+		if nendo.box(nendo.id("PinJump"))(
+		{
+			width = nendo.grow(),
+			height = nendo.fixed(44),
+			align = {y = .Center},
+			padding = {left = 12, right = 8},
+			gap = 8,
+			clip = {x = true},
+			color = available && hovered() ? HOVER : {},
+		},
+		) {
+			if available && hovered() {tooltip(tr("Go to pinned message"))}
+			nendo.text(ICON_PIN, {font = FONT_ICON, size = 16, color = ACCENT})
+			width := ui.prefs.centered_chat ? min(page_w(ui), CHAT_WIDTH_MAX) : page_w(ui)
+			nendo.text(
+				text_ellipsis(label, max(1, width - 96), FONT_BODY, 13),
+				{font = FONT_BODY, size = 13, color = CARD_TEXT, wrap = .None},
+			)
+		}
+		header_icon("PinRemove", ICON_CLOSE, tr("Unpin message"))
 	}
 }
 

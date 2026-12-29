@@ -1966,6 +1966,10 @@ activate_ctx_item :: proc(
 		start_reply(ui, msg)
 		return true
 	}
+	if item == nendo.id("CtxPin") {
+		message_pin_toggle(ui, msg)
+		return false
+	}
 	if item == nendo.id("CtxThread") &&
 	   (msg.id != thread_cur(ui) || msg.group != thread_source(ui)) {
 		thread_push(ui, msg.id, msg.group)
