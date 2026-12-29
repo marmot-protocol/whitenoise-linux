@@ -85,9 +85,16 @@ jobs:
             apt-get install -y --no-install-recommends lld
           fi
 
+      - name: Pull prebuilt dependencies
+        if: steps.classify.outputs.lane != 'static'
+        working-directory: /var/cache/wn-ci/worktree
+        run: bash scripts/ci-deps.sh pull linux-amd64 || true
+
       - name: Build and test
         if: steps.classify.outputs.lane != 'static'
         working-directory: /var/cache/wn-ci/worktree
+        env:
+          WN_PREBUILT_DEPS: '1'
         run: |
           set -o pipefail
           # ngit retains only the tail of long job logs.

@@ -931,6 +931,7 @@ helper_tests() (
     waiting+=("$!:$1")
   }
   bash "$HERE/tests/build-cache-test.sh"
+  bash "$HERE/tests/ci-deps-test.sh"
   bash "$HERE/tests/odin-report-test.sh"
   bash "$HERE/tests/version-test.sh"
   bash "$HERE/tests/mdk-patches-test.sh"

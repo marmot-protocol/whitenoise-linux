@@ -114,24 +114,12 @@ in the `wn-github-build` Boat environment. Rotate the key before it expires.
 The key stays on GitHub. Each job sends only the settings it needs and copies
 its artifacts back for upload.
 
-Nightly jobs start from the Boat snapshots `wn-github-native`,
-`wn-github-android` and `wn-github-flatpak`. A snapshot holds the SDK, crates,
-Cargo output and other dependency caches, so an unchanged MDK is not compiled
-again. Every native run still runs every test. The Android and Flatpak jobs
-start beside the native job, and signing waits for all three.
+CI jobs run in disposable Boat workers (`--no-snapshots`, `large` size with 8 vCPUs and 16 GB; OpenBSD asks for `xlarge`) or GitHub-hosted runners, pulling two layers of content-addressed artifacts from GHCR (`ghcr.io/marmot-protocol/whitenoise-linux`):
 
-Each job replaces its own snapshot after it succeeds if `DEPS_PIN`, `patches/`,
-an SDK or package recipe, or `svg-decoder/Cargo.lock` changed. The Flatpak job
-also replaces its snapshot when the SDK image it builds in changes. A `develop`
-push that touches those files runs the jobs right away and signs nothing. If a
-snapshot cannot be restored, the job warns and builds from a blank worker.
-Restore times vary by host, so a job starts three workers, keeps the first one
-ready, and deletes the others. If a restored snapshot breaks the build, run the
-workflow by hand with `cold` selected to replace it.
+- **Toolchain images** (`ci-native`, `ci-cross`, `ci-flatpak`), published by `.github/workflows/ci-images.yml` whenever a `Containerfile` changes. Workers pull them by digest and fall back to a local `podman build` only on a miss.
+- **Dependency packs** (`deps-<target>`), published as OCI `.tar.zst` artifacts by `.github/workflows/ci-deps.yml` whenever `DEPS_PIN`, `patches/`, `svg-decoder/`, or dependency recipes change. Each pack holds the compiled third-party outputs (`libmarmot_c.a`, `marmot.h`, `libwn_svg.a`, `wn-translate`, `vcpkg`/NDK prefixes, Flatpak base modules, and staged fonts/emoji). Jobs pull the matching pack via `scripts/ci-deps.sh pull` and fall back to compiling from source on a miss. Every native run still compiles the app and runs every test.
 
-The key needs `snapshot.read` to start from a snapshot and `snapshot.write` to
-replace one. Production releases never use them. Workers use Boat's `large`
-size (8 vCPUs, 16 GB), except OpenBSD, which asks for `xlarge`.
+Both Boat and ngit workers can pull these public GHCR images and dependency packs anonymously without extra credentials.
 
 ## Cross releases for other platforms
 
