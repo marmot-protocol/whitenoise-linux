@@ -241,7 +241,7 @@ jobs:
 
   cross:
     name: Deps ${{ matrix.target }}
-    if: github.repository == 'marmot-protocol/whitenoise-linux' && (inputs.target == '' || inputs.target == matrix.target)
+    if: github.repository == 'marmot-protocol/whitenoise-linux'
     runs-on: ubuntu-24.04
     environment: wn-boat-build
     timeout-minutes: 150
@@ -265,8 +265,12 @@ jobs:
         shell: bash
         env:
           FORCE: ${{ inputs.force }}
+          ONLY_TARGET: ${{ inputs.target }}
         run: |
-          if [[ "$FORCE" != true ]] && bash scripts/ci-deps.sh exists '${{ matrix.target }}'; then
+          if [[ -n "$ONLY_TARGET" && "$ONLY_TARGET" != '${{ matrix.target }}' ]]; then
+            echo "Skipping ${{ matrix.target }} (target filter: $ONLY_TARGET)."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$FORCE" != true ]] && bash scripts/ci-deps.sh exists '${{ matrix.target }}'; then
             echo "Dep pack already exists in GHCR: $(bash scripts/ci-deps.sh ref '${{ matrix.target }}')"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
@@ -306,7 +310,7 @@ jobs:
 
   macos:
     name: Deps ${{ matrix.target }}
-    if: github.repository == 'marmot-protocol/whitenoise-linux' && (inputs.target == '' || inputs.target == matrix.target)
+    if: github.repository == 'marmot-protocol/whitenoise-linux'
     runs-on: macos-15
     timeout-minutes: 120
     strategy:
@@ -322,8 +326,12 @@ jobs:
         id: check
         env:
           FORCE: ${{ inputs.force }}
+          ONLY_TARGET: ${{ inputs.target }}
         run: |
-          if [[ "$FORCE" != true ]] && bash scripts/ci-deps.sh exists '${{ matrix.target }}'; then
+          if [[ -n "$ONLY_TARGET" && "$ONLY_TARGET" != '${{ matrix.target }}' ]]; then
+            echo "Skipping ${{ matrix.target }} (target filter: $ONLY_TARGET)."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$FORCE" != true ]] && bash scripts/ci-deps.sh exists '${{ matrix.target }}'; then
             echo "Dep pack already exists in GHCR: $(bash scripts/ci-deps.sh ref '${{ matrix.target }}')"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi

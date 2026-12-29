@@ -3,6 +3,10 @@
 # Docs: https://gh.io/actions-lockfile
 version: 'v0.0.3'
 workflows:
+    '.github/workflows/ci-deps.yml':
+        - 'actions/checkout@v4'
+    '.github/workflows/ci-images.yml':
+        - 'actions/checkout@v4'
     '.github/workflows/ci.yml':
         - 'actions/checkout@v4'
         - 'actions/download-artifact@v4'
