@@ -170,6 +170,12 @@ SETTINGS_TASKS := [?]Settings_Task {
 	{.Privacy, N_("Back up local data"), "RowBackup", "export data encrypted"},
 	{.Privacy, N_("Export all chats"), "AccountExport", "history markdown attachments"},
 	{.Privacy, N_("Import a backup"), "RowImport", "restore data encrypted"},
+	{
+		.Privacy,
+		N_("Hide content when the window loses focus"),
+		"RowWindowPrivacy",
+		"window privacy app switcher preview screenshot sharing recording",
+	},
 	{.Privacy, N_("See where your data is stored"), "RowLocation", "data folder disk location"},
 	{.Privacy, N_("Share usage and diagnostics"), "RowTelemetry", "privacy telemetry"},
 	{.Advanced, N_("Record audit logs"), "RowAudit", "privacy security files"},
@@ -869,6 +875,8 @@ settings_open_result :: proc(ui: ^Ui_State, client: ^marmot.Client, index: int) 
 		ui.settings_target_focus = "TranslationTarget"
 	case "RowDefaultRetention":
 		ui.settings_target_focus = "DefaultRetention0"
+	case "RowWindowPrivacy":
+		ui.settings_target_focus = "TgWindowPrivacy"
 	case "RowTelemetry":
 		ui.settings_target_focus = "TgTelemetry"
 	case "RowAudit":

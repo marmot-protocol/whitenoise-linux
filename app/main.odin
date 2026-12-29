@@ -481,6 +481,13 @@ Present_Marks :: struct {
 	startup_ready, ready_started, foreground_started: time.Tick,
 }
 
+// Clear the whole render target after overlays, before readback or presentation.
+// Keep the normal layout and worker loop running while the window is covered.
+@(private)
+cover_unfocused_window :: proc(ui: ^Ui_State, focused: bool) {
+	if ui.prefs.hide_when_unfocused && !focused {rl.ClearFrame()}
+}
+
 // Draws and presents a laid-out frame. A window the compositor isn't
 // showing would block the present until it shows again, stalling every
 // drain on this thread, so it is skipped and the idle wait paces the loop.
@@ -508,6 +515,7 @@ present_frame :: proc(
 	video_mark_drawn(render_commands)
 	rl.EndMode2D()
 	local_timing_end(.frame_draw, draw_start)
+	cover_unfocused_window(ui, focused)
 	devctl_draw()
 	// Before EndDrawing: the backbuffer is undefined after present,
 	// and reading it back then crashes inside Mesa on a frame whose
@@ -1390,6 +1398,7 @@ app_main :: proc() {
 					rl.BeginMode2D(rl.Camera2D{zoom = UI_ZOOM})
 					render_nendo(commands)
 					rl.EndMode2D()
+					cover_unfocused_window(&ui, focused)
 					rl.EndDrawing()
 				}
 				if !frame_input {rl.Wait(IDLE_REFRESH_MS)}

@@ -643,6 +643,21 @@ Narrow windows show one view at a time, with full-width chat and contact lists. 
 
 Lock now lives in the status bar (the Chats menu on phones) and in the command palette.
 
+### Window privacy
+
+**Settings > Privacy & storage > Hide content when the window loses focus**
+is off by default. Turn it on to blank the window on its next redraw after
+the desktop reports lost keyboard focus. Returning focus reveals the window
+without a password. Use **Lock now** before stepping away. Notification
+banners and the unread count in the window title are separate.
+
+| Desktop feature | What the setting covers |
+| --- | --- |
+| App-switcher previews | Live thumbnails that update after the redraw show a blank window. A switcher that keeps focus, takes an earlier snapshot or caches a minimized or hidden window can still show chats. |
+| Still screenshots | Not blocked. A screenshot can include anything visible at capture time. |
+| Screen sharing | Not blocked. Switching back to White Noise can show the conversation to viewers. |
+| Recording | Not blocked. Earlier frames remain in the recording and focused frames can be recorded. |
+
 ## Third-party marks
 
 The AI agent icons identify third-party products, not endorsements. Hermes artwork comes from [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent), OpenClaw's mark from [openclaw.ai](https://openclaw.ai), and OpenCode's mark from its [brand assets](https://opencode.ai/brand); their MIT license notices are included in `app/assets/agents/`. Codex uses the OpenAI Blossom from [OpenAI's brand assets](https://openai.com/brand/), and Claude Code uses the Claude mark from its [official documentation](https://code.claude.com/docs/en/overview). Those marks remain the property of OpenAI and Anthropic and are subject to their trademark rules.

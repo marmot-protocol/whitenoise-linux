@@ -342,6 +342,18 @@ DEFAULT_RETENTION_KEYS :: [len(RETENTION_SECS)]string {
 }
 
 settings_storage :: proc(ui: ^Ui_State) {
+	settings_group(tr("Window privacy"))
+	if nendo.box(nendo.id("RowWindowPrivacy"))(settings_box()) {
+		settings_check(
+			"TgWindowPrivacy",
+			ui.prefs.hide_when_unfocused,
+			tr("Hide content when the window loses focus"),
+			tr(
+				"Live previews can show a blank window. Saved previews may still show chats. This does not lock the app or block screenshots, screen sharing or recording.",
+			),
+		)
+	}
+
 	if ui.account_ref != "" {
 		settings_group(tr("Disappearing messages"))
 		if nendo.box(nendo.id("RowDefaultRetention"))(settings_box()) {
@@ -474,6 +486,10 @@ last_backup_line :: proc(ui: ^Ui_State) -> string {
 
 @(private)
 storage_retention :: proc(ui: ^Ui_State, keyboard := "") -> bool {
+	if keyboard == "TgWindowPrivacy" {
+		flip(ui, &ui.prefs.hide_when_unfocused)
+		return true
+	}
 	if ui.account_ref == "" {return false}
 	for key, i in DEFAULT_RETENTION_KEYS {
 		if key != keyboard && (keyboard != "" || !clicked(key)) {continue}
