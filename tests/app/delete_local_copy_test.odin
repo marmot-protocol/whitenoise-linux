@@ -6,6 +6,7 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 import "core:thread"
+import rl "sdlrl"
 
 @(test)
 delete_local_copy_dispatch :: proc(t: ^testing.T) {
@@ -56,7 +57,10 @@ delete_local_copy_dispatch :: proc(t: ^testing.T) {
 
 	ui.archived[0].pending = false
 	ask_delete_local_copy(&ui, ui.archived[0])
-	run_confirm(&ui, client)
+	rl.PushKey(.ENTER, true)
+	handle_confirm(&ui, client)
+	rl.PushKey(.ENTER, false)
+	testing.expect_value(t, ui.confirm.kind, Confirm_Kind.None)
 	if !testing.expect_value(t, len(account_jobs), 1) {return}
 	job := account_jobs[0]
 	testing.expect_value(t, job.kind, Account_Operation.Delete_Conversation)

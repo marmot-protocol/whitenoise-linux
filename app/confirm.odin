@@ -450,7 +450,6 @@ run_confirm :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		save_hidden(ui)
 		load_timeline(client, ui)
 	case .Delete_Local_Copy:
-		if rl.IsKeyPressed(.ENTER) && !clicked("ConfirmGo") {return}
 		if c.account != ui.account_ref {return}
 		for rows in ([2][]Chat_Row_Ui{ui.chats[:], ui.archived[:]}) {
 			for chat in rows {
