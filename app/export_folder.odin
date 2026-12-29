@@ -30,15 +30,32 @@ Folder_Export :: struct {
 }
 
 @(private)
+folder_export_error :: proc(ui: ^Ui_State, message: string) {
+	set_status(ui, message, .Error)
+	ui.folder_export_error = message
+}
+
+@(private)
+folder_export_title :: proc(ui: ^Ui_State, item: ^marmot.Presented_Chat_Row) -> string {
+	members := item.row.archived ? ui.archive_members : ui.chat_members
+	kind, peer := chat_row_identity(item, ui.account_ref, members)
+	if kind == .DIRECT && item.row.pending_confirmation {peer = string(item.presentation.peer_id)}
+	title := chat_row_title(ui, item, kind, peer)
+	return strings.trim(title, " .") == "" ? "chat" : title
+}
+
+@(private)
 start_folder_export :: proc(ui: ^Ui_State, mode: Folder_Export_Mode) {
 	if !FOLDER_EXPORT_SUPPORTED || ui.transcript != nil || ui.account_ref == "" {return}
 	if mode == .Attachments {
 		if ui.selected < 0 || ui.selected >= len(ui.chats) || chat_holds_media(ui.chats[ui.selected]) {return}
 	}
 	if !rl.OpenFolderDialog() {
-		set_status(ui, tr("Close the open folder picker and try again."), .Error)
+		folder_export_error(ui, tr("Close the open folder picker and try again."))
 		return
 	}
+	if ui.banner == ui.folder_export_error {ui.banner = ""}
+	ui.folder_export_error = ""
 	job := new(Transcript_Job)
 	job.result_allocator = reload_allocator()
 	job.account = strings.clone(ui.account_ref)
@@ -92,7 +109,7 @@ folder_export_drain :: proc(ui: ^Ui_State, client: ^marmot.Client, job: ^Transcr
 		path, ready, failed := rl.PickedFolder()
 		if !ready {return}
 		if path == "" {
-			if failed {set_status(ui, tr("Couldn't open the folder picker. Please try again."), .Error)}
+			if failed {folder_export_error(ui, tr("Couldn't open the folder picker. Please try again."))}
 			export_stop(ui)
 			return
 		}
@@ -106,7 +123,7 @@ folder_export_drain :: proc(ui: ^Ui_State, client: ^marmot.Client, job: ^Transcr
 		thread.destroy(job.worker)
 		job.worker = nil
 		if f.failed {
-			set_status(ui, tr("Couldn't finish the export. Check the destination and try again."), .Error)
+			folder_export_error(ui, tr("Couldn't finish the export. Check the destination and try again."))
 			export_stop(ui)
 			return
 		}
@@ -136,8 +153,7 @@ folder_export_drain :: proc(ui: ^Ui_State, client: ^marmot.Client, job: ^Transcr
 			}
 			item := &f.list.rows[f.rows[job.completed]]
 			row := &item.row
-			title := string(row.title)
-			if item.presentation.title.tag == .Literal {title = string(item.presentation.title.body.literal)}
+			title := folder_export_title(ui, item)
 			f.hold_media = row.pending_confirmation || row.self_membership != .MEMBER
 			folder_export_chat(ui, job, string(row.group_id_hex), title)
 		}
@@ -186,7 +202,7 @@ folder_export_worker :: proc(t: ^thread.Thread) {
 }
 
 @(private)
-export_basename :: proc(name: string) -> string {
+export_basename :: proc(name: string, fallback := "attachment") -> string {
 	b := strings.builder_make(context.temp_allocator)
 	for ch in name {
 		if len(b.buf) >= 180 {break}
@@ -197,7 +213,7 @@ export_basename :: proc(name: string) -> string {
 		}
 	}
 	s := strings.trim(strings.to_string(b), " .")
-	if s == "" {return "attachment"}
+	if s == "" {return fallback}
 	return s
 }
 
@@ -241,7 +257,7 @@ folder_export_write :: proc(job: ^Transcript_Job) -> bool {
 			}
 			if f.output == "" {return false}
 		}
-		dir = fmt.aprintf("%s/%04d %s", f.output, job.completed + 1, export_basename(job.title))
+		dir = fmt.aprintf("%s/%04d %s", f.output, job.completed + 1, export_basename(job.title, "chat"))
 		if os.make_directory(dir, {.Read_User, .Write_User, .Execute_User}) != nil {return false}
 		b := strings.builder_make(context.temp_allocator)
 		transcript_md(job, &b)

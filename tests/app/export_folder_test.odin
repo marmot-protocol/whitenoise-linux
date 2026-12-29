@@ -12,6 +12,8 @@ import "core:thread"
 import "core:time"
 
 import marmot "../marmot"
+import "nendo"
+import rl "sdlrl"
 
 @(test)
 folder_export_local_history :: proc(t: ^testing.T) {
@@ -204,4 +206,91 @@ folder_export_offline :: proc(t: ^testing.T) {
 	testing.expect_value(t, f.saved, 4)
 	sync.atomic_store(&f.cancel, true)
 	testing.expect(t, !write(job))
+}
+
+@(test)
+folder_export_titles :: proc(t: ^testing.T) {
+	ui := Ui_State{account_ref = "owner"}
+	ui.nicknames["peer"] = "Friend"
+	defer delete(ui.nicknames)
+	item := marmot.Presented_Chat_Row{row = {conversation_kind = .GROUP}}
+	title := &item.presentation.title
+	title.tag = .Unnamed_Group
+	testing.expect_value(t, folder_export_title(&ui, &item), tr("Unnamed group"))
+	title.tag = .Unavailable_Conversation
+	testing.expect_value(t, folder_export_title(&ui, &item), tr("Unavailable conversation"))
+	title.tag = .Literal
+	title.body.literal = "..."
+	testing.expect_value(t, folder_export_title(&ui, &item), "chat")
+	title.body.literal = ""
+	job := Transcript_Job{title = folder_export_title(&ui, &item)}
+	b := strings.builder_make(context.temp_allocator)
+	transcript_md(&job, &b)
+	testing.expect_value(t, strings.to_string(b), "# chat\n")
+	testing.expect_value(t, export_basename("...", "chat"), "chat")
+	testing.expect_value(t, export_basename("..."), "attachment")
+	title.body.literal = "Profile"
+	item.presentation.peer_id = "peer"
+	testing.expect_value(t, folder_export_title(&ui, &item), "Profile")
+	item.row.conversation_kind = .DIRECT
+	testing.expect_value(t, folder_export_title(&ui, &item), "Friend")
+	item.row.archived = true
+	testing.expect_value(t, folder_export_title(&ui, &item), "Friend")
+}
+
+@(test)
+folder_export_settings :: proc(t: ^testing.T) {
+	if !test_isolated() || !FOLDER_EXPORT_SUPPORTED {return}
+	context.allocator = runtime.default_context().allocator
+	rl.InitWindow(1024, 700, "Export settings")
+	defer rl.CloseWindow()
+	UI_ZOOM, UI_SCALE = 1, 1
+	init_fonts()
+	load_themes()
+	apply_theme(0, 0)
+	set_locale("en")
+	memory: []u8
+	init_layout(&memory, 32768, {1024, 700})
+	defer delete(memory)
+	ui := Ui_State{page = .Settings, selected = -1, account_ref = "local", cache_scanned = true}
+	ui.prefs = default_prefs()
+	ui.prefs.reduce_motion = true
+	g_ui, g_prefs = &ui, &ui.prefs
+	defer {g_ui, g_prefs = nil, nil}
+	testing.expect(t, settings_modal(&ui))
+	for query in ([]string{"export", "chats"}) {
+		clear(&ui.settings_search)
+		append(&ui.settings_search, ..transmute([]u8)query)
+		matches: [len(SETTINGS_TASKS)]int
+		found := false
+		for index in settings_results(&ui, matches[:]) {
+			if SETTINGS_TASKS[index].anchor != "AccountExport" {continue}
+			settings_open_result(&ui, nil, index)
+			found = true
+			break
+		}
+		if !testing.expect(t, found) {return}
+		testing.expect_value(t, ui.settings_section, Settings_Section.Privacy)
+		for _ in 0 ..< 3 {settings_test_frame(&ui)}
+		settings_test_point(nendo.id("ExportAllChats"))
+		testing.expect(t, nendo.pointer_over(nendo.id("AccountExport")))
+	}
+	f := Folder_Export{path = "/tmp"}
+	job := Transcript_Job{folder = &f, total = 3, completed = 1}
+	ui.transcript = &job
+	build_layout(&ui, 0)
+	testing.expect(t, job.presented)
+	testing.expect(t, nendo.element(nendo.id("TranscriptProgressTrack")).found)
+	settings_test_point(nendo.id("TranscriptProgressTrack"))
+	testing.expect(t, nendo.pointer_over(nendo.id("SettingsMain")))
+	ui.transcript = nil
+	for message in ([]string{"picker failed", "write failed"}) {
+		folder_export_error(&ui, message)
+		banner_tick(&ui)
+		build_layout(&ui, 0)
+		testing.expect_value(t, ui.banner, message)
+		testing.expect(t, nendo.element(nendo.id("FolderExportError")).found)
+		settings_test_point(nendo.id("FolderExportError"))
+		testing.expect(t, nendo.pointer_over(nendo.id("SettingsMain")))
+	}
 }

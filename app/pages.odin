@@ -2066,6 +2066,30 @@ chat_row_identity :: proc(
 	return
 }
 
+@(private)
+chat_row_title :: proc(
+	ui: ^Ui_State,
+	presented: ^marmot.Presented_Chat_Row,
+	kind: marmot.Chat_Conversation_Kind,
+	peer: string,
+) -> string {
+	presentation := &presented.presentation
+	title: string
+	switch presentation.title.tag {
+	case .Literal:
+		title = string(presentation.title.body.literal)
+	case .Unnamed_Group:
+		title = tr("Unnamed group")
+	case .Unavailable_Conversation:
+		title = tr("Unavailable conversation")
+	}
+	// MDK presents a DM under its peer's name; your nickname for them wins.
+	if kind == .DIRECT && ui != nil {
+		if nick := ui.nicknames[peer]; len(nick) > 0 {title = nick}
+	}
+	return title
+}
+
 // One marmot chat-list row into a UI row; shared by the rail
 // (chat_list_apply) and the archive page (load_archived) so both render
 // identically (avatar, time, "You:" prefix, delivery tick).
@@ -2089,19 +2113,7 @@ row_to_ui :: proc(
 		   presentation.peer_id != nil {avatar_key = string(presentation.peer_id)}
 		if peer != "" {avatar_key = peer}
 	}
-	title: string
-	switch presentation.title.tag {
-	case .Literal:
-		title = string(presentation.title.body.literal)
-	case .Unnamed_Group:
-		title = tr("Unnamed group")
-	case .Unavailable_Conversation:
-		title = tr("Unavailable conversation")
-	}
-	// MDK presents a DM under its peer's name; your nickname for them wins.
-	if kind == .DIRECT && g_ui != nil {
-		if nick := g_ui.nicknames[avatar_key]; len(nick) > 0 {title = nick}
-	}
+	title := chat_row_title(g_ui, presented, kind, avatar_key)
 	avatar_url, image_hash: string
 	switch presentation.avatar.tag {
 	case .Remote_Image:

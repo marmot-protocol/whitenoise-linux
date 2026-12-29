@@ -447,6 +447,7 @@ settings_storage :: proc(ui: ^Ui_State) {
 	}
 	when FOLDER_EXPORT_SUPPORTED {
 		if ui.account_ref != "" {
+			settings_group(tr("Chat export"))
 			if nendo.box(nendo.id("AccountExport"))(settings_box()) {
 				row_labels(
 					tr("Chat history"),

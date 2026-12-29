@@ -165,6 +165,7 @@ SETTINGS_TASKS := [?]Settings_Task {
 	},
 	{.Privacy, N_("Clear cached attachments"), "RowCache", "media space disk"},
 	{.Privacy, N_("Back up local data"), "RowBackup", "export data encrypted"},
+	{.Privacy, N_("Export all chats"), "AccountExport", "history markdown attachments"},
 	{.Privacy, N_("Import a backup"), "RowImport", "restore data encrypted"},
 	{.Privacy, N_("See where your data is stored"), "RowLocation", "data folder disk location"},
 	{.Privacy, N_("Share usage and diagnostics"), "RowTelemetry", "privacy telemetry"},
@@ -248,6 +249,7 @@ settings_task_available :: proc(ui: ^Ui_State, task: Settings_Task) -> bool {
 	}
 	if (task.anchor == "RowReveal" || task.anchor == "RowExport") &&
 	   !account_local(ui) {return false}
+	if task.anchor == "AccountExport" && (!FOLDER_EXPORT_SUPPORTED || ui.account_ref == "") {return false}
 	if task.anchor == "RowEditProfile" && ui.account_ref == "" {return false}
 	if !settings_available(ui, task.section) {return false}
 	if tap_size() && settings_desktop_only(task.anchor) {return false}
