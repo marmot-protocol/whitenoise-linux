@@ -434,7 +434,7 @@ settings_account :: proc(ui: ^Ui_State) {
 			row_labels(
 				kp_status_line(ui),
 				tr(
-					"Key packages let people invite you. Refresh checks the app's default relays for published copies.",
+					"Key packages let people invite you. Publish sends yours to your outbox relays. Refresh looks there for copies. If no outbox relay is usable, both try the app's default relays.",
 				),
 			)
 			if nendo.box(nendo.id("KpStatusActions"))(

@@ -82,6 +82,19 @@ keys_package_layout :: proc(t: ^testing.T) {
 			for _ in 0 ..< 3 {anim_tick(1.0 / 60); build_layout(&ui, 0)}
 			settings_resolve_scroll(&ui)
 			commands := build_layout(&ui, 0)
+			if locale == "en" {
+				lines: [dynamic]string
+				defer delete(lines)
+				for command in commands {
+					if command.kind == .Text {
+						append(&lines, strings.trim_space(command.text.text))
+					}
+				}
+				text := strings.join(lines[:], " ", context.temp_allocator)
+				testing.expect(t, strings.contains(text, "Publish sends yours to your outbox relays"))
+				testing.expect(t, strings.contains(text, "Refresh looks there for copies"))
+				testing.expect(t, strings.contains(text, "both try the app's default relays"))
+			}
 			location_lines := keys_check_package_row(t, commands, ui.kp_list[0], locale)
 			copy := nendo.element(nendo.id("KpCopy", nendo.id(ui.kp_list[0].id).id))
 			row := nendo.element(nendo.id("KpRow", 0))
