@@ -20,43 +20,6 @@ fixed_width_text :: proc(
 	return {f32(len(text)) * 10, 16}
 }
 
-// A full element hash map must reuse the slots its pruned items freed,
-// and an id attached to a reused slot must still resolve.
-@(test)
-layout_hash_map_reuses_slots :: proc(t: ^testing.T) {
-	sync.lock(&nendo_test_mutex)
-	defer sync.unlock(&nendo_test_mutex)
-	previous := nendo.current_context()
-	nendo.set_context(nil)
-	nendo.set_max_element_count(64)
-	memory := make([]u8, int(nendo.min_memory_size()))
-	defer {
-		nendo.set_context(nil)
-		nendo.set_max_element_count(32768)
-		nendo.set_context(previous)
-		delete(memory)
-	}
-	errors := 0
-	nendo.init(memory, {800, 600}, {handler = count_layout_error, user_data = &errors})
-
-	// Two generations fill the map. Later frames must reuse freed slots.
-	for frame in 0 ..< 20 {
-		nendo.begin()
-		for i in 0 ..< (frame < 2 ? 31 : 30) {
-			if nendo.box(nendo.id("Row", u32(frame * 31 + i)))({}) {}
-		}
-		if frame >= 2 {
-			anchor := nendo.id("Row", u32(frame * 31))
-			if nendo.box(nendo.id("Floating"))(
-			{floating = {parent = anchor.id, attach_to = .Element}},
-			) {}
-		}
-		nendo.end(0)
-	}
-	testing.expect_value(t, errors, 0)
-	testing.expect(t, nendo.element(nendo.id("Floating")).found)
-}
-
 @(test)
 layout_refresh_pointer_hits :: proc(t: ^testing.T) {
 	sync.lock(&nendo_test_mutex)
@@ -120,6 +83,43 @@ layout_refresh_pointer_hits :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect_value(t, errors, 0)
+}
+
+// A full element hash map must reuse the slots its pruned items freed,
+// and an id attached to a reused slot must still resolve.
+@(test)
+layout_hash_map_reuses_slots :: proc(t: ^testing.T) {
+	sync.lock(&nendo_test_mutex)
+	defer sync.unlock(&nendo_test_mutex)
+	previous := nendo.current_context()
+	nendo.set_context(nil)
+	nendo.set_max_element_count(64)
+	memory := make([]u8, int(nendo.min_memory_size()))
+	defer {
+		nendo.set_context(nil)
+		nendo.set_max_element_count(32768)
+		nendo.set_context(previous)
+		delete(memory)
+	}
+	errors := 0
+	nendo.init(memory, {800, 600}, {handler = count_layout_error, user_data = &errors})
+
+	// Two generations fill the map. Later frames must reuse freed slots.
+	for frame in 0 ..< 20 {
+		nendo.begin()
+		for i in 0 ..< (frame < 2 ? 31 : 30) {
+			if nendo.box(nendo.id("Row", u32(frame * 31 + i)))({}) {}
+		}
+		if frame >= 2 {
+			anchor := nendo.id("Row", u32(frame * 31))
+			if nendo.box(nendo.id("Floating"))(
+			{floating = {parent = anchor.id, attach_to = .Element}},
+			) {}
+		}
+		nendo.end(0)
+	}
+	testing.expect_value(t, errors, 0)
+	testing.expect(t, nendo.element(nendo.id("Floating")).found)
 }
 
 // Most rows only clip their preview; the second can also scroll sideways.
