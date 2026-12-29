@@ -903,6 +903,7 @@ Ui_State :: struct {
 	gs_cursor_group:                       string,
 	gs_picker:                             u32, // 0 closed, 1 chats, 2 known senders, 3 attachments
 	gs_resume, gs_jump_pending:            bool,
+	exhausted_pin:                         Message_Pin, // borrows IDs from prefs until unpin
 	jump_id:                               string, // message id to center after next layout
 	jump_group:                            string,
 	tl_has_more:                           bool, // last timeline page had older messages beyond the limit

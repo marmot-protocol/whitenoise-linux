@@ -406,6 +406,7 @@ timeline_clear_content :: proc(ui: ^Ui_State) {
 	event_data_close(&ui.event_data)
 	append(&retired_messages, ..ui.messages[:])
 	clear(&ui.messages)
+	ui.exhausted_pin = {}
 	messages_rebind(ui)
 	sel_clear(ui)
 }

@@ -30,6 +30,7 @@ message_pin_key :: proc(ui: ^Ui_State, msg: Msg_Ui) -> string {
 message_unpin :: proc(ui: ^Ui_State, key: string) {
 	if key not_in ui.prefs.message_pins {return}
 	owned, pin := delete_key(&ui.prefs.message_pins, key)
+	if ui.exhausted_pin == pin {ui.exhausted_pin = {}}
 	delete(owned); delete(pin.group); delete(pin.id)
 	ui.settings_dirty = true
 }
@@ -63,6 +64,7 @@ message_pin_preview :: proc(ui: ^Ui_State, pin: Message_Pin) -> (label: string, 
 	if ui.gs_jump_pending && ui.jump_id == pin.id && ui.jump_group == pin.group {
 		return tr("Looking for pinned message…"), false
 	}
+	if ui.exhausted_pin == pin {return tr("Message unavailable"), false}
 	if ui.timeline_loading || ui.tl_has_more || ui.tl_has_after {
 		return tr("Go to pinned message"), true
 	}

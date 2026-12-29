@@ -6,6 +6,7 @@ import "core:fmt"
 import "core:strings"
 import "core:testing"
 import "core:text/edit"
+import "core:time"
 
 import marmot "../marmot"
 import "nendo"
@@ -47,8 +48,10 @@ message_pin_scope :: proc(t: ^testing.T) {
 	ui.selected, ui.account_ref = 0, "second"
 	testing.expect(t, message_pin_key(&ui, msg^) not_in ui.prefs.message_pins)
 	ui.account_ref = "first"
+	ui.exhausted_pin = pin
 	msg.id = "two"
 	message_pin_toggle(&ui, msg^)
+	testing.expect(t, ui.exhausted_pin == {})
 	testing.expect_value(t, ui.prefs.message_pins["first:camp"].id, "two")
 	message_pin_toggle(&ui, msg^)
 	testing.expect_value(t, len(ui.prefs.message_pins), 0)
@@ -66,7 +69,7 @@ message_pin_layout :: proc(t: ^testing.T) {
 	init_layout(&memory, 32768, {1024, 700})
 	defer delete(memory)
 	ui := Ui_State{
-		account_ref = "fixture", messages_account = "fixture", messages_group = "camp",
+		account_ref = "fixture", messages_account = strings.clone("fixture"), messages_group = strings.clone("camp"),
 		page = .Chats, prefs = default_prefs(), row_menu = -1, member_menu = -1, selected_contact = -1,
 	}
 	ui.prefs.reduce_motion = true
@@ -138,7 +141,26 @@ message_pin_layout :: proc(t: ^testing.T) {
 	testing.expect(t, handle_message_pin(&ui, &client) && gs_seek_jump(&ui))
 	testing.expect(t, job.request == .Older && ui.jump_id == "event-7")
 	ui.timeline_paging = false
-	ui.messages[7].id, ui.messages[7].thread_of = "event-7", "event-1"
+	ui.tl_has_more, ui.tl_has_after = false, true
+	testing.expect(t, !gs_seek_jump(&ui))
+	jump_clear(&ui)
+	pin := ui.prefs.message_pins["fixture:camp"]
+	label, available := message_pin_preview(&ui, pin)
+	testing.expect(t, !available && label == tr("Message unavailable"))
+	handle_chat(&ui, &client)
+	testing.expect(t, ui.jump_id == "" && !ui.gs_jump_pending && !ui.timeline_loading)
+
+	rows := [?]marmot.Timeline_Message_Record {
+		{kind = 9, message_id_hex = "new", plaintext = "New route", timeline_at = 31},
+	}
+	page := marmot.Timeline_Page {
+		messages = raw_data(rows[:]), messages_len = len(rows), has_more_before = true,
+	}
+	timeline_apply(nil, &ui, &page, live_at = time.tick_now())
+	_, available = message_pin_preview(&ui, pin)
+	testing.expect(t, available && ui.exhausted_pin == {})
+	testing.expect(t, handle_message_pin(&ui, &client) && ui.gs_jump_pending)
+	append(&ui.messages, Msg_Ui{id = "event-7", group = "camp", thread_of = "event-1"})
 	testing.expect(t, gs_seek_jump(&ui) && thread_cur(&ui) == "event-1")
 	testing.expect(t, !gs_seek_jump(&ui) && ui.gs_flash_id == "event-7")
 	point(nendo.id("PinRemove"))
