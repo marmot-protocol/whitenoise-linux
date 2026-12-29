@@ -36,6 +36,7 @@ auth_cancel :: proc(ui: ^Ui_State) -> bool {
 		return true
 	}
 	auth_job.cancelled = true
+	if auth_job.setup_waiting {import_resume(auth_job, .Cancel); return true}
 	// Ends the signer's prompt, or the login's pending signatures.
 	if auth_job.method == .Local {marmot.local_signer_cancel_all()}
 	if auth_job.session == nil {return true}
@@ -163,6 +164,13 @@ login_activated :: proc(id: string, key: Control_Key) -> bool {
 	return (key == .Pressed && kb_focus == id) || clicked(id)
 }
 
+@(private)
+forget_import_input :: proc(ui: ^Ui_State) {
+	rl.ClearMatchingClipboard(string(ui.login_input[:]))
+	editor_forget(ui)
+	session_buffer_forget(&ui.login_input)
+}
+
 handle_login :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	for item, i in nip46_accounts {
 		if mouse_released() &&
@@ -257,6 +265,29 @@ handle_login :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if auth_job != nil {
 		if clicked("LoginCancel") || rl.IsKeyPressed(.ESCAPE) {
 			auth_cancel(ui)
+			return
+		}
+		if auth_job.setup_waiting {
+			choice := import_choice(auth_job.setup)
+			order := [?]string{"ImportContinue", "ImportRetry", "LoginCancel"}
+			count := 0
+			for id in order {
+				if !nendo.element(nendo.id(id)).found {continue}
+				order[count] = id
+				count += 1
+			}
+			action := control_keys(order[:count])
+			if action == .Moved {onboard_reveal_field("LoginCard", kb_focus)}
+			visible := auth_job.consent_rect.width > 0 && auth_job.consent_rect.height > 0
+			if choice.command != .Blocked &&
+			   (consent_clicked(auth_job, nendo.id("ImportContinue"), .Enabled) ||
+				    (action == .Pressed && kb_focus == "ImportContinue" && visible)) {
+				import_resume(auth_job, choice.command)
+			} else if choice.retry && login_activated("ImportRetry", action) {
+				import_resume(auth_job, .Retry)
+			} else if action == .Pressed && kb_focus == "LoginCancel" {
+				auth_cancel(ui)
+			}
 			return
 		}
 		if auth_job.reviewing && (clicked("LoginAllow") || rl.IsKeyPressed(.ENTER)) {auth_allow()}
@@ -393,8 +424,12 @@ handle_login :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 
 	if submitted && len(ui.login_input) > 0 {
 		login_input_error = false
-		if ui.login_method ==
-		   .Import {start_auth(ui, client, string(ui.login_input[:]), .Import)} else {start_remote_auth(ui, client, ui.login_method, string(ui.login_input[:]))}
+		if ui.login_method == .Import {
+			start_auth(ui, client, string(ui.login_input[:]), .Import)
+			if auth_job != nil {forget_import_input(ui)}
+		} else {
+			start_remote_auth(ui, client, ui.login_method, string(ui.login_input[:]))
+		}
 	}
 }
 

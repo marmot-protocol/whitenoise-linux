@@ -1526,6 +1526,16 @@ GetMouseClicks :: proc() -> int {
 	return int(state.m_clicks)
 }
 
+ClearMatchingClipboard :: proc(secret: string) {
+	if secret == "" {return}
+	clip := sdl.GetClipboardText()
+	if clip == nil {return}
+	defer sdl.free(clip)
+	text := string(cstring(clip))
+	defer mem.zero_slice(transmute([]u8)text)
+	if strings.trim_space(text) == secret {sdl.SetClipboardText("")}
+}
+
 GetClipboardText :: proc() -> cstring {
 	return cstring(sdl.GetClipboardText())
 }

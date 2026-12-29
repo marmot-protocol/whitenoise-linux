@@ -1747,6 +1747,64 @@ Group_Member_Record_List :: struct {
 	len:   uint,
 }
 
+Onboarding_Step :: enum u32 {
+	Profile, Follows, Relays, Inbox_Relays, Single_Device, Key_Package,
+}
+
+Onboarding_Action :: enum i32 {
+	Retry, Continue_Without, Use_Recommended_Relays, Edit_Relays, Edit_Profile,
+	Edit_Follows, Approve_Repair, Cancel_Repair, Reconnect_Signer, Edit_Discovery_Relays,
+	Continue_Anyway, Cancel_Onboarding, Remove_Unusable_Relays,
+}
+
+Onboarding_State :: struct {
+	step: Onboarding_Step,
+	status: enum i32 {Pending, Checking, Passed, Needs_Input, Retryable_Failure, Waiting_For_Signer, Skipped},
+	findings: rawptr,
+	findings_len: uint,
+	actions: [^]Onboarding_Action,
+	actions_len: uint,
+	has_checked_at: bool,
+	checked_at: u64,
+}
+
+Onboarding_Proposal :: struct {
+	step: Onboarding_Step,
+	revision: u64,
+	previous_event_id: cstring,
+	read_relays: [^]cstring,
+	read_relays_len: uint,
+	write_relays: [^]cstring,
+	write_relays_len: uint,
+	profile, follows, relay_repair: rawptr,
+	inconclusive: bool,
+}
+
+Onboarding_Notice :: struct {
+	discovery: enum i32 {None_Found, Other_Installation_Possible, Unknown},
+	other_packages: rawptr,
+	other_packages_len: uint,
+	discovery_complete, has_acknowledged_at: bool,
+	acknowledged_at: u64,
+}
+
+Onboarding_Snapshot :: struct {
+	account_id_hex, recovery_epoch: cstring,
+	revision: u64,
+	ready: bool,
+	steps: [^]Onboarding_State,
+	steps_len: uint,
+	proposal: ^Onboarding_Proposal,
+	single_device_notice: ^Onboarding_Notice,
+	cancellation_pending: bool,
+	created_inbox_list: rawptr,
+}
+
+#assert(size_of(Onboarding_State) == 56)
+#assert(size_of(Onboarding_Proposal) == 88)
+#assert(size_of(Onboarding_Notice) == 40)
+#assert(size_of(Onboarding_Snapshot) == 80)
+
 Account_Summary :: struct {
 	label:            cstring,
 	account_id_hex:   cstring,
@@ -2468,6 +2526,18 @@ foreign lib {
 
 	// Empty inbox_relays declares default_relays as the kind-10050 list too.
 	create_identity :: proc(client: ^Client, default_relays: [^]cstring, default_relays_len: uint, bootstrap_relays: [^]cstring, bootstrap_relays_len: uint, inbox_relays: [^]cstring, inbox_relays_len: uint, selected_relays_only: u8, out: ^^Account_Summary) -> Status ---
+	begin_onboarding :: proc(client: ^Client, nsec: cstring, defaults: [^]cstring, defaults_len: uint, discovery: [^]cstring, discovery_len: uint, inbox: [^]cstring, inbox_len: uint, out: ^^Onboarding_Snapshot) -> Status ---
+	onboarding_snapshot :: proc(client: ^Client, account: cstring, out: ^^Onboarding_Snapshot) -> Status ---
+	run_onboarding :: proc(client: ^Client, account: cstring, out: ^^Onboarding_Snapshot) -> Status ---
+	retry_onboarding_step :: proc(client: ^Client, account: cstring, step: Onboarding_Step, out: ^^Onboarding_Snapshot) -> Status ---
+	continue_onboarding_without :: proc(client: ^Client, account: cstring, step: Onboarding_Step, out: ^^Onboarding_Snapshot) -> Status ---
+	propose_onboarding_recommended_relays :: proc(client: ^Client, account: cstring, step: Onboarding_Step, out: ^^Onboarding_Snapshot) -> Status ---
+	approve_onboarding_repair :: proc(client: ^Client, account: cstring, revision: u64, out: ^^Onboarding_Snapshot) -> Status ---
+	approve_onboarding_repair_in_epoch :: proc(client: ^Client, account: cstring, revision: u64, epoch: cstring, out: ^^Onboarding_Snapshot) -> Status ---
+	acknowledge_onboarding_single_device :: proc(client: ^Client, account: cstring, revision: u64, out: ^^Onboarding_Snapshot) -> Status ---
+	acknowledge_onboarding_single_device_in_epoch :: proc(client: ^Client, account: cstring, revision: u64, epoch: cstring, out: ^^Onboarding_Snapshot) -> Status ---
+	cancel_onboarding :: proc(client: ^Client, account: cstring) -> Status ---
+	onboarding_snapshot_free :: proc(snapshot: ^Onboarding_Snapshot) ---
 	login :: proc(client: ^Client, identity: cstring, default_relays: [^]cstring, default_relays_len: uint, bootstrap_relays: [^]cstring, bootstrap_relays_len: uint, inbox_relays: [^]cstring, inbox_relays_len: uint, selected_relays_only: u8, out: ^^Account_Summary) -> Status ---
 }
 

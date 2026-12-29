@@ -2389,6 +2389,7 @@ Auth_Stage :: enum u32 {
 	Prepare_Code,
 	Connect_Signer,
 	Sign_In,
+	Check_Setup,
 	Save_Signer,
 	Create_Account,
 	Upload_Photo,
@@ -2421,6 +2422,9 @@ Auth_Job :: struct {
 	pic_url:                   string,
 	profile_confirmed:         bool,
 	err:                       string, // "" = it worked
+	setup: ^marmot.Onboarding_Snapshot,
+	setup_waiting: bool,
+	setup_command: Import_Command,
 	first_import:              bool,
 	unlinked_target:           string,
 	refused_unlinked:          bool,
@@ -2459,6 +2463,7 @@ auth_stop :: proc() {
 }
 
 auth_job_free :: proc(job: ^Auth_Job) {
+	if job.setup != nil {marmot.onboarding_snapshot_free(job.setup)}
 	if job.previous_session != nil {nip46_account_free(job.previous_session)}
 	if job.session != nil {marmot.nip46_free(job.session)}
 	nip46_state_free(&job.signer_state)
@@ -2507,26 +2512,7 @@ auth_worker :: proc(t: ^thread.Thread) {
 	// marmot's last_error is thread-local, so the message is built here.
 	switch job.method {
 	case .Import:
-		before: ^marmot.Account_Summary_List
-		known := marmot.list_accounts(job.client, &before) == .OK
-		auth_stage_set(job, .Sign_In)
-		hex, status, detail := import_identity_blocking(job.client, job.nsec)
-		job.hex = hex
-		if status != .OK {
-			job.err = strings.clone(
-				tr("Couldn't sign in with that key. Double-check it and try again."),
-			)
-			auth_check_unlinked(job, status, detail)
-		} else if known {
-			job.first_import = true
-			if before != nil {
-				for row in before.items[:before.len] {
-					if string(row.account_id_hex) == hex {job.first_import = false; break}
-				}
-			}
-		}
-		delete(detail)
-		if before != nil {marmot.account_summary_list_free(before)}
+		import_setup_worker(job)
 	case .Create:
 		if job.starter_phase == .Prepare {
 			prepare_starter(job)
@@ -2615,7 +2601,7 @@ auth_unlinked_target :: proc(
 	return match
 }
 
-@(private = "file")
+@(private)
 auth_check_unlinked :: proc(job: ^Auth_Job, status: marmot.Status, detail: string) {
 	if status != .ACCOUNT_UNLINKED {return}
 	job.refused_unlinked = true
@@ -2807,6 +2793,17 @@ start_auth :: proc(
 	thread.start(auth_thread)
 }
 
+@(private)
+import_resume :: proc(job: ^Auth_Job, command: Import_Command) {
+	job.setup_waiting = false
+	job.setup_command = command
+	job.consent_rect = {}
+	job.consent_pressed = false
+	auth_thread = thread.create(auth_worker)
+	auth_thread.data = job
+	thread.start(auth_thread)
+}
+
 // "Allow and connect" on the review step: approve and connect on the worker.
 auth_allow :: proc() {
 	if auth_job == nil || !auth_job.reviewing {
@@ -2877,6 +2874,23 @@ drain_auth :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if job.err != "" && job.previous_session != nil && local_signer_find(job.hex) == nil {
 		append(&nip46_accounts, job.previous_session)
 		job.previous_session = nil
+	}
+	if job.setup != nil && !job.setup.ready {
+		if job.setup_command == .Cancel {
+			auth_job = nil
+			defer auth_job_free(job)
+			if job.err != "" {ui.login_error = strings.clone(job.err)}
+			return
+		}
+		if job.cancelled || job.err != "" {
+			job.cancelled = true
+			import_resume(job, .Cancel)
+			return
+		}
+		kb_focus = ""
+		job.setup_waiting = true
+		if scroll := nendo.scroll(nendo.id("LoginCard")); scroll.found {scroll.position.y = 0}
+		return
 	}
 	if job.cancelled && job.session == nil {
 		auth_job = nil

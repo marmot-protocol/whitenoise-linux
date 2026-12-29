@@ -1073,6 +1073,15 @@ accounts_adopt :: proc(
 			   (summary.unlinked || !summary.local_signing || summary.external_signing) {continue}
 			if device := ui.devices.profiles[hex];
 			   device != nil && (device.revoked || device.unlink_check) {continue}
+			// Interactive import persists before it can receive messages. After
+			// an interrupted setup, entering the same key resumes the checkpoint.
+			if client != nil && summary.local_signing && !summary.running && !summary.signed_out {
+				setup: ^marmot.Onboarding_Snapshot
+				status := marmot.onboarding_snapshot(client, summary.account_id_hex, &setup)
+				pending := status != .OK || (setup != nil && (!setup.ready || setup.cancellation_pending))
+				if setup != nil {marmot.onboarding_snapshot_free(setup)}
+				if pending {continue}
+			}
 			row: Account_Row_Ui
 			if prev, ok := previous[hex]; ok {
 				row, prev^ = prev^, {}
