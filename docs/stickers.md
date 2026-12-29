@@ -6,6 +6,8 @@
 
 Stickers live in the composer's emoji picker. Packs come from MDK and sync through your relays, while your own stickers are a Linux extension.
 
+When you open Stickers, Linux syncs your list and adds White Noise Originals and Marmot from the White Noise relays. If a pack is unavailable, Linux tries again on a later sync. Once this device has seen a pack installed for your account, removing it keeps it off your list. You can still add it again by hand.
+
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../assets/docs/stickers-paths-narrow-dark.svg">
   <source media="(max-width: 600px)" srcset="../assets/docs/stickers-paths-narrow-light.svg">

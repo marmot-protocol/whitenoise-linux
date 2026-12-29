@@ -26,11 +26,17 @@ Sticker_Control :: enum {
 }
 
 @(private)
-sticker_control :: proc(id: string, index: u32, label: string, style := Sticker_Control.Normal) {
+sticker_control :: proc(
+	id: string,
+	index: u32,
+	label: string,
+	style := Sticker_Control.Normal,
+	pad: u16 = 10,
+) {
 	if nendo.box(nendo.id(id, index))(
 	{
 		height = nendo.fixed(tap_size() ? tap_min() : 34),
-		padding = {left = 10, right = 10},
+		padding = {left = pad, right = pad},
 		align = {y = .Center},
 		color = style == .Primary ? ACCENT : style == .Selected ? SELECTED : hovered() ? HOVER : ROW_BG,
 		radius = rr(7),
@@ -273,7 +279,23 @@ sticker_tile :: proc(
 }
 
 @(private)
+sticker_pack_tabs :: proc(ui: ^Ui_State) {
+	for pack, i in ui.sticker_packs {
+		sticker_control(
+			"StickerPack",
+			u32(i),
+			pack.title,
+			ui.sticker_filter == pack.coordinate ? .Selected : .Normal,
+		)
+	}
+}
+
+@(private)
 sticker_picker :: proc(ui: ^Ui_State, size: nendo.Dimensions) {
+	show_packs := thread_cur(ui) == "" && len(ui.sticker_packs) > 0
+	// Keep the single scrolling strip on short screens to leave room for tiles.
+	separate := show_packs && size.height >= (tap_size() ? 440 : 360)
+	filter_pad: u16 = size.width < 320 ? 4 : 10
 	if nendo.box(nendo.id("StickerPacks"))(
 	{
 		width = nendo.grow(),
@@ -289,18 +311,31 @@ sticker_picker :: proc(ui: ^Ui_State, size: nendo.Dimensions) {
 			0,
 			tr("Recent"),
 			ui.sticker_filter == "recent" ? .Selected : .Normal,
+			filter_pad,
 		)
 		sticker_control(
 			"StickerPersonal",
 			0,
 			tr("Your stickers"),
 			ui.sticker_filter == "personal" ? .Selected : .Normal,
+			filter_pad,
 		)
-		if thread_cur(ui) == "" {
-			for pack, i in ui.sticker_packs {sticker_control("StickerPack", u32(i), pack.title, ui.sticker_filter == pack.coordinate ? .Selected : .Normal)}
-		}
+		if show_packs && !separate {sticker_pack_tabs(ui)}
 	}
 	scrollbar(nendo.id("StickerPacks"), 13)
+	if separate {
+		if nendo.box(nendo.id("StickerPackTabs"))(
+		{
+			width = nendo.grow(),
+			height = nendo.fixed(tap_size() ? tap_min() : 34),
+			gap = 6,
+			clip = {x = true, scroll = true},
+		},
+		) {
+			sticker_pack_tabs(ui)
+		}
+		scrollbar(nendo.id("StickerPackTabs"), 13)
+	}
 	if nendo.box(nendo.id("PickerSearch"))(
 	{
 		width = nendo.grow(),
