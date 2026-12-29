@@ -12,11 +12,14 @@ import "core:time"
 import sdl "vendor:sdl3"
 
 @(private)
+LOGIN_SCAN_AVAILABLE :: ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android
+
+@(private)
 Login_Scan :: struct {
-	worker: ^thread.Thread,
-	cancel: bool,
-	error:  string,
-	key:    [63]u8,
+	state:    enum {Running, Cancelled, Done},
+	approved: bool,
+	error:    string,
+	key:      [63]u8,
 }
 
 // Optional Linux runtime dependency. Only the QR decoder is enabled; never
@@ -93,22 +96,42 @@ scan_luma :: proc(job: ^Login_Scan, z: ^Scan_Library, pixels: []u8, w, h: int) -
 	return true
 }
 
+// A retry can start before the cancelled camera has finished closing.
 @(private = "file")
-login_scan_worker :: proc(t: ^thread.Thread) {
+login_camera_mutex: sync.Mutex
+
+@(private)
+login_scan_complete :: proc(job: ^Login_Scan) {
+	// The side that arrives second owns disposal. Never touch a published result.
+	if sync.atomic_exchange(&job.state, .Done) == .Cancelled {
+		crypto.zero_explicit(&job.key, len(job.key))
+		free(job)
+	}
+}
+
+@(private = "file")
+login_scan_worker :: proc(job: ^Login_Scan) {
+	context.allocator = reload_allocator()
 	defer free_all(context.temp_allocator)
 	defer frame_wake()
-	job := (^Login_Scan)(t.data)
+	defer login_scan_complete(job)
+	sync.lock(&login_camera_mutex)
+	defer sync.unlock(&login_camera_mutex)
+	if sync.atomic_load(&job.state) == .Cancelled {return}
 	z: Scan_Library
 	if !scan_library_open(&z) {
 		job.error = N_("Scanning needs libzbar.so.0. Install ZBar or paste your key.")
 		return
 	}
 	defer dynlib.unload_library(z.__handle)
+	if !sdl.InitSubSystem(sdl.INIT_CAMERA) {return}
+	defer sdl.QuitSubSystem(sdl.INIT_CAMERA)
+	if sync.atomic_load(&job.state) == .Cancelled {return}
 	count: i32
 	ids := sdl.GetCameras(&count)
 	if ids == nil {return}
 	defer sdl.free(ids)
-	if count < 1 || sync.atomic_load(&job.cancel) {return}
+	if count < 1 || sync.atomic_load(&job.state) == .Cancelled {return}
 	W, H :: 640, 480
 	spec := sdl.CameraSpec {
 		width = W, height = H, format = .IYUV, colorspace = .BT601_LIMITED,
@@ -121,9 +144,15 @@ login_scan_worker :: proc(t: ^thread.Thread) {
 	defer delete(pixels)
 	defer crypto.zero_explicit(raw_data(pixels), len(pixels))
 	start := time.tick_now()
-	for !sync.atomic_load(&job.cancel) && time.tick_since(start) < 30 * time.Second {
-		if sdl.GetCameraPermissionState(camera) == .DENIED {return}
+	for sync.atomic_load(&job.state) == .Running && time.tick_since(start) < 30 * time.Second {
 		time.sleep(80 * time.Millisecond)
+		if sync.atomic_load(&job.state) == .Cancelled {return}
+		switch sdl.GetCameraPermissionState(camera) {
+		case .DENIED:  return
+		case .PENDING: continue
+		case .APPROVED:
+			if !sync.atomic_exchange(&job.approved, true) {frame_wake()}
+		}
 		frame := sdl.AcquireCameraFrame(camera, nil)
 		if frame == nil {continue}
 		defer sdl.ReleaseCameraFrame(camera, frame)
@@ -142,19 +171,21 @@ login_scan_worker :: proc(t: ^thread.Thread) {
 login_scan_start :: proc(ui: ^Ui_State) {
 	login_show = false
 	kb_focus = ""
-	error := N_("Camera unavailable. Check camera access or paste your key.")
-	if !sdl.InitSubSystem(sdl.INIT_CAMERA) {
-		delete(ui.login_error)
-		ui.login_error = strings.clone(tr(error))
-		login_input_error = true
-		return
-	}
 	job := new(Login_Scan)
-	job.error = error
-	job.worker = thread.create(login_scan_worker)
-	job.worker.data = job
+	job.error = N_("Camera unavailable. Check camera access or paste your key.")
 	ui.login_scan = job
-	thread.start(job.worker)
+	append(&send_threads, thread.create_and_start_with_poly_data(job, login_scan_worker))
+}
+
+@(private)
+login_scan_focus_lost :: proc(job: ^Login_Scan, focused: bool) -> bool {
+	// A permission prompt can temporarily take focus from the import window.
+	return !focused && sync.atomic_load(&job.approved)
+}
+
+@(private)
+login_scan_done :: proc(job: ^Login_Scan) -> bool {
+	return sync.atomic_load(&job.state) == .Done
 }
 
 @(private)
@@ -176,11 +207,9 @@ login_scan_finish :: proc(ui: ^Ui_State, job: ^Login_Scan, accept: bool) {
 login_scan_stop :: proc(ui: ^Ui_State, accept := false) {
 	job := ui.login_scan
 	if job == nil {return}
-	sync.atomic_store(&job.cancel, true)
-	thread.join(job.worker)
-	thread.destroy(job.worker)
-	sdl.QuitSubSystem(sdl.INIT_CAMERA)
-	login_scan_finish(ui, job, accept)
-	free(job)
 	ui.login_scan = nil
+	if sync.atomic_exchange(&job.state, .Cancelled) == .Done {
+		login_scan_finish(ui, job, accept)
+		free(job)
+	}
 }

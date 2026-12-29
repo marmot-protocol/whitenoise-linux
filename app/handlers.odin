@@ -267,12 +267,12 @@ handle_login :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		return // a sign-in is in flight; the pane shows its progress
 	}
 
-	when ODIN_OS == .Linux {
+	when LOGIN_SCAN_AVAILABLE {
 		if ui.login_scan != nil {
 			if clicked("LoginScanCancel") || rl.IsKeyPressed(.ESCAPE) || rl.IsKeyPressed(.ENTER) {
 				login_scan_stop(ui)
-			} else if thread.is_done(ui.login_scan.worker) {
-				login_scan_stop(ui, true)
+			} else if login_scan_done(ui.login_scan) {
+				login_scan_stop(ui, !login_scan_focus_lost(ui.login_scan, rl.IsWindowFocused()))
 			}
 			return
 		}

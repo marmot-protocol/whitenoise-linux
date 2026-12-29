@@ -25,7 +25,7 @@ login_scan_accepts_only_nsec :: proc(t: ^testing.T) {
 
 @(test)
 login_scan_synthetic_frame :: proc(t: ^testing.T) {
-	when ODIN_OS != .Linux {return}
+	when !LOGIN_SCAN_AVAILABLE {return}
 	z: Scan_Library
 	loaded := scan_library_open(&z)
 	defer {if loaded {dynlib.unload_library(z.__handle)}}
@@ -77,5 +77,37 @@ login_scan_discards_late_result :: proc(t: ^testing.T) {
 		if accept {ui.login_method = .Bunker}
 		login_scan_finish(&ui, &job, accept)
 		testing.expect(t, job.key == {} && string(ui.login_input[:]) == "draft")
+	}
+}
+
+@(test)
+login_scan_permission_focus :: proc(t: ^testing.T) {
+	job: Login_Scan
+	testing.expect(t, !login_scan_focus_lost(&job, false), "permission prompt may take focus")
+	job.approved = true
+	testing.expect(t, !login_scan_focus_lost(&job, true))
+	testing.expect(t, login_scan_focus_lost(&job, false))
+}
+
+@(test)
+login_scan_cancel_order :: proc(t: ^testing.T) {
+	ui := Ui_State{login_method = .Import}
+	append(&ui.login_input, "draft")
+	defer session_buffer_forget(&ui.login_input)
+	for worker_first in ([]bool{false, true}) {
+		job := new(Login_Scan)
+		job.key[0] = 42
+		ui.login_scan = job
+		if worker_first {
+			login_scan_complete(job)
+			testing.expect(t, login_scan_done(job))
+		}
+		login_scan_stop(&ui)
+		testing.expect(t, ui.login_scan == nil)
+		if !worker_first {
+			testing.expect(t, job.state == .Cancelled)
+			login_scan_complete(job)
+		}
+		testing.expect(t, string(ui.login_input[:]) == "draft")
 	}
 }

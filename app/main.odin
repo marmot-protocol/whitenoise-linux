@@ -1322,8 +1322,9 @@ app_main :: proc() {
 			focused_was = focused
 
 			if ui.login_scan != nil &&
-			   (!focused || ui.login_method != .Import || auth_job != nil ||
-				    (ui.account_ref != "" && !ui.add_account_open)) {
+			   (login_scan_focus_lost(ui.login_scan, focused) ||
+			    ui.login_method != .Import || auth_job != nil ||
+			    (ui.account_ref != "" && !ui.add_account_open)) {
 				login_scan_stop(&ui)
 			}
 			anim_tick(rl.GetFrameTime())

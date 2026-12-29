@@ -680,7 +680,7 @@ login_pane :: proc(ui: ^Ui_State) {
 				if ui.login_method !=
 				   .Pair {login_button("LoginShow", login_show ? tr("Hide") : tr("Show"))}
 			}
-			when ODIN_OS == .Linux {
+			when LOGIN_SCAN_AVAILABLE {
 				if ui.login_method == .Import {
 					login_button("LoginScan", tr("Scan QR code with camera"))
 				}
