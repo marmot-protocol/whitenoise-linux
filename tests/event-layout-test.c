@@ -32,6 +32,13 @@ _Static_assert(sizeof(MarmotAppGroupRecord) == 280, "group record stride");
 _Static_assert(offsetof(MarmotGroupDetails, members) == 280, "group members");
 _Static_assert(offsetof(MarmotGroupDetails, members_len) == 288, "group member count");
 _Static_assert(offsetof(MarmotGroupDetails, mls_state) == 296, "group MLS state");
+_Static_assert(offsetof(MarmotAppGroupMlsState, convergence_parked) == 80, "parked sync");
+_Static_assert(offsetof(MarmotGroupRecoveryStatus, rejoin_invitations) == 24, "rejoin offers");
+_Static_assert(offsetof(MarmotGroupRecoveryStatus, rejoin_invitations_len) == 32, "rejoin count");
+_Static_assert(sizeof(MarmotGroupRejoinInvitation) == 32, "rejoin stride");
+_Static_assert(offsetof(MarmotGroupRejoinInvitation, welcomer_account_id_hex) == 8, "inviter");
+_Static_assert(offsetof(MarmotGroupRejoinInvitation, epoch) == 16, "incoming epoch");
+_Static_assert(offsetof(MarmotGroupRejoinInvitation, local_state_token) == 24, "rejoin token");
 _Static_assert(offsetof(MarmotAppGroupMlsState, required_app_components) == 32,
                "required app components");
 _Static_assert(offsetof(MarmotAppGroupMlsState, required_app_components_len) == 40,

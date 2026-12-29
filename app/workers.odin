@@ -22,6 +22,7 @@ Live_Change :: struct {
 	group, account:    string,
 	superseded:        bool,
 	activation_signal: bool,
+	recovery_signal:   bool,
 }
 
 @(private)
@@ -178,6 +179,9 @@ queue_live_event :: proc(live: ^Live, event: ^marmot.Runtime_Event) -> bool {
 			account = strings.clone(string(account)),
 			superseded = event.tag == .Group_Change_Superseded,
 			activation_signal = activation_signal,
+			recovery_signal = event.tag == .Recovery_Status_Changed ||
+			                  event.tag == .Epoch_Stall_Escalated ||
+			                  event.tag == .Group_State_Updated,
 		},
 	)
 	sync.unlock(&live.mutex)
@@ -397,6 +401,10 @@ drain_live :: proc(live: ^Live, ui: ^Ui_State, client: ^marmot.Client) {
 	for group in groups {
 		if group.group != "" && group.account == ui.account_ref {dirty = true}
 		if group.activation_signal {activation_live(ui, group)}
+		if group.recovery_signal && group.account == ui.account_ref &&
+		   (group.group == "" || group.group == message_group(ui)) {
+			ui.recovery.dirty = true
+		}
 		refresh_members |=
 			group.activation_signal &&
 			group.account == ui.account_ref &&

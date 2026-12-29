@@ -742,6 +742,7 @@ Ui_State :: struct {
 	picking_contacts:                      bool, // route the next picked file to contact import
 	profile:                               Profile_Ui,
 	profile_job:                           ^Profile_Load,
+	recovery:                              Chat_Recovery,
 	profile_revision:                      u64,
 	profile_pending, profile_edit_wait:    bool,
 	theme:                                 int, // index into theme_packs
