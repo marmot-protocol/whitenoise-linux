@@ -25,7 +25,7 @@ frame_wake :: proc() {
 frame_idle :: proc() -> bool {
 	if anim_moving > 0 ||
 	   scroll_jumped ||
-	   voice_active() ||
+	   voice.stream != nil || voice.output != nil ||
 	   nes_player.open ||
 	   rl.IsMouseButtonDown(.LEFT) ||
 	   rl.IsMouseButtonDown(.RIGHT) {

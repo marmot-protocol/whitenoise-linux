@@ -1,12 +1,5 @@
-// Voice messages: SDL3 records the default mic into an i16 sample
-// buffer (the renderer is already SDL3, no extra capture dependency),
-// Send hand-rolls a WAV around it and queues it through the normal
-// attachment path. Playback stays mpv (the audio tile); the WAV is
-// played through the same seek bar as other audio formats.
-//
-//   MicBtn ──► voice_start ──► worker opens mic ──► voice_poll
-//   (per frame: adopt stream, drain, level) ──► Send: WAV + send worker
-//          └─► Cancel: discard
+// Capture and review share one in-memory PCM draft. Only Send encodes
+// it as a WAV and hands it off to the attachment worker.
 package main
 
 import "core:encoding/endian"
@@ -25,16 +18,21 @@ import marmot "../marmot"
 VOICE_RATE :: 48000 // Hz, 16-bit PCM mono
 
 Voice_Rec :: struct {
-	starting: ^Voice_Start,
-	stream:   ^sdl.AudioStream, // nil = not recording
-	samples:  [dynamic]i16,
-	level:    f32, // live input peak, 0..1, decays per frame
+	starting:                  ^Voice_Start,
+	review:                    bool,
+	output:                    ^sdl.AudioStream,
+	queued:                    int, // samples submitted to the output stream
+	account, group, thread_id: string,
+	stream:                    ^sdl.AudioStream, // nil = not recording
+	samples:                   [dynamic]i16,
+	level:                     f32, // live input peak, 0..1, decays per frame
 }
 
 @(private = "file")
 Voice_Start :: struct {
 	mutex:           sync.Mutex,
 	done, cancelled: bool,
+	playback:        bool,
 	stream:          ^sdl.AudioStream,
 }
 
@@ -42,7 +40,7 @@ voice: Voice_Rec
 
 @(private)
 voice_active :: proc() -> bool {
-	return voice.starting != nil || voice.stream != nil
+	return voice.starting != nil || voice.stream != nil || voice.review
 }
 
 @(private = "file")
@@ -75,7 +73,8 @@ voice_worker :: proc(job: ^Voice_Start) {
 			channels = 1,
 			freq     = VOICE_RATE,
 		}
-		stream = sdl.OpenAudioDeviceStream(sdl.AUDIO_DEVICE_DEFAULT_RECORDING, &spec, nil, nil)
+		device := job.playback ? sdl.AUDIO_DEVICE_DEFAULT_PLAYBACK : sdl.AUDIO_DEVICE_DEFAULT_RECORDING
+		stream = sdl.OpenAudioDeviceStream(device, &spec, nil, nil)
 		if stream == nil {
 			sdl.QuitSubSystem({.AUDIO})
 		} else if !sdl.ResumeAudioStreamDevice(stream) {
@@ -100,9 +99,16 @@ voice_start :: proc(ui: ^Ui_State) {
 	if voice_active() {
 		return
 	}
-	clear(&voice.samples)
-	voice.level = 0
+	voice.account = strings.clone(ui.account_ref)
+	voice.group = strings.clone(composer_message_group(ui))
+	voice.thread_id = strings.clone(thread_cur(ui))
+	voice_open()
+}
+
+@(private = "file")
+voice_open :: proc() {
 	voice.starting = new(Voice_Start)
+	voice.starting.playback = voice.review
 	append(&send_threads, thread.create_and_start_with_poly_data(voice.starting, voice_worker))
 }
 
@@ -124,16 +130,81 @@ voice_stop :: proc() {
 		voice_close(voice.stream)
 		voice.stream = nil
 	}
+	if voice.output != nil {
+		voice_close(voice.output)
+		voice.output = nil
+		voice.queued = 0
+	}
 }
 
 voice_cancel :: proc() {
 	voice_stop()
-	clear(&voice.samples)
+	delete(voice.samples)
+	delete(voice.account)
+	delete(voice.group)
+	delete(voice.thread_id)
+	voice = {}
+}
+
+@(private)
+voice_finish :: proc() {
+	if voice.stream == nil {return}
+	voice_poll()
+	voice_stop()
+	if len(voice.samples) == 0 {
+		voice_cancel()
+		return
+	}
+	voice.review = true
+}
+
+@(private)
+voice_toggle_playback :: proc() {
+	if !voice.review {return}
+	if voice.output != nil || voice.starting != nil {
+		voice_stop()
+	} else {
+		voice_open()
+	}
+}
+
+@(private = "file")
+voice_playback_error :: proc() {
+	voice_stop()
+	toast(g_ui, tr("Couldn't play the recording. Check your audio output and try again."))
+}
+
+// Keep at most half a second queued, even for a long draft.
+@(private = "file")
+voice_feed :: proc() {
+	pending := sdl.GetAudioStreamQueued(voice.output)
+	if pending < 0 {
+		voice_playback_error()
+		return
+	}
+	if voice.queued == len(voice.samples) {
+		if pending == 0 {voice_stop()}
+		return
+	}
+	count := min(len(voice.samples) - voice.queued, VOICE_RATE / 2 - int(pending) / size_of(i16))
+	if count <= 0 {return}
+	if !sdl.PutAudioStreamData(voice.output, &voice.samples[voice.queued], i32(count * size_of(i16))) {
+		voice_playback_error()
+		return
+	}
+	voice.queued += count
+	if voice.queued == len(voice.samples) && !sdl.FlushAudioStream(voice.output) {
+		voice_playback_error()
+	}
 }
 
 // Per frame: adopt completed startup on the UI thread, then move captured
 // samples out of the SDL stream and track their peak as the live meter.
 voice_poll :: proc() {
+	if voice_active() && g_ui != nil && !voice_matches(g_ui) {
+		voice_cancel()
+		return
+	}
 	if job := voice.starting; job != nil {
 		sync.lock(&job.mutex)
 		done, stream := job.done, job.stream
@@ -142,9 +213,14 @@ voice_poll :: proc() {
 			return
 		}
 		voice.starting = nil
-		voice.stream = stream
 		free(job)
-		if stream == nil {
+		if voice.review {
+			voice.output = stream
+			if stream == nil {voice_playback_error()}
+		} else if stream != nil {
+			voice.stream = stream
+		} else {
+			voice_cancel()
 			set_status(
 				g_ui,
 				strings.clone(tr("Couldn't open the microphone. Please try again.")),
@@ -152,6 +228,7 @@ voice_poll :: proc() {
 			)
 		}
 	}
+	if voice.output != nil {voice_feed()}
 	if voice.stream == nil {
 		return
 	}
@@ -171,13 +248,19 @@ voice_poll :: proc() {
 	voice.level = max(peak, voice.level * 0.85)
 }
 
-// Stop, wrap the samples in a WAV, and queue it like a staged
-// non-image attachment (own pending row + upload worker).
+// A chat refresh or thread change must not redirect a recording.
+@(private = "file")
+voice_matches :: proc(ui: ^Ui_State) -> bool {
+	return voice.account == ui.account_ref && voice.group == composer_message_group(ui) &&
+	       voice.thread_id == thread_cur(ui)
+}
+
 voice_send :: proc(ui: ^Ui_State, client: ^marmot.Client) {
-	if voice.stream == nil || new_send_paused(ui) || thread_send_paused(ui) {
+	if !voice.review || !voice_matches(ui) || new_send_paused(ui) || thread_send_paused(ui) {
 		return
 	}
 	voice_stop()
+	defer voice_cancel()
 	if len(voice.samples) == 0 {
 		return
 	}
@@ -201,7 +284,6 @@ voice_send :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	append(&ui.pending, p)
 	spawn_send(ui, client, &ui.pending[len(ui.pending) - 1])
 
-	clear(&voice.samples)
 	ui.scroll_pending = true
 }
 
@@ -225,11 +307,55 @@ wav_encode :: proc(samples: []i16) -> []u8 {
 	return out
 }
 
+@(private = "file")
+voice_review_bar :: proc() {
+	if nendo.box(nendo.id("VoiceBar"))(
+	{
+		width = nendo.grow(),
+		direction = .Column,
+		padding = nendo.pad(10),
+		gap = 6,
+		color = ROW_BG,
+		radius = rr(16),
+	},
+	) {
+		if nendo.box(nendo.id("VoiceActions"))(
+		{width = nendo.grow(), align = {y = .Center}, gap = 8},
+		) {
+			action_chip("VoiceCancel", 0, tr("Discard"))
+			if nendo.box(nendo.id("VoiceReviewGap"))({width = nendo.grow()}) {}
+			action_chip("VoiceSend", 0, tr("Send"))
+		}
+		if nendo.box(nendo.id("VoicePreview"))(
+		{width = nendo.grow(), align = {y = .Center}, gap = 8},
+		) {
+			playing := voice.output != nil || voice.starting != nil
+			action_chip("VoicePlay", 0, playing ? tr("Stop") : tr("Play"))
+			if voice.starting != nil {
+				nendo.text(tr("Starting playback…"), {font = FONT_BODY, size = 12, color = TEXT_DIM})
+			} else {
+				duration := fmt_clock(f64(len(voice.samples)) / VOICE_RATE)
+				if voice.output != nil {
+					pending := max(0, int(sdl.GetAudioStreamQueued(voice.output)))
+					elapsed := voice.queued - pending / size_of(i16)
+					duration = fmt.tprintf("%s / %s", fmt_clock(f64(elapsed) / VOICE_RATE), duration)
+				}
+				nendo.text(duration, {font = FONT_MONO, size = 12, color = TEXT})
+			}
+		}
+		if voice.starting != nil {busy_bar("VoicePlaybackBusy")}
+	}
+}
+
 // Starting keeps Cancel reachable while SDL opens the microphone.
 // Once recording, the meter yields width to the elapsed time and actions.
 VOICE_METER_W :: 120
 
 voice_bar :: proc() {
+	if voice.review {
+		voice_review_bar()
+		return
+	}
 	starting := voice.starting != nil
 	phone := single_pane()
 	if nendo.box(nendo.id("VoiceBar"))(
@@ -293,6 +419,6 @@ voice_bar :: proc() {
 			if nendo.box(nendo.id("VoiceGap"))({width = nendo.grow()}) {}
 		}
 		action_chip("VoiceCancel", 0, tr("Cancel"))
-		action_chip("VoiceSend", 0, tr("Send"))
+		action_chip("VoiceStop", 0, tr("Stop"))
 	}
 }
