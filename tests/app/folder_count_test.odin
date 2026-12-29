@@ -187,8 +187,9 @@ folder_count_dispatch :: proc(t: ^testing.T) {
 	) {return}
 	testing.expect_value(t, ui.folder_rules[0].kind, Folder_Rule_Kind.Fewer_Than)
 	commands := frame(&ui)
-	// The empty count box names what to type instead of suggesting a count.
+	example :: "Example: fewer than 2 people."
 	testing.expect_value(t, count_text(commands), "Number")
+	testing.expect(t, strings.contains(text_of(commands), example))
 	capture(&ui, "example")
 
 	for value in ([]string{"0", "1", "-1", "1.5", "nope"}) {
@@ -214,6 +215,8 @@ folder_count_dispatch :: proc(t: ^testing.T) {
 		if value == "0" {capture(&ui, "error")}
 	}
 	ed_set(&ui, &ui.folder_rules[0].input, "2")
+	testing.expect(t, !strings.contains(text_of(frame(&ui)), example))
+	capture(&ui, "filled")
 	if !click(t, &ui, nendo.id("FolderSave")) {return}
 	if !click(t, &ui, nendo.id("FolderSave")) {return}
 	testing.expect(t, !ui.folder_open)
@@ -230,6 +233,7 @@ folder_count_dispatch :: proc(t: ^testing.T) {
 		&ui,
 		nendo.id(fmt.tprintf("FolderRulePick%d", int(Folder_Rule_Kind.More_Than))),
 	) {return}
+	testing.expect(t, !strings.contains(text_of(frame(&ui)), example))
 	ed_set(&ui, &ui.folder_rules[0].input, "0")
 	if !click(t, &ui, nendo.id("FolderSave")) {return}
 	if !click(t, &ui, nendo.id("FolderSave")) {return}

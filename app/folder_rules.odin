@@ -908,6 +908,12 @@ folder_rule_row :: proc(ui: ^Ui_State, draft: ^Folder_Rule_Draft, index: int) {
 					nendo.text(tr("people"), {font = FONT_BODY, size = 13, color = TEXT_DIM})
 				}
 			}
+			if draft.kind == .Fewer_Than && len(draft.input) == 0 {
+				nendo.text(
+					tr("Example: fewer than 2 people."),
+					{font = FONT_BODY, size = 12, color = TEXT_DIM},
+				)
+			}
 		}
 	}
 }
