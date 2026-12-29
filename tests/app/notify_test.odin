@@ -13,6 +13,8 @@ import "core:sync"
 import "core:testing"
 import "core:thread"
 import "core:time"
+import "nendo"
+import rl "sdlrl"
 
 @(test)
 notify_gate :: proc(t: ^testing.T) {
@@ -211,6 +213,82 @@ notify_mode_sync :: proc(t: ^testing.T) {
 		chat_notify_mode(&ui, chat^, notify_now_ms()),
 		Chat_Notify_Mode.Mentions,
 	)
+
+	rl.InitWindow(1024, 700, "Chat mute")
+	defer rl.CloseWindow()
+	UI_ZOOM, UI_SCALE = 1, 1
+	init_fonts()
+	load_themes()
+	apply_theme(0, 0)
+	ui.prefs.reduce_motion = true
+	previous := nendo.current_context()
+	memory: []u8
+	init_layout(&memory, 32768, {1024, 700})
+	defer {nendo.set_context(previous); delete(memory)}
+	defer {forced_press, forced_release, menu_press = false, false, {}}
+	click :: proc(t: ^testing.T, ui: ^Ui_State, client: ^marmot.Client, name: string) -> bool {
+		id := nendo.id(name)
+		nendo.set_pointer({-1, -1}, .Up)
+		for _ in 0 ..< 2 {
+			nendo.begin()
+			chat_row_menu(ui)
+			nendo.end(0)
+		}
+		item := nendo.element(id)
+		if !testing.expect(t, item.found, name) {return false}
+		b := item.rect
+		nendo.set_pointer({b.x + b.width / 2, b.y + b.height / 2}, .Down)
+		menu_press = {}
+		forced_press = true
+		nendo.begin()
+		chat_row_menu(ui)
+		nendo.end(0)
+		forced_press = false
+		if !testing.expect_value(t, menu_press.id, id.id) {return false}
+		forced_release = true
+		handle_row_menu(ui, client)
+		forced_release = false
+		return true
+	}
+	open :: proc(ui: ^Ui_State, group: string) {
+		for chat, index in ui.chats {
+			if chat.group_id == group {open_row_menu(ui, index); return}
+		}
+	}
+	choices := []string{"MuteCancel", "MuteHour", "MuteEightHours", "MuteTomorrow", "MuteForever"}
+	for name in choices {
+		open(&ui, group)
+		if !click(t, &ui, client, "RowMute") {return}
+		testing.expect(t, ui.row_mute_menu && !chat.native_muted)
+		before := notify_now_ms()
+		if !click(t, &ui, client, name) {return}
+		after := notify_now_ms()
+		testing.expect_value(t, ui.row_menu, -1)
+		if name == "MuteCancel" {
+			testing.expect(t, !chat.native_muted)
+			continue
+		}
+		deadline := chat.muted_until
+		testing.expect(t, chat.native_muted)
+		if chat = reload(t, client, &ui, group); chat == nil {return}
+		testing.expect(t, chat.native_muted)
+		testing.expect_value(t, chat.has_muted_until, name != "MuteForever")
+		if name == "MuteForever" {break}
+		testing.expect_value(t, chat.muted_until, deadline)
+		if name == "MuteTomorrow" {
+			day := local_day(u64(before))
+			testing.expect_value(t, local_day(u64(deadline - 1)), day)
+			testing.expect_value(t, local_day(u64(deadline)), day + 1)
+		} else {
+			duration: i64 = name == "MuteHour" ? 3_600_000 : 28_800_000
+			testing.expect(t, deadline >= before + duration && deadline <= after + duration)
+		}
+		testing.expect_value(t, chat_notify_mode(&ui, chat^, deadline - 1), Chat_Notify_Mode.Nothing)
+		testing.expect_value(t, chat_notify_mode(&ui, chat^, deadline), Chat_Notify_Mode.Mentions)
+		open(&ui, group)
+		if !click(t, &ui, client, "RowMute") {return}
+		testing.expect_value(t, chat_notify_mode(&ui, chat^, after), Chat_Notify_Mode.Mentions)
+	}
 }
 
 @(test)

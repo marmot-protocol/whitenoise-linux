@@ -251,6 +251,7 @@ chat_row_menu :: proc(ui: ^Ui_State) {
 		height = min(modal_h(560), max(height, data.rect.height))
 	}
 	x, y := panel_pos(ui.row_menu_x, ui.row_menu_y, width, height)
+	defer scrollbar(nendo.id("RowMenu"), 11)
 	if nendo.box(nendo.id("RowMenu"))(
 	{
 		direction = .Column,
@@ -277,6 +278,14 @@ chat_row_menu :: proc(ui: ^Ui_State) {
 	},
 	) {
 		if single_pane() {sheet_title(chat.title)}
+		if ui.row_mute_menu {
+			ctx_item("MuteHour", ICON_BELL_OFF, tr("Mute for 1 hour"))
+			ctx_item("MuteEightHours", ICON_BELL_OFF, tr("Mute for 8 hours"))
+			ctx_item("MuteTomorrow", ICON_BELL_OFF, tr("Mute until tomorrow"))
+			ctx_item("MuteForever", ICON_BELL_OFF, tr("Mute until I unmute"))
+			ctx_item("MuteCancel", ICON_CLOSE, tr("Cancel"))
+			return
+		}
 		if !chat_holds_media(chat^) {
 			ctx_item(
 				"RowInfo",
@@ -299,7 +308,6 @@ chat_row_menu :: proc(ui: ^Ui_State) {
 		}
 		ctx_item("RowExportMd", ICON_DOWNLOAD, tr("Export as Markdown"))
 	}
-	scrollbar(nendo.id("RowMenu"), 11)
 }
 
 // Folder menus float at the root so the rail's scroll clip cannot cut them off.
@@ -1221,6 +1229,7 @@ folder_modal :: proc(ui: ^Ui_State) {
 // Open the row menu at the pointer, clamped like the message one
 // (ponytail: rough clamp from an estimated panel size).
 open_row_menu :: proc(ui: ^Ui_State, index: int) {
+	ui.row_mute_menu = false
 	m := rl.GetMousePosition()
 	ui.row_menu = index
 	ui.row_menu_x, ui.row_menu_y = panel_pos(m.x / UI_ZOOM, m.y / UI_ZOOM, 230, 320)
@@ -1243,6 +1252,34 @@ handle_row_menu :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	index := ui.row_menu
 	gid := ui.chats[index].group_id
 	ui.row_menu = -1
+
+	// Keep the quick unmute for permanent mutes. Ending a timer early
+	// restores the same alert choice as letting it expire.
+	if nendo.pointer_over(nendo.id("RowMute")) {
+		chat := ui.chats[index]
+		if chat_notify_mode(ui, chat, notify_now_ms()) != .Nothing {
+			ui.row_menu, ui.row_mute_menu = index, true
+			return
+		}
+		if chat.native_muted && chat.has_muted_until {
+			mode := chat_unmuted_mode(ui, chat)
+			chat_notify_mode_choose(ui, client, chat, mode == .Mentions ? .Mentions : .All)
+			return
+		}
+	}
+	if ui.row_mute_menu {
+		now := notify_now_ms()
+		deadline: i64
+		switch {
+		case nendo.pointer_over(nendo.id("MuteHour")): deadline = now + 3_600_000
+		case nendo.pointer_over(nendo.id("MuteEightHours")): deadline = now + 8 * 3_600_000
+		case nendo.pointer_over(nendo.id("MuteTomorrow")): deadline = chat_mute_tomorrow_ms(now)
+		case nendo.pointer_over(nendo.id("MuteForever")):
+		case: return
+		}
+		chat_notify_mode_choose(ui, client, ui.chats[index], .Nothing, deadline)
+		return
+	}
 
 	if nendo.pointer_over(nendo.id("RowInfo")) {
 		select_chat(ui, client, index)

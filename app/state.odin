@@ -975,6 +975,7 @@ Ui_State :: struct {
 	qr_npub:                               string,
 	chat_folder:                           string, // selected filter, borrowed from prefs.folders
 	row_menu:                              int, // right-clicked rail chat index, -1 = closed
+	row_mute_menu:                         bool,
 	row_menu_x:                            f32, // its panel anchor, layout coords
 	row_menu_y:                            f32,
 	folder_open:                           bool,
