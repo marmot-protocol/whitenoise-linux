@@ -1210,6 +1210,7 @@ handle_chat :: proc(
 @(private)
 send_composer :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 	if composer_reinitialized(ui) || new_send_paused(ui) {return}
+	if message_overage(string(ui.compose[:])) > 0 {return}
 	// Staged attachments send on their own only outside an edit (an
 	// edit needs text and never sends them). A composer of only
 	// whitespace counts as empty: it stays put rather than sending a

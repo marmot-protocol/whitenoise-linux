@@ -293,6 +293,12 @@ edit_completion_scope :: proc(t: ^testing.T) {
 	testing.expect_value(t, string(ui.compose[:]), "newer typing")
 	testing.expect_value(t, ui.editing, "message")
 	ui.account_ref = "other"
+	too_large := complete("too large")
+	too_large.status = .EVENT_TOO_LARGE
+	edit_complete(&ui, too_large)
+	testing.expect_value(t, ui.client_status, "Couldn't save the edit. Shorten it and try again.")
+	delete(ui.client_status)
+	ui.client_status = ""
 	edit_complete(&ui, complete("offline"))
 	edit_restore(&ui)
 	testing.expect_value(t, string(ui.compose[:]), "newer typing")

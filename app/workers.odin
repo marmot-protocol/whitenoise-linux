@@ -1378,6 +1378,15 @@ drain_sends :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 					}
 				}
 				if current && p.failed {
+					if d.status == .EVENT_TOO_LARGE {
+						send_failure_notice(
+							ui,
+							strings.clone(
+								tr("Couldn't send the message. Shorten it and try again."),
+							),
+						)
+						break
+					}
 					detail :=
 						p.group_read_only ? tr("Chat is read-only") : p.thread_unavailable ? tr("Original message unavailable") : d.err
 					send_failure_notice(ui, fmt.aprintf(tr("Send failed: %s"), detail))
@@ -1434,6 +1443,7 @@ Activation_Op_Result :: struct {
 }
 
 Op_Done :: struct {
+	status:                          marmot.Status,
 	ticket:                          int,
 	undo_serial:                     u32,
 	op:                              Msg_Op,
@@ -1799,6 +1809,7 @@ op_worker :: proc(t: ^thread.Thread) {
 			),
 		)
 	}
+	done.status = status
 	done.err = err
 	if job.op == .Retry_Convergence && string(job.target) != "" {
 		report := fmt.tprintf("status=%v\nerror=%s\n", status, err)

@@ -2,6 +2,7 @@ package main
 
 import "core:fmt"
 import "core:strings"
+import "core:unicode/utf8"
 
 import "nendo"
 import rl "sdlrl"
@@ -2692,6 +2693,17 @@ chat_composer :: proc(ui: ^Ui_State) {
 	}
 }
 
+// Match White Noise iOS ContentSanitizer. Relay event limits apply separately
+// to the serialized payload, not to the number of characters in the draft.
+@(private)
+message_overage :: proc(text: string) -> int {
+	limit :: 8000
+	if len(text) <= limit {return 0}
+	count := 0
+	it := utf8.decode_grapheme_iterator_make(text)
+	for _ in rl.grapheme_iterate(&it) {count += 1}
+	return max(0, count - limit)
+}
 
 @(private = "file")
 composer_edit :: proc(ui: ^Ui_State, width: f32, can_send: bool) {
@@ -2728,8 +2740,12 @@ composer_edit :: proc(ui: ^Ui_State, width: f32, can_send: bool) {
 			if open_now(nendo.id("FxPanel"), ui.fx_open) {effect_picker(ui)}
 		}
 		jumps: Composer_Jumps
+		extra := ui.poll_open ? 0 : message_overage(text)
+		notice_height :: 17
 		if !inline {
-			height := compose_draft_height(24 + plan.size)
+			chrome := 24 + plan.size
+			if extra > 0 {chrome += notice_height + 8}
+			height := compose_draft_height(chrome)
 			if len(text) > 0 &&
 			   !ui.poll_open &&
 			   (ui.stt.file == nil || ui.stt.message != "") &&
@@ -2738,6 +2754,15 @@ composer_edit :: proc(ui: ^Ui_State, width: f32, can_send: bool) {
 				composer_fit_tools(ui, &plan, width - jumps.width - f32(plan.gap))
 			}
 			composer_draft(ui, buf, focus, placeholder, width, height)
+		}
+		if extra > 0 {
+			label := tr(
+				extra == 1 ? N_("%d character over the limit") : N_("%d characters over the limit"),
+			)
+			nendo.text(
+				fmt.tprintf(label, extra),
+				{font = FONT_BODY, size = 13, line_height = notice_height, color = DANGER},
+			)
 		}
 		if nendo.box(nendo.id("ComposeTools"))(
 		{
@@ -2770,7 +2795,7 @@ composer_edit :: proc(ui: ^Ui_State, width: f32, can_send: bool) {
 				if nendo.box(nendo.id("ComposeGap"))({width = nendo.grow()}) {}
 			}
 			if !ui.poll_open && can_send {composer_tools(ui, plan, .Right)}
-			if can_send {composer_primary(ui, plan)}
+			if can_send {composer_primary(ui, plan, over_limit = extra > 0)}
 		}
 		if ui.poll_open {
 			poll_fields(ui, width)

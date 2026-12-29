@@ -153,6 +153,17 @@ composer_layout :: proc(t: ^testing.T) {
 				send := nendo.element(nendo.id("SendBtn")).rect
 				tools := nendo.element(nendo.id("ComposeTools")).rect
 				testing.expect(t, abs(send.x + send.width - tools.x - tools.width) < 0.01)
+				if extra := message_overage(text); extra > 0 {
+					notice := fmt.tprintf(tr("%d characters over the limit"), extra)
+					visible := false
+					for cmd in commands {
+						if cmd.kind != .Text || cmd.text.text != notice {continue}
+						r := cmd.rect
+						visible = r.y >= clip.y + clip.height && r.y + r.height <= tools.y &&
+						          r.x >= box.x && r.x + r.width <= box.x + box.width
+					}
+					testing.expect(t, visible, "overage fits between draft and controls")
+				}
 				label_fits := false
 				for command in commands {
 					if command.kind == .Text && command.text.text == tr("Send") {
@@ -270,6 +281,27 @@ composer_layout :: proc(t: ^testing.T) {
 		!nendo.element(nendo.id("SendBtn")).found,
 		"voice uses Send's slot when empty",
 	)
+	draft := strings.repeat("x", 8001, context.temp_allocator)
+	for target in ([]string{"", "message"}) {
+		ui.editing = target
+		for n in ([]int{8000, 8001, 8000}) {
+			ed_set(&ui, &ui.compose, draft[:n])
+			build_layout(&ui, 0)
+			found := false
+			for cmd in build_layout(&ui, 0) {
+				if cmd.id != nendo.id("SendBtn").id || cmd.kind != .Rectangle {continue}
+				found = true
+				testing.expect_value(t, cmd.rectangle.color, n > 8000 ? ROW_BG : ACCENT)
+			}
+			testing.expect(t, found)
+			if target == "" && n > 8000 {
+				send_composer(&ui, nil)
+				testing.expect_value(t, string(ui.compose[:]), draft)
+				testing.expect_value(t, len(ui.pending), 0)
+			}
+		}
+	}
+	ui.editing = ""
 	ed_set(&ui, &ui.compose, "Two\nlines")
 	build_layout(&ui, 0)
 	clip = nendo.element(nendo.id("ComposeClip")).rect
