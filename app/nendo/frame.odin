@@ -56,6 +56,17 @@ set_pointer :: proc(position: Vector2, button: Pointer_Button) {
 	}
 }
 
+// After the last layout pass, update membership without consuming another
+// button sample. The pointer can be stationary while its targets move.
+refresh_pointer_hits :: proc() {
+	ctx := active_context
+	if ctx.warnings.max_elements_exceeded {
+		ctx.pointer_over_ids.length = 0
+		return
+	}
+	pointer_hits_at(ctx, ctx.pointer_info.position)
+}
+
 // Query an event position without changing the frame's pointer or hover.
 pointer_target_at :: proc(position: Vector2, targets: []Id) -> Id {
 	ctx := active_context
@@ -73,7 +84,6 @@ pointer_hits_at :: proc(ctx: ^Context, position: Vector2, targets: []Id = nil) -
 		array_add(&dfs_buffer, i32(root.layout_element_index))
 		ctx.tree_node_visited.items[0] = false
 		found := false
-		skip_tree := false
 		for dfs_buffer.length > 0 {
 			if ctx.tree_node_visited.items[dfs_buffer.length - 1] {
 				dfs_buffer.length -= 1
@@ -96,6 +106,7 @@ pointer_hits_at :: proc(ctx: ^Context, position: Vector2, targets: []Id = nil) -
 			clip_item := get_hash_map_item(u32(clip_element_id))
 			// This check skips mouse interactions for elements that are currently "exit transitioning"
 			if map_item != nil && map_item.generation > ctx.generation {
+				skip_tree := false
 				// Conditionally skip mouse interactions on non-exit transitions, based on user config
 				if !current_element.is_text_element &&
 				   current_element.config.transition.handler != nil {

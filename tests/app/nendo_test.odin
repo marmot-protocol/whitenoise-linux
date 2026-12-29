@@ -57,6 +57,71 @@ layout_hash_map_reuses_slots :: proc(t: ^testing.T) {
 	testing.expect(t, nendo.element(nendo.id("Floating")).found)
 }
 
+@(test)
+layout_refresh_pointer_hits :: proc(t: ^testing.T) {
+	sync.lock(&nendo_test_mutex)
+	defer sync.unlock(&nendo_test_mutex)
+	previous := nendo.current_context()
+	nendo.set_context(nil)
+	memory := make([]u8, int(nendo.min_memory_size()))
+	defer {nendo.set_context(previous); delete(memory)}
+	errors := 0
+	nendo.init(memory, {800, 600}, {handler = count_layout_error, user_data = &errors})
+
+	point := nendo.Vector2{75, 15}
+	first, second, modal := nendo.id("First"), nendo.id("Second"), nendo.id("Modal")
+	nendo.set_pointer(point, .Up)
+	for pass in 0 ..< 5 {
+		if pass == 1 {nendo.set_pointer(point, .Down)}
+		if pass == 3 {nendo.set_pointer(point, .Up)}
+		sample := nendo.pointer()
+		nendo.begin()
+		if nendo.box(nendo.id("Viewport"))(
+		{
+			width = nendo.fixed(pass == 4 ? 60 : 200),
+			height = nendo.fixed(40),
+			clip = {x = true},
+		},
+		) {
+			if nendo.box(first)(
+			{width = nendo.fixed(pass == 0 ? 100 : 40), height = nendo.grow()},
+			) {}
+			// A moving decoration must not suppress hits on its next sibling.
+			if nendo.box(nendo.id("Decoration"))(
+			{
+				width = nendo.fixed(10),
+				height = nendo.grow(),
+				transition = {
+					properties = {.X},
+					interaction = .Disable_While_Moving,
+					duration = 1,
+					handler = proc(args: nendo.Transition_Args) -> bool {return false},
+				},
+			},
+			) {}
+			if nendo.box(second)({width = nendo.fixed(100), height = nendo.grow()}) {}
+		}
+		if pass == 2 {
+			if nendo.box(modal)(
+			{
+				width = nendo.fixed(200),
+				height = nendo.fixed(40),
+				floating = {attach_to = .Root, pointer = .Capture},
+			},
+			) {}
+		}
+		nendo.end(0)
+		for _ in 0 ..< 2 {
+			nendo.refresh_pointer_hits()
+			testing.expect_value(t, nendo.pointer(), sample)
+			testing.expect_value(t, nendo.pointer_over(first), pass == 0)
+			testing.expect_value(t, nendo.pointer_over(second), pass == 1 || pass == 3)
+			testing.expect_value(t, nendo.pointer_over(modal), pass == 2)
+		}
+	}
+	testing.expect_value(t, errors, 0)
+}
+
 // Most rows only clip their preview; the second can also scroll sideways.
 @(private = "file")
 scroll_list_layout :: proc(second_clip := nendo.Clip{x = true, scroll = true}) {

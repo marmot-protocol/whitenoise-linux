@@ -409,6 +409,7 @@ layout_frame :: proc(ui: ^Ui_State, pin: ^Timeline_Pin, dt: f32) -> []nendo.Rend
 		if !data.found || abs(data.position.y - timeline_draw_offset) <= 0.01 {break}
 		render_commands = build_layout(ui, 0)
 	}
+	nendo.refresh_pointer_hits()
 	return render_commands
 }
 
