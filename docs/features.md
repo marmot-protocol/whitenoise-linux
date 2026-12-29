@@ -155,7 +155,9 @@ Git patches:
 
 - **Ctrl+K searches literal text in locally stored history.** Archived chats are included; unsynced messages are not searched.
 - **Filters narrow it down.** Filter by chat, sender, local date range, or attachment type, and use More results to page through matches.
-- **Export writes the loaded chat window.** Choose HTML or Markdown from the members panel.
+- **Export chat** saves the loaded window as HTML or Markdown from the members panel.
+- **Export attachments** saves cached files from the whole chat to a folder you choose.
+- **Settings > Privacy & storage > Export all chats** writes local history, including archived chats, into a new folder with one Markdown transcript and cached attachments per chat.
 
 <details>
 <summary><b>Date ranges, result handling and HTML export</b></summary>
@@ -171,7 +173,8 @@ Export:
 
 - HTML prepares embedded images in the background and shows image progress before opening the save dialog.
 - Unavailable images appear as notes in the transcript.
-- Leaving the chat or changing accounts discards an unfinished export.
+- Folder exports are unencrypted. They never download missing files or include account keys. Attachments that aren't cached or can't be verified are counted as skipped. Pending and departed chats export text only.
+- Duplicate filenames get a number. Existing files are never replaced. Switching accounts stops the export but leaves completed files in place.
 
 </details>
 

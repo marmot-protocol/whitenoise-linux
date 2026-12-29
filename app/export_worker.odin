@@ -3,13 +3,14 @@ package main
 import "core:mem"
 import "core:slice"
 import "core:strings"
+import "core:sync"
 import "core:thread"
 
 import marmot "../marmot"
 
 @(private)
 Transcript_Attachment :: struct {
-	name, rejection: string,
+	name, rejection, cache_key: string,
 	reference:       ^marmot.Media_Attachment_Reference,
 }
 
@@ -23,6 +24,7 @@ Transcript_Message :: struct {
 
 @(private)
 Transcript_Job :: struct {
+	folder:            ^Folder_Export,
 	worker:            ^thread.Thread,
 	client:            ^marmot.Client,
 	account, title:    string,
@@ -32,7 +34,7 @@ Transcript_Job :: struct {
 	reading:           bool,
 	pages:             [dynamic]^marmot.Timeline_Page,
 	messages:          []Transcript_Message,
-	images, completed: int, // completed is atomic; images is fixed before start
+	total, completed:  int, // images for HTML, chats for folder exports
 	bytes:             []u8,
 	result_allocator:  mem.Allocator,
 }
@@ -91,7 +93,7 @@ transcript_message :: proc(
 		deleted = msg.deleted,
 	}
 	if msg.system || msg.deleted {return}
-	if record != nil {
+	if record != nil && job.folder == nil {
 		r := new(marmot.Timeline_Message_Record)
 		r^ = {
 			kind        = record.kind,
@@ -120,8 +122,18 @@ transcript_message :: proc(
 		if slot.state == .Rejected {
 			// Locale can change during export. Translate on the UI thread.
 			att.rejection = strings.clone(tr(slot.rejection))
+		} else if job.folder != nil {
+			if ref := media_reference(record, j); ref != nil && record.invalidation_status == nil {
+				att.cache_key = strings.clone(string(ref.plaintext_sha256))
+				name := string(ref.file_name)
+				name = name[strings.last_index_any(name, "/\\")+1:]
+				if name != "" {
+					delete(att.name)
+					att.name = strings.clone(export_basename(name))
+				}
+			}
 		} else if strings.has_prefix(media_type_for(slot.name), "image/") {
-			job.images += 1
+			job.total += 1
 			if reference := media_reference(record, j); reference != nil {
 				att.reference = new(marmot.Media_Attachment_Reference)
 				att.reference^ = media_ref_clone(reference)
@@ -234,7 +246,16 @@ transcript_pages_free :: proc(job: ^Transcript_Job) {
 export_stop :: proc(ui: ^Ui_State) {
 	job := ui.transcript
 	if job == nil {return}
+	if job.folder != nil {sync.atomic_store(&job.folder.cancel, true)}
 	if job.worker != nil {thread.join(job.worker); thread.destroy(job.worker)}
+	if job.folder != nil {folder_export_free(job.folder)}
+	transcript_clear(job)
+	delete(job.account)
+	free(job); ui.transcript = nil
+}
+
+@(private)
+transcript_clear :: proc(job: ^Transcript_Job) {
 	transcript_pages_free(job)
 	for msg in job.messages {
 		delete(msg.body); delete(msg.sender); delete(msg.at_full)
@@ -247,7 +268,7 @@ export_stop :: proc(ui: ^Ui_State) {
 			delete(r.tags[:r.tags_len]); free(r)
 		}
 		for att in msg.attachments {
-			delete(att.name); delete(att.rejection)
+			delete(att.name); delete(att.rejection); delete(att.cache_key)
 			if r := att.reference; r != nil {
 				media_ref_free(r)
 				free(r)
@@ -257,8 +278,8 @@ export_stop :: proc(ui: ^Ui_State) {
 	}
 	delete(job.messages); delete(job.bytes)
 	for group in job.groups {delete(group)}
-	delete(job.groups); delete(job.account); delete(job.title)
-	free(job); ui.transcript = nil
+	delete(job.groups); delete(job.title)
+	job.groups, job.messages, job.bytes, job.title = nil, nil, nil, ""
 }
 
 @(private)

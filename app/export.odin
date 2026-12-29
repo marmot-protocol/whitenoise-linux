@@ -142,9 +142,17 @@ html_esc :: proc(text: string) -> string {
 
 @(private)
 export_drain :: proc(ui: ^Ui_State, client: ^marmot.Client) {
+	if ui.transcript == nil || ui.transcript.folder == nil {
+		path, _, _ := rl.PickedFolder()
+		delete(path)
+	}
 	job := ui.transcript
 	if job == nil {return}
 	if ui.account_ref != job.account {job.stale = true}
+	if job.folder != nil {
+		folder_export_drain(ui, client, job)
+		return
+	}
 	if job.worker != nil {
 		if !thread.is_done(job.worker) {return}
 		thread.join(job.worker)
@@ -226,13 +234,17 @@ export_progress :: proc(ui: ^Ui_State) {
 		label :=
 			job.kind == .Html ? tr("Preparing HTML export...") : tr("Preparing Markdown export...")
 		if job.reading {label = tr("Loading messages for export...")}
+		if f := job.folder; f != nil {
+			label = f.mode == .Account ? tr("Exporting chats...") : tr("Exporting attachments...")
+			if f.path == "" {label = tr("Choose a folder for the export.")}
+		}
 		nendo.text(
 			fmt.tprintf("%s %s", label, job.title),
 			{font = FONT_BODY, size = 13, color = TEXT},
 		)
-		if job.images > 0 {
+		if job.total > 0 {
 			nendo.text(
-				fmt.tprintf(tr("Images processed: %d of %d"), completed, job.images),
+				fmt.tprintf(job.folder != nil ? tr("Chats processed: %d of %d") : tr("Images processed: %d of %d"), completed, job.total),
 				{font = FONT_BODY, size = 12, color = TEXT_LO},
 			)
 		} else {
@@ -244,14 +256,14 @@ export_progress :: proc(ui: ^Ui_State) {
 		if nendo.box(nendo.id("TranscriptProgressTrack"))(
 		{width = nendo.grow(), height = nendo.fixed(4), color = ROW_BG},
 		) {
-			if job.images == 0 {
+			if job.total == 0 {
 				anim_moving += 1
 				phase := f32(0.375 * (1 + math.sin(rl.GetTime() * 3)))
 				if nendo.box(nendo.id("TranscriptProgressSpace"))(
 				{width = nendo.percent(phase), height = nendo.fixed(4)},
 				) {}
 			}
-			fraction := job.images > 0 ? f32(completed) / f32(job.images) : f32(0.25)
+			fraction := job.total > 0 ? f32(completed) / f32(job.total) : f32(0.25)
 			if nendo.box(nendo.id("TranscriptProgressFill"))(
 			{width = nendo.percent(fraction), height = nendo.fixed(4), color = ACCENT},
 			) {}
@@ -400,8 +412,10 @@ transcript_md :: proc(job: ^Transcript_Job, b: ^strings.Builder) {
 		for slot in msg.attachments {
 			if slot.rejection != "" {
 				fmt.sbprintfln(b, "_%s_", slot.rejection)
-			} else if strings.has_prefix(media_type_for(slot.name), "image/") {
+			} else if job.folder == nil && strings.has_prefix(media_type_for(slot.name), "image/") {
 				fmt.sbprintfln(b, "![%s](attachment)", slot.name)
+			} else if job.folder != nil {
+				fmt.sbprintln(b, slot.name)
 			}
 		}
 	}

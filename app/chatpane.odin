@@ -1034,6 +1034,15 @@ info_settings_page :: proc(ui: ^Ui_State, col_w: f32) {
 				micro_button("ExportMdBtn", "Markdown")
 			}
 		}
+		when FOLDER_EXPORT_SUPPORTED {
+			if ui.selected >= 0 && !chat_holds_media(ui.chats[ui.selected]) && ui.transcript == nil {
+				nendo.text(
+					tr("Save cached files from this chat without encryption."),
+					{font = FONT_BODY, size = 12, color = TEXT_LO},
+				)
+				micro_button("ExportAttachments", tr("Export attachments..."))
+			}
+		}
 		if ui.prefs.dev_mode {
 			if nendo.box(nendo.id("CopyMembersRow"))(
 			{

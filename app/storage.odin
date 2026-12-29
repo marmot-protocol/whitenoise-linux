@@ -27,7 +27,7 @@ media_cache_dir :: proc(allocator := context.temp_allocator) -> string {
 
 // Blob hashes come off the wire, so a key that isn't a plain sha256
 // hex string never becomes a path.
-@(private = "file")
+@(private)
 cache_key_ok :: proc(sha: string) -> bool {
 	if len(sha) != 64 {
 		return false
@@ -40,7 +40,7 @@ cache_key_ok :: proc(sha: string) -> bool {
 	return true
 }
 
-@(private = "file")
+@(private)
 cache_path :: proc(sha: string) -> string {
 	return fmt.tprintf("%s/%s.bin", media_cache_dir(), sha)
 }
@@ -445,6 +445,17 @@ settings_storage :: proc(ui: ^Ui_State) {
 			{font = FONT_BODY, size = 11, color = TEXT_DIM},
 		)
 	}
+	when FOLDER_EXPORT_SUPPORTED {
+		if ui.account_ref != "" {
+			if nendo.box(nendo.id("AccountExport"))(settings_box()) {
+				row_labels(
+					tr("Chat history"),
+					tr("Save all local chats, including archived chats, as Markdown with cached attachments. These files are not encrypted."),
+				)
+				settings_button("ExportAllChats", tr("Export all chats..."), state = ui.transcript == nil ? .Enabled : .Disabled)
+			}
+		}
+	}
 }
 
 @(private = "file")
@@ -484,6 +495,10 @@ storage_retention :: proc(ui: ^Ui_State, keyboard := "") -> bool {
 
 handle_storage :: proc(ui: ^Ui_State) {
 	if storage_retention(ui) {return}
+	if clicked("ExportAllChats") {
+		start_folder_export(ui, .Account)
+		return
+	}
 	if clicked("LocCopy") {
 		copy_text(ui, data_home, tr("Path copied"))
 		return

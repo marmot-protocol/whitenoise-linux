@@ -28,7 +28,7 @@ static Uint64 next_poll;
 static atomic_bool published;
 enum ReloadGate { RELOAD_BUSY, RELOAD_READY };
 enum ReloadAction { KEEP_RUNNING, RELOAD_APP, STOP_APP };
-enum DialogKind { DIALOG_OPEN_ONE, DIALOG_OPEN_MANY, DIALOG_SAVE };
+enum DialogKind { DIALOG_OPEN_ONE, DIALOG_OPEN_MANY, DIALOG_SAVE, DIALOG_FOLDER };
 
 static void stop(int sig) {
     (void)sig;
@@ -188,7 +188,9 @@ void wn_dev_dialog(enum DialogKind kind, SDL_DialogFileCallback callback, const 
     }
     dialog->callback = callback;
     atomic_fetch_add(&dialogs, 1);
-    if (kind == DIALOG_SAVE) {
+    if (kind == DIALOG_FOLDER) {
+        SDL_ShowOpenFolderDialog(dialog_done, dialog, window, NULL, false);
+    } else if (kind == DIALOG_SAVE) {
         SDL_ShowSaveFileDialog(dialog_done, dialog, window, NULL, 0, name);
     } else {
         SDL_ShowOpenFileDialog(dialog_done, dialog, window, NULL, 0, NULL,

@@ -3006,6 +3006,10 @@ handle_members :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 		return
 	}
 
+	if clicked("ExportAttachments") {
+		start_folder_export(ui, .Attachments)
+		return
+	}
 	// Transcript exports; the save dialog picks the destination.
 	if clicked("ExportHtmlBtn") {
 		export_chat(ui, client, .Html)
