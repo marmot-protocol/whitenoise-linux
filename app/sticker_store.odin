@@ -6,6 +6,7 @@ import "core:crypto/hash"
 import "core:encoding/hex"
 import "core:encoding/json"
 import "core:fmt"
+import "core:net"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
@@ -179,6 +180,80 @@ sticker_job_add :: proc(op: Sticker_Operation, account := "") -> ^Sticker_Job {
 	return job
 }
 
+@(private)
+STICKER_WHITE_NOISE :: "30031:75d737c3472471029c44876b330d2284288a42779b591a2ed4daa1c6c07efaf7:"
+@(private)
+STICKER_DEFAULTS :: [2]string {
+	STICKER_WHITE_NOISE + "white-noise-originals",
+	STICKER_WHITE_NOISE + "marmot",
+}
+
+@(private)
+sticker_default_key :: proc(account, coordinate: string) -> string {
+	return fmt.tprintf("sticker-default:%s:%s", account, coordinate)
+}
+
+// Remember packs seen before sync too: the next list may reflect a removal
+// on another device. The personal library is shared, not account-specific.
+@(private)
+sticker_record_installed :: proc(job: ^Sticker_Job, pack: ^marmot.Sticker_Pack) {
+	row := sticker_pack_copy(pack, &job.items)
+	append(&job.packs, row)
+	for coordinate in STICKER_DEFAULTS {
+		if row.coordinate != coordinate {continue}
+		key := sticker_default_key(job.account, coordinate)
+		if !vault_has(key) && vault_set(key, "1") != .None {
+			job.error = N_("Couldn't save your stickers. Please try again.")
+		}
+	}
+}
+
+// An account's own outbox relays need not carry White Noise's packs.
+@(private)
+sticker_default_input :: proc(coordinate: string) -> cstring {
+	link := fmt.tprintf("https://sonarprivacy.xyz/stickers?a=%s", coordinate)
+	for relay in DEFAULT_RELAYS {
+		hint := net.percent_encode(string(relay), context.temp_allocator)
+		link = fmt.tprintf("%s&relay=%s", link, hint)
+	}
+	return strings.clone_to_cstring(link, context.temp_allocator)
+}
+
+@(private)
+sticker_default_needed :: proc(job: ^Sticker_Job, coordinate: string) -> bool {
+	if !job.listed || job.error != "" || job.account == "" || len(job.packs) >= STICKER_PACK_LIMIT {
+		return false
+	}
+	return !vault_has(sticker_default_key(job.account, coordinate))
+}
+
+@(private)
+sticker_install_defaults :: proc(job: ^Sticker_Job, account: cstring, count: int) {
+	installed := count
+	for coordinate in STICKER_DEFAULTS {
+		if !sticker_default_needed(job, coordinate) {continue}
+		link := sticker_default_input(coordinate)
+		pack: ^marmot.Sticker_Pack
+		// An imported list can include a pack whose manifest isn't on
+		// the account's relays. Resolve it before deciding to install.
+		if len(job.packs) < installed {
+			if marmot.fetch_sticker_pack(job.client, account, link, &pack) != .OK {continue}
+			if pack.installed {
+				sticker_record_installed(job, pack)
+				marmot.sticker_pack_free(pack)
+				continue
+			}
+			marmot.sticker_pack_free(pack)
+			pack = nil
+		}
+		if installed >= STICKER_PACK_LIMIT {continue}
+		if marmot.install_sticker_pack(job.client, account, link, &pack) != .OK {continue}
+		sticker_record_installed(job, pack)
+		marmot.sticker_pack_free(pack)
+		installed += 1
+	}
+}
+
 // Replace the job's installed rows with MDK's projection, in install order.
 @(private)
 sticker_list_installed :: proc(job: ^Sticker_Job, account: cstring) {
@@ -188,7 +263,7 @@ sticker_list_installed :: proc(job: ^Sticker_Job, account: cstring) {
 		return
 	}
 	defer marmot.sticker_pack_list_free(list)
-	for &pack in list.items[:list.len] {append(&job.packs, sticker_pack_copy(&pack, &job.items))}
+	for &pack in list.items[:list.len] {sticker_record_installed(job, &pack)}
 	job.listed = true
 }
 
@@ -244,12 +319,16 @@ sticker_worker :: proc(t: ^thread.Thread) {
 		if sticker_library_load(job, account) {sticker_list_installed(job, account)}
 	case .Sync:
 		result: ^marmot.Sticker_Sync_Result
-		if marmot.sync_sticker_packs(job.client, account, &result) == .OK {
-			marmot.sticker_sync_result_free(result)
-		} else {job.error = N_(
+		if marmot.sync_sticker_packs(job.client, account, &result) != .OK {
+			job.error = N_(
 				"Couldn't sync your sticker packs. Check your relay settings and try again.",
-			)}
+			)
+			sticker_list_installed(job, account)
+			return
+		}
+		defer marmot.sticker_sync_result_free(result)
 		sticker_list_installed(job, account)
+		sticker_install_defaults(job, account, int(result.installed))
 	case .Save:
 		if !media_write_sealed(
 			sticker_library_path(),
