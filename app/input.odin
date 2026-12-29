@@ -101,11 +101,10 @@ control_keys :: proc(order: []string) -> Control_Key {
 	return .None
 }
 
-// The ring a keyboard-focused control wears. 2px so it reads apart from
-// a hairline border; the caller picks a color that contrasts with the
-// fill (ACCENT on a plain control, TEXT on an accent one).
-kb_ring :: proc(color: nendo.Color) -> nendo.Border {
-	return {color = color, width = {2, 2, 2, 2, 0}}
+// Keep focus thicker than the theme border even when their colors match.
+kb_ring :: proc(color: nendo.Color, border_w := BORDER_W) -> nendo.Border {
+	w := max(u16(2), border_w + 1)
+	return {color = color, width = {w, w, w, w, 0}}
 }
 
 @(private)

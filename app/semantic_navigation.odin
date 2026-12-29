@@ -48,7 +48,7 @@ compile_navigation :: proc(pack: ^Theme_Pack, slot: int, contrast: bool) -> Comp
 		detail = {font = FONT_BODY, size = u16(metric(pack.nav_detail, 9, 20, 11)), color = detail},
 		arrow = {font = FONT_TITLE, size = u16(metric(pack.nav_arrow, 12, 28, 18)), color = detail},
 		hover = pack.hover,
-		focus = kb_ring(pack.accent_base[slot]),
+		focus = kb_ring(pack.accent_base[slot], u16(max(pack.border_w, 1))),
 	}
 	if pack.nav_inset {style.row.color = pack.plate_inset}
 	return style
