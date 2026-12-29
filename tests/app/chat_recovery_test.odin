@@ -90,11 +90,19 @@ recovery_controls :: proc(t: ^testing.T) {
 	testing.expect_value(t, click(&ui, "RecoveryDecline", true), Recovery_Action.Decline)
 	testing.expect_value(t, string(job.offer.welcome_id_hex), "second")
 	worker: thread.Thread
-	job.worker, job.action = &worker, .Rejoin
+	job.worker = &worker
 	testing.expect_value(t, click(&ui, "RecoveryDecline", true), Recovery_Action.Read)
-	draw(&ui)
-	testing.expect(t, nendo.element(nendo.id("RecoveryBusy")).found)
-	testing.expect(t, !nendo.element(nendo.id("RecoveryDecline")).found)
+	for action in ([]Recovery_Action{.Retry, .Rejoin, .Decline}) {
+		job.action = action
+		draw(&ui)
+		card := nendo.element(nendo.id("RecoveryBanner"))
+		bar := nendo.element(nendo.id("RecoveryBusy"))
+		testing.expect(t, card.found && bar.found)
+		testing.expect_value(t, bar.rect.x, card.rect.x + 10)
+		testing.expect(t, bar.rect.y > card.rect.y + 10)
+		testing.expect_value(t, bar.rect.y + bar.rect.height + 10, card.rect.y + card.rect.height)
+		testing.expect(t, !nendo.element(nendo.id("RecoveryDecline")).found)
+	}
 	job.worker = nil
 	offers[1].local_state_token = nil
 	_, ok := recovery_offer(&ui.recovery)

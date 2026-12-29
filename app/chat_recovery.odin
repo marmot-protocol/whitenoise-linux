@@ -55,6 +55,7 @@ recovery_current :: proc(ui: ^Ui_State) -> bool {
 // Only this worker can replace it, and only after the decision returns.
 @(private)
 recovery_worker :: proc(t: ^thread.Thread) {
+	context.allocator = reload_allocator()
 	defer frame_wake()
 	job := (^Recovery_Job)(t.data)
 	client, account, group := job.client, job.account, job.group
@@ -171,19 +172,20 @@ recovery_banner :: proc(ui: ^Ui_State) {
 	if !recovery_current(ui) {return}
 	r := &ui.recovery
 	job := r.job
-	if job.worker != nil && job.action != .Read {
-		label := tr("Retrying sync…")
-		if job.action == .Rejoin {label = tr("Rejoining…")}
-		if job.action == .Decline {label = tr("Declining invitation…")}
-		nendo.text(label, {font = FONT_BODY, size = 13, color = TEXT})
-		busy_bar("RecoveryBusy")
-		return
-	}
+	busy := job.worker != nil && job.action != .Read
 	offer, ok := recovery_offer(r)
-	if !ok && !job.parked {return}
+	if !busy && !ok && !job.parked {return}
 	if nendo.box(nendo.id("RecoveryBanner"))(
 	{width = nendo.grow(), direction = .Column, padding = nendo.pad(10), gap = 6, color = CARD},
 	) {
+		if busy {
+			label := tr("Retrying sync…")
+			if job.action == .Rejoin {label = tr("Rejoining…")}
+			if job.action == .Decline {label = tr("Declining invitation…")}
+			nendo.text(label, {font = FONT_BODY, size = 13, color = TEXT})
+			busy_bar("RecoveryBusy")
+			return
+		}
 		if job.parked {
 			if nendo.box()({width = nendo.grow(), gap = 8, align = {y = .Center}}) {
 				if nendo.box()({width = nendo.grow()}) {
