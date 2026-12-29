@@ -61,7 +61,7 @@ Confirm :: struct {
 }
 
 // Title, body, and the danger button's label per kind.
-confirm_copy :: proc(c: Confirm) -> (title, body, action: string) {
+confirm_copy :: proc(c: Confirm, ui: ^Ui_State = nil) -> (title, body, action: string) {
 	switch c.kind {
 	case .None:
 		return "", "", ""
@@ -188,9 +188,14 @@ confirm_copy :: proc(c: Confirm) -> (title, body, action: string) {
 			"Some chat changes weren't delivered",
 		), N_("Affected members may miss the change. Turning on linked devices now dismisses the relay refusals for those earlier changes."), N_("Turn on anyway")
 	case .Retention:
-		return N_(
-			"Change disappearing messages?",
-		), N_("Messages already in the chat are affected, not only new ones. Everyone in the group sees the change."), N_("Change timer")
+		body = N_("Messages already in the chat are affected, not only new ones. Everyone in the group sees the change.")
+		if ui != nil && c.arg != "" && c.arg == ui.notes_primary {
+			body = N_("This changes the timer for your existing and new notes. Your notes stay private.")
+			if len(ui.notes_groups) > 1 {
+				body = N_("This changes the timer for existing and new notes in your shared notes group. Earlier copies keep their own timers.")
+			}
+		}
+		return N_("Change disappearing messages?"), body, N_("Change timer")
 	}
 	return "", "", ""
 }
@@ -298,7 +303,7 @@ confirm_modal :: proc(ui: ^Ui_State) {
 	if shown.kind == .None {
 		shown.kind = confirm_shown
 	}
-	title, body, action := confirm_copy(shown)
+	title, body, action := confirm_copy(shown, ui)
 	if nendo.box(nendo.id("ConfirmModal"))(
 	{
 		width = nendo.fixed(modal_w(nendo.id("ConfirmModal"), 400)),

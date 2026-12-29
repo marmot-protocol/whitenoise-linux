@@ -10,6 +10,37 @@ import "core:sync"
 import "core:testing"
 
 @(test)
+retention_confirm_names_the_affected_notes :: proc(t: ^testing.T) {
+	ui := Ui_State{notes_primary = "notes"}
+	append(&ui.notes_groups, "notes")
+	previous := confirm_shown
+	defer {
+		confirm_shown = previous
+		delete(ui.notes_groups)
+		delete(ui.confirm.arg)
+		delete(ui.confirm.name)
+	}
+
+	confirm_ask(&ui, .Retention, "notes", "1 day", 86400)
+	title, body, action := confirm_copy(ui.confirm, &ui)
+	testing.expect_value(t, title, "Change disappearing messages?")
+	testing.expect_value(t, action, "Change timer")
+	testing.expect(t, strings.contains(body, "your existing and new notes"))
+	testing.expect(t, !strings.contains(body, "Everyone"))
+	testing.expect(t, !strings.contains(body, "Earlier copies"))
+
+	append(&ui.notes_groups, "older")
+	confirm_ask(&ui, .Retention, "notes", "Off", 0)
+	_, body, _ = confirm_copy(ui.confirm, &ui)
+	testing.expect(t, strings.contains(body, "Earlier copies keep their own timers."))
+	testing.expect(t, !strings.contains(body, "Everyone"))
+
+	confirm_ask(&ui, .Retention, "group", "1 day", 86400)
+	_, body, _ = confirm_copy(ui.confirm, &ui)
+	testing.expect(t, strings.contains(body, "Everyone in the group sees the change."))
+}
+
+@(test)
 retention_cancel_keeps_timer :: proc(t: ^testing.T) {
 	ui: Ui_State
 	ui.group_retention = 3600
