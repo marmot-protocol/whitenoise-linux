@@ -64,6 +64,12 @@ Tts_State :: struct {
 
 @(private)
 tts_stop :: proc(ui: ^Ui_State, keep_download := false) {
+	tts_clear(&ui.speech)
+	tts_cancel(ui, keep_download)
+}
+
+@(private)
+tts_cancel :: proc(ui: ^Ui_State, keep_download := false) {
 	if ui.tts.file == nil {
 		return
 	}
@@ -88,6 +94,12 @@ tts_read :: proc(ui: ^Ui_State, text: string) {
 		toast(ui, tr("Couldn't read this message aloud. Choose a shorter text message."))
 		return
 	}
+	tts_stop(ui, keep_download = true)
+	tts_submit(ui, text)
+}
+
+@(private)
+tts_submit :: proc(ui: ^Ui_State, text: string) {
 	reading := Tts_Reading {
 		text     = text,
 		voice    = clamp(ui.prefs.tts_voice, 0, len(TTS_VOICES) - 1),
@@ -99,7 +111,6 @@ tts_read :: proc(ui: ^Ui_State, text: string) {
 		ui.tts.pending = reading
 		return
 	}
-	tts_stop(ui)
 	tts_play(ui, reading)
 }
 
@@ -113,6 +124,7 @@ tts_download :: proc(ui: ^Ui_State) {
 tts_play :: proc(ui: ^Ui_State, reading: Tts_Reading) {
 	stt_stop(ui)
 	if !tts_start(ui, reading) {
+		ui.speech.paused = ui.speech.count != 0
 		toast(ui, tr("Couldn't start reading aloud. Please try again."))
 	}
 }
@@ -122,14 +134,21 @@ tts_start :: proc(ui: ^Ui_State, reading: Tts_Reading) -> bool {
 	// The helper sees only a random mapping token, never message text in argv or files.
 	download_only := reading.text == ""
 	payload := transmute([]u8)reading.text
-	file := wn_ipc_create(uint(3 + max(1, len(payload))))
+	// IPC publishes the first four bytes atomically: status plus either
+	// download progress or a 24-bit playback offset. Byte 4 is read-only.
+	header := [5]u8 {
+		0 = 'W',
+		4 = TTS_RATES[clamp(ui.prefs.tts_rate, 0, len(TTS_RATES) - 1)],
+	}
+	file := wn_ipc_create(uint(len(header) + max(1, len(payload))))
 	if file == nil {return false}
 	ok := false
 	defer if !ok {
 		wn_ipc_close(file)
 	}
-	if helper_write_string(file, "W\x00\x00") != 3 ||
-	   (!download_only && helper_write_at(file, payload, 3) != len(payload)) {return false}
+	if helper_write_at(file, header[:]) != len(header) ||
+	   (!download_only &&
+			   helper_write_at(file, payload, len(header)) != len(payload)) {return false}
 	child, start_err := os.process_start(
 		{
 			command = {
@@ -172,20 +191,32 @@ tts_tick :: proc(ui: ^Ui_State) {
 		}
 		ui.tts.checked_at = rl.GetTime()
 	}
-	if ui.tts.file == nil {
+	p := &ui.speech
+	if p.count != 0 && (p.account != ui.account_ref || !ui.prefs.tts_enabled) {
+		tts_stop(ui)
 		return
 	}
+	if ui.tts.file == nil {return}
 	if !ui.prefs.tts_enabled || ui.tts.account != ui.account_ref {
 		tts_stop(ui)
 		return
 	}
-	status: [3]u8
-	if n := helper_read_at(ui.tts.file, status[:], 0);
-	   n == len(status) && int(status[1]) < len(TTS_MODEL_SIZES) && status[2] <= 100 {
+	status: [4]u8
+	if helper_read_at(ui.tts.file, status[:], 0) == len(status) {
 		ui.tts.status = status[0]
-		ui.tts.model, ui.tts.percent = status[1], status[2]
+		if status[0] == 'D' && int(status[1]) < len(TTS_MODEL_SIZES) && status[2] <= 100 {
+			ui.tts.model, ui.tts.percent = status[1], status[2]
+		}
 		if status[0] == 'G' || status[0] == 'P' {
 			for &ready in ui.tts.ready {ready = true}
+		}
+		if status[0] == 'P' && p.count > 0 && !ui.tts.download_only {
+			at := p.base + (int(status[1]) | int(status[2]) << 8 | int(status[3]) << 16)
+			if at < len(p.items[p.current]) {
+				for p.sentence + 1 < len(p.starts) && p.starts[p.sentence + 1] <= at {
+					p.sentence += 1
+				}
+			}
 		}
 	}
 	state, err := os.process_wait(ui.tts.child, timeout = 0)
@@ -200,6 +231,7 @@ tts_tick :: proc(ui: ^Ui_State) {
 		ready = ui.tts.ready,
 	}
 	if err != nil || state.exit_code != 0 {
+		p.paused = p.count != 0
 		switch state.exit_code {
 		case 1:
 			ui.tts.status = 'F'
@@ -222,6 +254,8 @@ tts_tick :: proc(ui: ^Ui_State) {
 	} else if download_only {
 		for &ready in ui.tts.ready {ready = true}
 		if pending.text != "" {tts_play(ui, pending)}
+	} else {
+		tts_advance(ui)
 	}
 }
 

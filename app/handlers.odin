@@ -1993,9 +1993,31 @@ activate_ctx_item :: proc(
 		activate_link(ui, client, link.url, link.policy)
 		return true
 	}
-	if TTS_AVAILABLE && ui.prefs.tts_enabled && item == nendo.id("CtxRead") {
-		tts_read(ui, msg.body)
-		return false
+	if TTS_AVAILABLE && ui.prefs.tts_enabled {
+		if item == nendo.id("CtxAutoRead") {
+			key := draft_key(ui.account_ref, msg.group)
+			if key != "" {
+				enabled := !tts_auto(ui, msg.group)
+				owned, _ := delete_key(&ui.prefs.tts_chats, key)
+				delete(owned)
+				if enabled != ui.prefs.tts_auto {
+					ui.prefs.tts_chats[strings.clone(key)] = enabled
+				}
+				save_settings(ui)
+			}
+			return false
+		}
+		if item == nendo.id("CtxRead") ||
+		   item == nendo.id("CtxReadFrom") ||
+		   item == nendo.id("CtxQueue") {
+			tts_add(
+				ui,
+				msg.body,
+				queue = item == nendo.id("CtxQueue"),
+				choose = item == nendo.id("CtxReadFrom"),
+			)
+			return false
+		}
 	}
 	if item == nendo.id("CtxTranslate") {
 		ui.translation.paused = false

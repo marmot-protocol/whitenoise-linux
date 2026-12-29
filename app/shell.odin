@@ -658,23 +658,7 @@ status_bar :: proc(ui: ^Ui_State) {
 			nendo.text(stt_status(ui), {font = FONT_BODY, size = 12, color = TEXT_DIM})
 		}
 	}
-	if ui.tts.file != nil {
-		if nendo.box(nendo.id("TtsBar"))(
-		{
-			width = nendo.grow(),
-			padding = nendo.pad(6),
-			gap = 12,
-			align = {y = .Center},
-			color = STATUS_BAR,
-		},
-		) {
-			micro_button(
-				"TtsStopGlobal",
-				ui.tts.download_only ? tr("Cancel download") : tr("Stop reading"),
-			)
-			nendo.text(tts_status(ui), {font = FONT_BODY, size = 12, color = TEXT_DIM})
-		}
-	}
+	if ui.tts.file != nil || ui.speech.count > 0 {tts_bar(ui)}
 	update_bar()
 	if ui.translation.file != nil &&
 	   (ui.translation.model_action == .None || !translation_settings_open(ui)) {

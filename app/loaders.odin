@@ -516,6 +516,12 @@ timeline_apply :: proc(
 				msg.arrived_at = arrived_at
 				cover, _ := hidden_message(msg.body)
 				msg.attention = ui.account_ref != "" && text_mentions_me(cover, ui.account_ref)
+				if tts_auto(ui, msg.group) &&
+				   ui.page == .Chats &&
+				   rl.IsWindowFocused() &&
+				   ui.stt.file == nil {
+					tts_add(ui, cover, queue = true)
+				}
 				msg.visible_since = live_at
 				received = true
 			}

@@ -2241,6 +2241,8 @@ settings_flip :: proc(ui: ^Ui_State, client: ^marmot.Client, id: string) {
 		if !ui.prefs.stt_enabled {
 			stt_stop(ui)
 		}
+	case "TgTtsAuto":
+		flip(ui, &ui.prefs.tts_auto)
 	case "TgTts":
 		flip(ui, &ui.prefs.tts_enabled)
 		if !ui.prefs.tts_enabled {

@@ -1866,9 +1866,7 @@ app_main :: proc() {
 				if clicked("SttFinish") {
 					stt_finish(&ui)
 				}
-				if clicked("TtsStopGlobal") {
-					tts_stop(&ui)
-				}
+				tts_controls_click(&ui)
 				if clicked("TranslationStopGlobal") {
 					translation_cancel(&ui)
 				}

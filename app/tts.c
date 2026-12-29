@@ -1,6 +1,6 @@
 // Speech runs in a helper so cancellation stops inference and audio immediately.
 // The app can kill this helper without leaving inference or audio running.
-// Shared-memory header: status, model index, percent; text starts at byte 3.
+// Shared-memory header: status, three progress bytes, speed percent.
 #define _GNU_SOURCE
 #include <sherpa-onnx/c-api/c-api.h>
 #include "tts_models.h"
@@ -20,7 +20,7 @@
 static WnIpc *speech_ipc;
 
 enum { DOWNLOAD_ERROR = 1, GENERATE_ERROR = 2, AUDIO_ERROR = 3 };
-enum { CHUNK_BYTES = 240, TEXT_LIMIT = 1024 * 1024, HEADER_BYTES = 3 };
+enum { CHUNK_BYTES = 240, TEXT_LIMIT = 1024 * 1024, HEADER_BYTES = 5 };
 
 static void status(char value) {
     if (wn_ipc_write(speech_ipc, &value, 1, 0) != 1) {
@@ -99,6 +99,9 @@ int main(int argc, char **argv) {
         return GENERATE_ERROR;
     int download_only = !strcmp(argv[2], "download");
     size_t length = input_size - HEADER_BYTES;
+    unsigned char rate;
+    if (wn_ipc_read(speech_ipc, &rate, 1, 4) != 1 || rate < 75 || rate > 200)
+        return GENERATE_ERROR;
     char *text = NULL;
     int voice = -1;
     if (!download_only) {
@@ -173,6 +176,7 @@ int main(int argc, char **argv) {
         if (!*cursor) {
             break;
         }
+        uint32_t offset = (uint32_t)(cursor - text);
         size_t n = chunk_length(cursor, length);
         char saved = cursor[n];
         cursor[n] = 0;
@@ -182,7 +186,7 @@ int main(int argc, char **argv) {
         char language[32];
         snprintf(language, sizeof(language), "{\"lang\":\"%s\"}", argv[4]);
         SherpaOnnxGenerationConfig params = {
-            .sid = voice, .num_steps = 8, .speed = 1, .extra = language};
+            .sid = voice, .num_steps = 8, .speed = rate / 100.0f, .extra = language};
         const SherpaOnnxGeneratedAudio *audio =
             SherpaOnnxOfflineTtsGenerateWithConfig(ctx, cursor, &params, NULL, NULL);
         cursor[n] = saved;
@@ -201,13 +205,15 @@ int main(int argc, char **argv) {
             result = AUDIO_ERROR;
             break;
         }
-        status('P');
         // Generate ahead during playback, keeping at most two chunks queued.
         int pending;
         while ((pending = SDL_GetAudioStreamQueued(stream)) > bytes) {
             SDL_Delay(20);
         }
-        if (pending < 0) {
+        // The preceding chunk has drained. Report playback, not synthesis.
+        unsigned char playing[] = {'P', offset, offset >> 8, offset >> 16};
+        if (pending < 0 ||
+            wn_ipc_write(speech_ipc, playing, sizeof(playing), 0) != sizeof(playing)) {
             result = AUDIO_ERROR;
             break;
         }

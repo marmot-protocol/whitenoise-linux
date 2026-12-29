@@ -13,6 +13,15 @@ Enable **Read aloud** in **Settings > Language & speech**. Voices are grouped as
 - **Preview does three things at once.** It selects that voice, downloads any missing files, and reads a sample in your app's language (English if unsupported).
 - **Stop reading cancels preparation or playback**, including a download started by a preview or message.
 
+## Read across messages
+
+Choose **Read aloud** in a message menu, then **Add to reading queue** on the next messages. The bar highlights the current sentence. Select a position on its track or use the sentence buttons to seek. **Read from sentence…** opens the same controls paused so you can choose a starting point before pressing **Play**.
+
+- Click the percentage to cycle between 75% and 200%. Changing speed or resuming starts at the beginning of the current sentence.
+- Use **Previous message** and **Next message** to revisit history or skip ahead. **Replay** repeats the last item. The queue holds 16 items including history; when full it drops the oldest played item first. **Stop reading** clears both.
+- Open a text or Markdown attachment to read or queue it. Code previews read punctuation as English names. The 1 MiB limit applies after expanding symbols.
+- **Auto-read new messages** is off by default. Enable it in speech settings for any focused chat, or use the message menu to override it for that chat. It follows new incoming messages, not history loaded when opening or paging through a chat.
+
 ## One download serves every voice
 
 Choose **Download model** in the **Speech model** card to fetch about 145 MB without playing audio. One model serves all ten voices and 31 languages.

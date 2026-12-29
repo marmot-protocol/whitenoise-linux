@@ -776,6 +776,15 @@ account_wipe_prefs :: proc(ui: ^Ui_State, account, prefix: string) {
 	}
 	devices_wipe_prefs(ui, account)
 	drafts_wipe(ui, prefix)
+	speech_keys := make([dynamic]string, context.temp_allocator)
+	for key in ui.prefs.tts_chats {
+		if strings.has_prefix(key, prefix) {append(&speech_keys, key)}
+	}
+	for key in speech_keys {
+		owned, _ := delete_key(&ui.prefs.tts_chats, key)
+		delete(owned)
+		ui.settings_dirty = true
+	}
 	modes := make([dynamic]string, context.temp_allocator)
 	for key in ui.prefs.notify_modes {
 		if strings.has_prefix(key, prefix) {append(&modes, key)}
@@ -856,6 +865,9 @@ account_exit_apply :: proc(ui: ^Ui_State, job: ^Account_Job) {
 conversation_deleted_persist :: proc(ui: ^Ui_State, job: ^Account_Job) {
 	key := draft_key(job.account, job.group)
 	ui.settings_dirty |= draft_delete(ui, key)
+	speech_key, _ := delete_key(&ui.prefs.tts_chats, key)
+	ui.settings_dirty |= speech_key != ""
+	delete(speech_key)
 	mode_key, _ := delete_key(&ui.prefs.notify_modes, key)
 	ui.settings_dirty |= mode_key != ""
 	delete(mode_key)

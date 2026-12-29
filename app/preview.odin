@@ -1099,8 +1099,13 @@ preview_modal :: proc(ui: ^Ui_State) {
 			},
 			) {
 				if nendo.box(nendo.id("PvHeadPad"))({width = nendo.grow()}) {}
-				if TTS_AVAILABLE && preview.kind == .Message && ui.prefs.tts_enabled {
-					micro_button("PvRead", tr("Read aloud"))
+				if TTS_AVAILABLE && ui.prefs.tts_enabled && preview_speech() != "" {
+					micro_button(
+						"PvRead",
+						preview.kind == .Code && !preview.code.plain ? tr("Read code literally") : tr("Read aloud"),
+					)
+					micro_button("PvQueue", tr("Add to reading queue"))
+					micro_button("PvReadFrom", tr("Read from sentence…"))
 				}
 				if preview.kind == .Code && preview.attachment.msg_id == "" {
 					micro_button("PvCopyCode", tr("Copy"))
@@ -1804,8 +1809,13 @@ handle_preview :: proc(ui: ^Ui_State, client: ^marmot.Client) {
 			return
 		}
 	}
-	if preview.kind == .Message && clicked("PvRead") {
-		tts_read(ui, string(preview.bytes))
+	if clicked("PvRead") || clicked("PvQueue") || clicked("PvReadFrom") {
+		text := preview_speech()
+		if preview.kind == .Code &&
+		   preview.code != nil &&
+		   !preview.code.plain {text = tts_literal(text)}
+		tts_add(ui, text, queue = clicked("PvQueue"), choose = clicked("PvReadFrom"))
+		preview_close()
 		return
 	}
 	if preview.kind == .Code && clicked("PvCopyCode") {
@@ -1987,4 +1997,12 @@ hex_rows :: proc(bytes: []u8) {
 			{font = FONT_BODY, size = 11, color = TEXT_DIM},
 		)
 	}
+}
+
+@(private = "file")
+preview_speech :: proc() -> string {
+	if preview.kind == .Message {return string(preview.bytes)}
+	if preview.kind == .Text && preview.txt != nil {return preview.txt.source}
+	if preview.kind == .Code && preview.code != nil {return preview.code.src}
+	return ""
 }
