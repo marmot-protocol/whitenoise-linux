@@ -118,6 +118,7 @@ pal_close :: proc(ui: ^Ui_State) {
 
 @(private)
 pal_remember :: proc(ui: ^Ui_State, cmd: Cmd) {
+	if cmd == .Sign_Out || cmd == .Wipe_Account {return}
 	for prev, i in ui.pal_recent {
 		if prev == cmd {
 			ordered_remove(&ui.pal_recent, i)
